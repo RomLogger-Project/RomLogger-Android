@@ -11,7 +11,7 @@
 | Gradle | 8.14.3（wrapper） | ローカル配備版と一致、AGP 8.13 対応 |
 | AGP | 8.13.0 | AGP 9.x（2026時点最新）は組込みKotlin等の移行が大きく、SDKなし環境で検証できないため実績のある8系最終版を採用。翌スプリントで9系移行を検討（P3）。 |
 | Kotlin | 2.2.20（JVM target 17） | AGP 8.13 と互換 |
-| compileSdk / targetSdk / minSdk | 36 / 35 / 26 | minSdk は X10 未確認のため暫定（Android 8.0: 通知チャネル・FGS・java.time）。ABI: ネイティブコードなし（ABI非依存）。 |
+| compileSdk / targetSdk / minSdk | 36 / 35 / 26 | minSdk は X10 未確認のため暫定（Android 8.0: 通知チャネル・FGS・java.time）。ABI: 自前のネイティブコードはないが、依存ライブラリ（Compose 系）由来の .so が arm64-v8a・armeabi-v7a・x86・x86_64 で同梱される（CI badging で確認）。 |
 | 主要依存 | Compose BOM 2025.09.00, activity-compose 1.10.1, core-ktx 1.16.0, lifecycle 2.9.2, WorkManager 2.10.1, OkHttp 4.12.0, kotlinx-serialization 1.9.0, coroutines 1.10.2 | すべて Apache-2.0。試験のみ: JUnit4 (EPL-1.0), Robolectric 4.16 (MIT), sqlite-jdbc 3.46.1.3 (Apache-2.0), mockwebserver |
 | DB | プラットフォーム SQLite（`SqlDriver` 抽象） | Room は KSP/Google Maven 依存で `:core` から試験できないため不採用。SQLは `:core` の `SqliteSpool` に集約、Android 側は `AndroidSqlDriver`（android.database.sqlite）、試験は `JdbcSqlDriver`（sqlite-jdbc）。 |
 
