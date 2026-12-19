@@ -1,0 +1,346 @@
+package io.github.zawa356.romlogger.core.remote
+
+import io.github.zawa356.romlogger.core.config.AppSettings
+import io.github.zawa356.romlogger.core.sync.AgentApi
+import io.github.zawa356.romlogger.core.sync.ApiResult
+import io.github.zawa356.romlogger.core.sync.WireClaimRequest
+import io.github.zawa356.romlogger.core.sync.WireCommandLease
+import io.github.zawa356.romlogger.core.sync.WireReconcileRequest
+import io.github.zawa356.romlogger.core.sync.WireReportRequest
+import io.github.zawa356.romlogger.core.util.Clock
+import io.github.zawa356.romlogger.core.util.IdGenerator
+import io.github.zawa356.romlogger.core.util.isUuid
+import io.github.zawa356.romlogger.core.util.rfc3339
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import java.time.OffsetDateTime
+import java.time.format.DateTimeFormatter
+
+/**
+ * Wire v1 IF-005/IF-006 command client (claim → local validation → report, reconcile).
+ *
+ * Safety rules (wire v1 §6, Server product_v1/commands.py):
+ * - A lease is validated locally before anything happens; the Server's checks are never
+ *   a substitute.
+ * - A command_id already in the journal is NEVER executed again (leases can be
+ *   redelivered); its last report is re-sent instead.
+ * - Entries interrupted by a restart become `unknown`, are reported and listed in
+ *   reconcile `local_execution_records`; they are never re-executed automatically.
+ * - Every state is persisted before it is reported. Reports are retried in order with the
+ *   same report_id and identical content.
+ * - Local user intervention (pause/stop) cannot be overridden by the Server.
+ *
+ * Server facts that shape the flow: claim only returns a lease when the device's latest
+ * reconcile has the same `client_state_revision` and no `local_execution_records`, and
+ * only for `current_plan_revision_id` equal to the lease's plan revision. The same
+ * revision with different reconcile content is a 409, so an unchanged reconcile body is
+ * re-sent verbatim and any change gets a new (monotonic) revision.
+ *
+ * All public methods are synchronized; call from a background thread (blocking I/O).
+ */
+class RemoteCommandProcessor(
+    private val api: AgentApi,
+    private val journal: CommandJournal,
+    private val settings: () -> AppSettings,
+    private val clock: Clock,
+    private val ids: IdGenerator,
+    private val handlers: Map<String, CommandHandler>,
+    private val localGate: LocalSafetyGate,
+    private val localState: () -> LocalRemoteState = { LocalRemoteState() },
+    /** Tolerated device-vs-server clock difference for `issued_at` in the future. */
+    private val clockSkewToleranceMs: Long = DEFAULT_CLOCK_SKEW_MS,
+) {
+    private var recovered = false
+
+    /**
+     * Startup / reconnect: recovers interrupted entries, flushes pending reports and sends
+     * reconcile (verbatim re-send when local state is unchanged).
+     */
+    @Synchronized
+    fun reconcile(): ReconcileOutcome {
+        recoverInterrupted()
+        val cfg = configured() ?: return ReconcileOutcome.NotConfigured("device_not_provisioned")
+        flushReports(cfg)
+        return sendReconcile(cfg)
+    }
+
+    /** One claim cycle. Reconciles first when local state changed since the last reconcile. */
+    @Synchronized
+    fun pollOnce(): PollOutcome {
+        recoverInterrupted()
+        val cfg = configured() ?: return PollOutcome.NotConfigured("device_not_provisioned")
+        flushReports(cfg)
+        val snap = journal.reconcileSnapshot()
+        val revision: String
+        if (snap == null || !snap.acknowledged || snap.fingerprint != fingerprint(buildReconcile(cfg, "", ""))) {
+            when (val r = sendReconcile(cfg)) {
+                is ReconcileOutcome.Ok -> revision = r.clientStateRevision
+                is ReconcileOutcome.Failed -> return PollOutcome.ReconcileFailed(r.reason)
+                is ReconcileOutcome.NotConfigured -> return PollOutcome.NotConfigured(r.reason)
+            }
+        } else {
+            revision = snap.revision
+        }
+        val claim = api.claim(WireClaimRequest(
+            deviceId = cfg.deviceId, vehicleId = cfg.vehicleId,
+            currentPlanRevisionId = journal.currentPlanRevisionId,
+            clientStateRevision = revision))
+        val lease = when (claim) {
+            is ApiResult.Ok -> claim.body.command
+                ?: return PollOutcome.NoCommand
+            else -> return PollOutcome.ClaimFailed(describe(claim))
+        }
+        if (claim.body.status != "leased") return PollOutcome.NoCommand
+        return handleLease(cfg, lease)
+    }
+
+    /** Local user decision: stop listing an `unknown` entry in reconcile (never re-executes it). */
+    @Synchronized
+    fun acknowledgeUnknownByUser(commandId: String): Boolean {
+        val e = journal.get(commandId) ?: return false
+        if (e.state != CommandState.UNKNOWN) return false
+        return journal.closeLocally(commandId)
+    }
+
+    // ---------------------------------------------------------------- lease handling
+
+    private fun handleLease(cfg: Cfg, lease: WireCommandLease): PollOutcome {
+        val existing = journal.get(lease.commandId)
+        if (existing != null) {
+            // Redelivery: never execute again. Re-send the last report (identical content).
+            journal.lastReport(lease.commandId)?.let { sendReport(cfg, it) }
+            return PollOutcome.Duplicate(lease.commandId, existing.state)
+        }
+        val leaseJson = JSON.encodeToString(WireCommandLease.serializer(), lease)
+        val observed = observedProfile()
+        val now = clock.nowMs()
+
+        if (!isUuid(lease.commandId)) {
+            // Cannot be reported safely (it would be used in the report URL path). Journal only.
+            journal.insert(lease.commandId, lease.action, lease.planRevisionId, leaseJson,
+                CommandState.REJECTED, "malformed_command_id", observed, rfc3339(now), ids::newId,
+                queueReport = false)
+            return PollOutcome.Processed(lease.commandId, CommandState.REJECTED, "malformed_command_id")
+        }
+
+        val (badState, reason) = validate(lease, now) ?: (null to null)
+        journal.lastCommandId = lease.commandId
+        if (badState != null) {
+            journal.insert(lease.commandId, lease.action, lease.planRevisionId, leaseJson,
+                badState, reason, observed, rfc3339(now), ids::newId)
+            flushReports(cfg)
+            return PollOutcome.Processed(lease.commandId, badState, reason)
+        }
+        journal.insert(lease.commandId, lease.action, lease.planRevisionId, leaseJson,
+            CommandState.RECEIVED, null, observed, rfc3339(now), ids::newId)
+        flushReports(cfg)
+
+        val handler = handlers.getValue(lease.action)
+        // Re-check expiry and the local gate immediately before applying.
+        val now2 = clock.nowMs()
+        val recheck = when {
+            now2 >= parseTime(lease.expiresAt)!! -> CommandState.EXPIRED to "expired_before_apply"
+            else -> when (val g = localGate.evaluate(lease.action)) {
+                is GateDecision.Deny -> CommandState.REJECTED to "local_safety_gate:${g.reason}"
+                GateDecision.Allow -> null
+            }
+        }
+        if (recheck != null) {
+            return finish(cfg, lease.commandId, recheck.first, recheck.second)
+        }
+
+        record(lease.commandId, CommandState.APPLYING, null)
+        val applied = runHandler { handler.apply(lease) }
+        if (applied is HandlerResult.Failed) return finish(cfg, lease.commandId, CommandState.FAILED, applied.reason)
+        record(lease.commandId, CommandState.APPLIED_UNVERIFIED, null)
+        val verified = runHandler { handler.verify(lease) }
+        return if (verified is HandlerResult.Failed) {
+            finish(cfg, lease.commandId, CommandState.FAILED, "verification_failed:${verified.reason}")
+        } else {
+            finish(cfg, lease.commandId, CommandState.VERIFIED, null)
+        }
+    }
+
+    /** Returns (state, reason) when the lease must not be executed, or null when valid. */
+    private fun validate(lease: WireCommandLease, now: Long): Pair<CommandState, String>? {
+        val handler = handlers[lease.action]
+        if (lease.action !in RemoteActions.LOCAL_ALLOWLIST || handler == null || !handler.enabled) {
+            return CommandState.REJECTED to "unsupported_action"
+        }
+        if (!isUuid(lease.taskId) || !isUuid(lease.planRevisionId) || !isUuid(lease.approvalScopeId) ||
+            (lease.expectedProfileRevisionId != null && !isUuid(lease.expectedProfileRevisionId))) {
+            return CommandState.REJECTED to "malformed_id"
+        }
+        val issued = parseTime(lease.issuedAt)
+        val expires = parseTime(lease.expiresAt)
+        if (issued == null || expires == null) return CommandState.REJECTED to "malformed_timestamp"
+        if (expires <= issued) return CommandState.REJECTED to "invalid_validity_window"
+        if (issued > now + clockSkewToleranceMs) return CommandState.REJECTED to "issued_in_future"
+        // No grace period on expiry: the safe side is to treat a borderline lease as expired.
+        if (now >= expires) return CommandState.EXPIRED to "expired"
+        val currentPlan = journal.currentPlanRevisionId
+        if (currentPlan == null || lease.planRevisionId != currentPlan) {
+            return CommandState.REJECTED to "stale_plan_revision"
+        }
+        if (lease.expectedProfileRevisionId != null &&
+            lease.expectedProfileRevisionId != localState().observedProfileRevisionId) {
+            return CommandState.REJECTED to "profile_revision_conflict"
+        }
+        when (val g = localGate.evaluate(lease.action)) {
+            is GateDecision.Deny -> return CommandState.REJECTED to "local_safety_gate:${g.reason}"
+            GateDecision.Allow -> Unit
+        }
+        val pre = try { handler.precheck(lease) } catch (e: Exception) { "precheck_error" }
+        if (pre != null) return CommandState.REJECTED to pre
+        return null
+    }
+
+    private fun runHandler(block: () -> HandlerResult): HandlerResult =
+        try { block() } catch (e: Exception) { HandlerResult.Failed("handler_error:${e.javaClass.simpleName}") }
+
+    private fun record(commandId: String, state: CommandState, reason: String?) {
+        journal.transition(commandId, state, reason, observedProfile(), rfc3339(clock.nowMs()), ids::newId)
+    }
+
+    private fun finish(cfg: Cfg, commandId: String, state: CommandState, reason: String?): PollOutcome {
+        record(commandId, state, reason)
+        flushReports(cfg)
+        return PollOutcome.Processed(commandId, state, reason)
+    }
+
+    // ---------------------------------------------------------------- recovery
+
+    /** Once per process: entries interrupted mid-flight become `unknown` (never re-executed). */
+    private fun recoverInterrupted() {
+        if (recovered) return
+        recovered = true
+        for (e in journal.openEntries()) {
+            if (e.state == CommandState.RECEIVED || e.state == CommandState.APPLYING ||
+                e.state == CommandState.APPLIED_UNVERIFIED) {
+                record(e.commandId, CommandState.UNKNOWN, "interrupted_by_restart_from_${e.state.wire}")
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- reports
+
+    /** Sends pending reports in order; stops at the first retryable failure to keep order. */
+    private fun flushReports(cfg: Cfg) {
+        for (r in journal.pendingReports()) {
+            if (!sendReport(cfg, r)) return
+        }
+    }
+
+    /** Returns false when delivery should be retried later (and later reports must wait). */
+    private fun sendReport(cfg: Cfg, r: CommandJournal.Report): Boolean {
+        val req = WireReportRequest(
+            deviceId = cfg.deviceId, vehicleId = cfg.vehicleId, commandId = r.commandId,
+            reportId = r.reportId, state = r.state.wire,
+            observedProfileRevisionId = r.observedProfileRevisionId,
+            resultReason = r.resultReason, reportedAt = r.reportedAt)
+        return when (val res = api.report(req)) {
+            is ApiResult.Ok -> { journal.markReportSent(r.reportId); true }
+            is ApiResult.HttpError -> when (res.httpStatus) {
+                // Permanent for this report (state conflict, unknown command, invalid body):
+                // keep the local record, stop retrying, continue with later reports.
+                404, 409, 422 -> { journal.markReportUndeliverable(r.reportId, describe(res)); true }
+                else -> { journal.recordReportFailure(r.reportId, describe(res)); false }
+            }
+            else -> { journal.recordReportFailure(r.reportId, describe(res)); false }
+        }
+    }
+
+    // ---------------------------------------------------------------- reconcile
+
+    private fun sendReconcile(cfg: Cfg): ReconcileOutcome {
+        val fp = fingerprint(buildReconcile(cfg, "", ""))
+        var snap = journal.reconcileSnapshot()
+        if (snap == null || snap.fingerprint != fp) {
+            val rev = journal.bumpClientStateRevision().toString()
+            val body = buildReconcile(cfg, rev, rfc3339(clock.nowMs()))
+            snap = CommandJournal.ReconcileSnapshot(rev, fp,
+                JSON.encodeToString(WireReconcileRequest.serializer(), body), acknowledged = false)
+            journal.saveReconcileSnapshot(snap)
+        }
+        val body = JSON.decodeFromString(WireReconcileRequest.serializer(), snap.bodyJson)
+        return when (val res = api.reconcile(body)) {
+            is ApiResult.Ok -> {
+                journal.saveReconcileSnapshot(snap.copy(acknowledged = true))
+                // Adopt the Server's active plan revision only when nothing is outstanding.
+                // It only selects which approved commands can be delivered; every lease is
+                // still validated locally.
+                if (res.body.status == "aligned") {
+                    journal.currentPlanRevisionId = res.body.serverExpectedPlanRevisionId
+                        ?.takeIf { isUuid(it) }
+                }
+                ReconcileOutcome.Ok(snap.revision, res.body.status, res.body.reason)
+            }
+            is ApiResult.HttpError -> {
+                // 409 CLIENT_STATE_REVISION_CONFLICT / STALE_CLIENT_STATE: next attempt uses a
+                // new revision and a fresh reported_at.
+                if (res.httpStatus == 409) journal.invalidateReconcileSnapshot()
+                ReconcileOutcome.Failed(describe(res))
+            }
+            else -> ReconcileOutcome.Failed(describe(res))
+        }
+    }
+
+    private fun buildReconcile(cfg: Cfg, revision: String, reportedAt: String): WireReconcileRequest {
+        val st = localState()
+        val records = journal.openEntries().takeLast(MAX_LOCAL_RECORDS).map { e ->
+            JsonObject(mapOf(
+                "command_id" to JsonPrimitive(e.commandId),
+                "action" to JsonPrimitive(e.action),
+                "plan_revision_id" to JsonPrimitive(e.planRevisionId),
+                "state" to JsonPrimitive(e.state.wire),
+                "result_reason" to JsonPrimitive(e.resultReason),
+                "updated_at" to JsonPrimitive(rfc3339(e.updatedAtMs)),
+            ))
+        }
+        return WireReconcileRequest(
+            deviceId = cfg.deviceId, vehicleId = cfg.vehicleId,
+            reportedAt = reportedAt, clientStateRevision = revision,
+            currentRunId = st.currentRunId?.takeIf { isUuid(it) },
+            observedProfileRevisionId = observedProfile(),
+            lastCommandId = journal.lastCommandId?.takeIf { isUuid(it) },
+            localExecutionRecords = records)
+    }
+
+    /** Content identity of a reconcile body excluding revision and reported_at. */
+    private fun fingerprint(templ: WireReconcileRequest): String =
+        JSON.encodeToString(WireReconcileRequest.serializer(), templ.copy(clientStateRevision = "", reportedAt = ""))
+
+    // ---------------------------------------------------------------- helpers
+
+    private data class Cfg(val deviceId: String, val vehicleId: String)
+
+    private fun configured(): Cfg? {
+        val s = settings()
+        val d = s.deviceId
+        val v = s.vehicleId
+        if (s.serverBaseUrl.isNullOrBlank() || !isUuid(d) || !isUuid(v)) return null
+        return Cfg(d!!, v!!)
+    }
+
+    private fun observedProfile(): String? = localState().observedProfileRevisionId?.takeIf { isUuid(it) }
+
+    private fun describe(r: ApiResult<*>): String = when (r) {
+        is ApiResult.Ok -> "ok"
+        is ApiResult.HttpError -> "http_${r.httpStatus}" + (r.error?.error?.code?.let { ":$it" } ?: "")
+        is ApiResult.NetworkError -> "network"
+        is ApiResult.NotConfigured -> "not_configured:${r.reason}"
+    }
+
+    companion object {
+        const val DEFAULT_CLOCK_SKEW_MS = 120_000L
+        /** Server ReconcileRequest.local_execution_records max_length. */
+        const val MAX_LOCAL_RECORDS = 64
+        private val JSON = Json { encodeDefaults = true }
+
+        /** Parses RFC 3339 with offset (`Z` or `+00:00`, any fraction). Null when invalid. */
+        fun parseTime(s: String): Long? = try {
+            OffsetDateTime.parse(s, DateTimeFormatter.ISO_OFFSET_DATE_TIME).toInstant().toEpochMilli()
+        } catch (e: Exception) { null }
+    }
+}
