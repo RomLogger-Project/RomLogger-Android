@@ -1,6 +1,5 @@
 package io.github.zawa356.romlogger.sync
 
-import android.util.Log
 import io.github.zawa356.romlogger.core.sync.SyncCycleResult
 import io.github.zawa356.romlogger.core.sync.SyncRunner
 import io.github.zawa356.romlogger.core.util.Clock
@@ -12,6 +11,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
+ * Pure JVM (no android.* calls) so it is unit-testable without Robolectric.
+ *
  * Process-wide single-flight gate for sync cycles. [SyncRunner] must never run cycles
  * concurrently; the foreground service loop and [SyncWorker] both go through [shared].
  */
@@ -52,7 +53,6 @@ class SyncCoordinator(
             last = runCycle(runner)
             if (last != SyncCycleResult.PROGRESS) return last
         } while (clock.nowMs() < deadline)
-        Log.i(TAG, "drain stopped by time budget")
         return last
     }
 
@@ -60,7 +60,6 @@ class SyncCoordinator(
         withContext(dispatcher) { runner().runOnce() }
 
     companion object {
-        private const val TAG = "SyncCoordinator"
         /** The one instance shared by service and WorkManager inside this process. */
         val shared: SyncCoordinator by lazy { SyncCoordinator() }
     }
