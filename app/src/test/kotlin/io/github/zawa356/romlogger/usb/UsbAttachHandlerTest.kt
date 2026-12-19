@@ -1,0 +1,75 @@
+package io.github.zawa356.romlogger.usb
+
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.hardware.usb.UsbManager
+import androidx.test.core.app.ApplicationProvider
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class UsbAttachHandlerTest {
+    private val ctx: Context = ApplicationProvider.getApplicationContext()
+    private val key = UsbDeviceKey(0x0403, 0xcc4d)
+
+    @Test fun pendingThenGranted() {
+        val h = UsbAttachHandler(ctx)
+        var requested = 0
+        h.onDeviceAttached(key, hasPermission = false) { requested++ }
+        assertEquals(1, requested)
+        assertEquals(UsbAttachState.PERMISSION_PENDING, h.state.value)
+        assertEquals(key, h.device.value)
+        h.onPermissionResult(key, granted = true)
+        assertEquals(UsbAttachState.ATTACHED_UNSUPPORTED, h.state.value)
+    }
+
+    @Test fun pendingThenDenied() {
+        val h = UsbAttachHandler(ctx)
+        h.onDeviceAttached(key, false) {}
+        h.onPermissionResult(key, granted = false)
+        assertEquals(UsbAttachState.PERMISSION_DENIED, h.state.value)
+    }
+
+    @Test fun alreadyPermittedSkipsRequest() {
+        val h = UsbAttachHandler(ctx)
+        h.onDeviceAttached(key, hasPermission = true) { error("must not request") }
+        assertEquals(UsbAttachState.ATTACHED_UNSUPPORTED, h.state.value)
+    }
+
+    @Test fun staleAnswerForOtherDeviceIgnored() {
+        val h = UsbAttachHandler(ctx)
+        h.onDeviceAttached(key, false) {}
+        h.onPermissionResult(UsbDeviceKey(1, 2), granted = true)
+        assertEquals(UsbAttachState.PERMISSION_PENDING, h.state.value)
+    }
+
+    @Test fun requestFailureIsDenied() {
+        val h = UsbAttachHandler(ctx)
+        h.onDeviceAttached(key, false) { throw SecurityException("x") }
+        assertEquals(UsbAttachState.PERMISSION_DENIED, h.state.value)
+    }
+
+    @Test fun detachAndDevicelessIntentResetToNone() {
+        val h = UsbAttachHandler(ctx)
+        h.onDeviceAttached(key, true) {}
+        h.handleIntent(Intent(UsbManager.ACTION_USB_DEVICE_DETACHED))
+        assertEquals(UsbAttachState.NONE, h.state.value)
+        assertNull(h.device.value)
+        h.handleIntent(Intent(UsbManager.ACTION_USB_DEVICE_ATTACHED)) // no EXTRA_DEVICE
+        assertEquals(UsbAttachState.NONE, h.state.value)
+        h.handleIntent(null)
+        assertEquals(UsbAttachState.NONE, h.state.value)
+    }
+
+    @Test fun pendingIntentIsMutableAndExplicitOnApi31Plus() {
+        assertTrue(UsbAttachHandler.pendingIntentFlags(31) and PendingIntent.FLAG_MUTABLE != 0)
+        assertEquals(0, UsbAttachHandler.pendingIntentFlags(30) and PendingIntent.FLAG_MUTABLE)
+        assertEquals(ctx.packageName, UsbAttachHandler.permissionIntent(ctx).`package`)
+        assertEquals("0403:cc4d", key.toString())
+    }
+}

@@ -1,0 +1,53 @@
+package io.github.zawa356.romlogger.data
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import io.github.zawa356.romlogger.core.config.AcquisitionMode
+import io.github.zawa356.romlogger.core.config.AppSettings
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class SharedPrefsSettingsRepositoryTest {
+    private val ctx: Context = ApplicationProvider.getApplicationContext()
+
+    @Test fun defaultsWhenEmpty() {
+        assertEquals(AppSettings(), SharedPrefsSettingsRepository(ctx, "t_defaults").settings.value)
+    }
+
+    @Test fun roundTripSurvivesNewInstance() {
+        val repo = SharedPrefsSettingsRepository(ctx, "t_round")
+        repo.update {
+            it.copy(
+                serverBaseUrl = "https://example.invalid:8443",
+                deviceId = "00000000-0000-4000-8000-000000000001",
+                vehicleId = "00000000-0000-4000-8000-000000000002",
+                ackedRetentionDays = 3,
+                maxAckedBytes = 1234L,
+                minFreeBytesWarning = 99L,
+                activeMeasurementProfileId = "engine",
+                activeDisplayPresetId = "driving",
+                acquisitionMode = AcquisitionMode.REAL_ECU_UNSUPPORTED,
+                gnssHz = 2.0,
+                imuHz = 50.0,
+            )
+        }
+        val expected = repo.settings.value
+        assertEquals(50.0, expected.imuHz, 0.0)
+        assertEquals(expected, SharedPrefsSettingsRepository(ctx, "t_round").settings.value)
+        repo.update { it.copy(serverBaseUrl = null) }
+        assertEquals(null, SharedPrefsSettingsRepository(ctx, "t_round").settings.value.serverBaseUrl)
+    }
+
+    @Test fun corruptValuesFallBackToDefaults() {
+        ctx.getSharedPreferences("t_corrupt", Context.MODE_PRIVATE).edit()
+            .putString("acked_retention_days", "x").putString("acquisition_mode", "NOPE")
+            .putString("gnss_hz", "NaN").commit()
+        val s = SharedPrefsSettingsRepository(ctx, "t_corrupt").settings.value
+        assertEquals(AppSettings().ackedRetentionDays, s.ackedRetentionDays)
+        assertEquals(AcquisitionMode.MOCK, s.acquisitionMode)
+        assertEquals(1.0, s.gnssHz, 0.0)
+    }
+}
