@@ -17,6 +17,9 @@ class BackgroundCycle(
     private val statusReport: () -> Unit,
     private val remoteReconcile: () -> Unit,
     private val remotePoll: () -> Unit,
+    /** Deletes only ACKED records past retention / over the byte cap (never PENDING). */
+    private val purgeAcked: () -> Unit = {},
+    private val purgeIntervalMs: Long = 3_600_000,
     private val statusIntervalMs: Long = 10_000,
     private val remoteIntervalMs: Long = 30_000,
 ) : SyncRunner {
@@ -24,6 +27,7 @@ class BackgroundCycle(
 
     private var lastStatusMs = Long.MIN_VALUE / 2
     private var lastRemoteMs = Long.MIN_VALUE / 2
+    private var lastPurgeMs = Long.MIN_VALUE / 2
     private var reconciled = false
 
     override fun runOnce(): SyncCycleResult {
@@ -39,6 +43,10 @@ class BackgroundCycle(
                 if (!reconciled) { remoteReconcile(); reconciled = true }
                 remotePoll()
             }
+        }
+        if (now - lastPurgeMs >= purgeIntervalMs) {
+            lastPurgeMs = now
+            runCatching { purgeAcked() }
         }
         return result
     }

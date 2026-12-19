@@ -121,20 +121,31 @@ class AppGraph(context: Context) {
         BackgroundCycle(engine, SystemClock,
             statusReport = { statusReporter.report(session.snapshot.value, spool.stats()) },
             remoteReconcile = { remote.reconcile() },
-            remotePoll = { remote.pollOnce() })
+            remotePoll = { remote.pollOnce() },
+            purgeAcked = {
+                val st = settings.settings.value
+                spool.purgeAcked(st.ackedRetentionDays * 86_400_000L, st.maxAckedBytes)
+            })
     }
 
     private val revisionFactory by lazy { ProfileRevisionFactory(UuidGenerator, SystemClock) }
     private var lastRevision: ProfileRevision? = null
+    private var lastRevisionScope: Pair<String?, String?>? = null
 
     /** Built-in measurement profile vocabulary (StandardParameters, no external definition file). */
     val definitionFingerprint = "romlogger-standard-parameters-v1"
 
     @Synchronized
     fun activeProfileRevision(): ProfileRevision {
-        val profile = BuiltInProfiles.byId(settings.settings.value.activeMeasurementProfileId) ?: BuiltInProfiles.byId(BuiltInProfiles.STANDARD)!!
-        val rev = revisionFactory.createOrReuse(profile, definitionFingerprint, lastRevision)
+        val s = settings.settings.value
+        val profile = BuiltInProfiles.byId(s.activeMeasurementProfileId) ?: BuiltInProfiles.byId(BuiltInProfiles.STANDARD)!!
+        // Server registers a revision for one device/vehicle (409 PROFILE_SCOPE otherwise):
+        // never reuse a revision across an assignment change.
+        val scope = s.deviceId to s.vehicleId
+        val reusable = if (scope == lastRevisionScope) lastRevision else null
+        val rev = revisionFactory.createOrReuse(profile, definitionFingerprint, reusable)
         lastRevision = rev
+        lastRevisionScope = scope
         return rev
     }
 
