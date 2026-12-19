@@ -1,0 +1,87 @@
+package io.github.zawa356.romlogger.core.remote
+
+import io.github.zawa356.romlogger.core.sync.AgentApi
+import io.github.zawa356.romlogger.core.sync.ApiResult
+import io.github.zawa356.romlogger.core.sync.WireBatchRequest
+import io.github.zawa356.romlogger.core.sync.WireBatchResponse
+import io.github.zawa356.romlogger.core.sync.WireClaimRequest
+import io.github.zawa356.romlogger.core.sync.WireClaimResponse
+import io.github.zawa356.romlogger.core.sync.WireCommandLease
+import io.github.zawa356.romlogger.core.sync.WireProfileRevisionRequest
+import io.github.zawa356.romlogger.core.sync.WireProfileRevisionResponse
+import io.github.zawa356.romlogger.core.sync.WireReconcileRequest
+import io.github.zawa356.romlogger.core.sync.WireReconcileResponse
+import io.github.zawa356.romlogger.core.sync.WireReportRequest
+import io.github.zawa356.romlogger.core.sync.WireStatusRequest
+import io.github.zawa356.romlogger.core.sync.WireStatusResult
+
+/**
+ * In-memory fake of the Server command endpoints, modelled on RomRaiderServer b9f97cd
+ * product_v1/commands.py: claim requires the latest reconcile to carry the same
+ * client_state_revision and no local_execution_records; same revision with different
+ * content is 409; report_id is idempotent by content and conflicting reuse is 409; the
+ * lease stays redeliverable while its status is `leased`.
+ */
+class FakeCommandServer(var planRevisionId: String? = null) : AgentApi {
+    val reconciles = mutableListOf<WireReconcileRequest>()
+    private val reconcileByRevision = mutableMapOf<String, WireReconcileRequest>()
+    val reports = mutableListOf<WireReportRequest>()
+    private val reportById = mutableMapOf<String, WireReportRequest>()
+    val claims = mutableListOf<WireClaimRequest>()
+    val status = mutableMapOf<String, String>()
+
+    /** Next leases to hand out (in order). A lease stays queued until a report arrives. */
+    val queue = ArrayDeque<WireCommandLease>()
+    /** When true, the same lease is redelivered even after reports (simulates lost reports). */
+    var redeliverAlways = false
+    var failReports = false
+    var failReconcile = false
+
+    override fun putProfileRevision(req: WireProfileRevisionRequest): ApiResult<WireProfileRevisionResponse> = error("unused")
+    override fun postBatch(req: WireBatchRequest): ApiResult<WireBatchResponse> = error("unused")
+    override fun postStatus(req: WireStatusRequest): ApiResult<WireStatusResult> = error("unused")
+
+    override fun reconcile(req: WireReconcileRequest): ApiResult<WireReconcileResponse> {
+        if (failReconcile) return ApiResult.NetworkError("down")
+        val prior = reconcileByRevision[req.clientStateRevision]
+        if (prior != null && prior != req) return ApiResult.HttpError(409, null, null)
+        reconcileByRevision[req.clientStateRevision] = req
+        reconciles += req
+        val status = when {
+            req.localExecutionRecords.isNotEmpty() -> "action_required"
+            else -> "aligned"
+        }
+        return ApiResult.Ok(200, WireReconcileResponse(status, planRevisionId, null))
+    }
+
+    override fun claim(req: WireClaimRequest): ApiResult<WireClaimResponse> {
+        claims += req
+        val last = reconciles.lastOrNull()
+        if (last == null || last.clientStateRevision != req.clientStateRevision) return none()
+        if (last.localExecutionRecords.isNotEmpty()) return none()
+        val lease = queue.firstOrNull() ?: return none()
+        if (!redeliverAlways && status[lease.commandId] != null && status[lease.commandId] != "leased") {
+            queue.removeFirst()
+            return claim(req)
+        }
+        status.putIfAbsent(lease.commandId, "leased")
+        return ApiResult.Ok(200, WireClaimResponse("leased", lease))
+    }
+
+    override fun report(req: WireReportRequest): ApiResult<WireStatusResult> {
+        if (failReports) return ApiResult.NetworkError("down")
+        val old = reportById[req.reportId]
+        if (old != null) {
+            return if (old == req) ApiResult.Ok(200, WireStatusResult("already_recorded"))
+            else ApiResult.HttpError(409, null, null)
+        }
+        reportById[req.reportId] = req
+        reports += req
+        status[req.commandId] = req.state
+        return ApiResult.Ok(200, WireStatusResult("recorded"))
+    }
+
+    fun statesFor(commandId: String) = reports.filter { it.commandId == commandId }.map { it.state }
+
+    private fun none() = ApiResult.Ok(200, WireClaimResponse("none", null))
+}
