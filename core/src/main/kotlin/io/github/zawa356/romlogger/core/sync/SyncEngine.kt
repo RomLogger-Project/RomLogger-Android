@@ -125,7 +125,7 @@ class SyncEngine(
                     publish(SyncPhase.ERROR, "profile revision refused by server (${refusedProfiles.size}); its data is kept locally")
                 } else {
                     // Keep the diagnostic of a split/re-register step that made no progress yet.
-                    publish(SyncPhase.IDLE, if (r.progress) null else _status.value.lastError)
+                    publish(SyncPhase.IDLE, if (r.keepError) _status.value.lastError else null)
                 }
                 if (progress) SyncCycleResult.PROGRESS else SyncCycleResult.NOTHING_TO_DO
             }
@@ -133,7 +133,8 @@ class SyncEngine(
     }
 
     private sealed class Step {
-        data class Continue(val progress: Boolean) : Step()
+        /** [keepError]: a split/re-register step; more work is pending but the diagnostic stays. */
+        data class Continue(val progress: Boolean, val keepError: Boolean = false) : Step()
         data class Stop(val result: SyncCycleResult) : Step()
     }
 
@@ -240,6 +241,7 @@ class SyncEngine(
                     val at = clock.nowMs()
                     spool.markAcked(sent.map { it.recordId }, at)
                     lastAckAtMs = at
+                    unknownProfileStreak = 0
                     Step.Continue(true)
                 } else {
                     if (fromBisect) bisectQueue.addFirst(sent)
@@ -304,7 +306,7 @@ class SyncEngine(
                     bisectQueue.addFirst(sent.subList(0, half))
                 }
                 _status.value = _status.value.copy(lastError = "batch too large; limit now $batchLimit records")
-                return Step.Continue(false)
+                return Step.Continue(true, keepError = true)
             }
             422 -> {
                 if (code == "UNKNOWN_PROFILE_REVISION") {
@@ -321,7 +323,7 @@ class SyncEngine(
                         return Step.Stop(fail("server keeps reporting unknown profile revision", res.retryAfterSec))
                     }
                     _status.value = _status.value.copy(lastError = "server does not know a profile revision; re-registering")
-                    return Step.Continue(false)
+                    return Step.Continue(true, keepError = true)
                 }
                 unknownProfileStreak = 0
                 val named = recordsNamed(res, sent)
@@ -341,7 +343,7 @@ class SyncEngine(
                 bisectQueue.addFirst(sent.subList(half, sent.size))
                 bisectQueue.addFirst(sent.subList(0, half))
                 _status.value = _status.value.copy(lastError = "422 $code; isolating invalid record")
-                return Step.Continue(false)
+                return Step.Continue(true, keepError = true)
             }
             409 -> {
                 if (code == "RECORD_ID_CONFLICT" || code == "SEQUENCE_CONFLICT") {
