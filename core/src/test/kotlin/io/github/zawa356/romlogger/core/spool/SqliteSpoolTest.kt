@@ -1,0 +1,195 @@
+package io.github.zawa356.romlogger.core.spool
+
+import io.github.zawa356.romlogger.core.model.ChannelKind
+import io.github.zawa356.romlogger.core.model.ParamValue
+import io.github.zawa356.romlogger.core.model.ProfileRevision
+import io.github.zawa356.romlogger.core.model.Provenance
+import io.github.zawa356.romlogger.core.model.RecordKind
+import io.github.zawa356.romlogger.core.model.RunInfo
+import io.github.zawa356.romlogger.core.model.SegmentInfo
+import io.github.zawa356.romlogger.core.model.StandardParameters
+import io.github.zawa356.romlogger.core.model.StoredRecord
+import io.github.zawa356.romlogger.core.model.SyncEligibility
+import io.github.zawa356.romlogger.core.model.SyncState
+import io.github.zawa356.romlogger.core.testutil.JdbcSqlDriver
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class SqliteSpoolTest {
+    @get:Rule val tmp = TemporaryFolder()
+
+    private var now = 1_000_000L
+    private val clock = io.github.zawa356.romlogger.core.util.Clock { now }
+    private val dev = "00000000-0000-4000-8000-0000000000d1"
+    private val veh = "00000000-0000-4000-8000-0000000000e1"
+    private val rev = ProfileRevision("00000000-0000-4000-8000-000000000a01", "standard", 1, "synthetic-fp",
+        listOf(StandardParameters.ENGINE_SPEED), 1L)
+    private var idCounter = 0
+
+    private fun id() = "00000000-0000-4000-8000-%012d".format(++idCounter)
+
+    private fun newSpool(driver: JdbcSqlDriver = JdbcSqlDriver()) = SqliteSpool(driver, clock)
+
+    private fun SqliteSpool.setupRun(runId: String = id(), device: String? = dev, vehicle: String? = veh, at: Long = 0): String {
+        saveRun(RunInfo(runId, at, null, device, vehicle))
+        saveProfileRevision(rev)
+        saveSegment(SegmentInfo("seg-$runId", runId, rev.profileRevisionId, at))
+        return runId
+    }
+
+    private fun obs(run: String, seq: Long, at: Long = seq, channel: ChannelKind = ChannelKind.ECU, revId: String? = rev.profileRevisionId) =
+        StoredRecord(id(), run, "seg-$run", seq, RecordKind.OBSERVATION, channel, Provenance.SYNTHETIC, at, revId,
+            listOf(ParamValue(StandardParameters.ENGINE_SPEED.parameterId, 1000.0 + seq)),
+            eligibility = if (channel == ChannelKind.ECU) SyncEligibility.SENDABLE else SyncEligibility.LOCAL_ONLY)
+
+    private fun event(run: String, seq: Long, at: Long = seq) =
+        StoredRecord(id(), run, null, seq, RecordKind.EVENT, ChannelKind.AGENT, Provenance.SYNTHETIC, at, null,
+            eventType = "logging_start", dataJson = """{"a":1}""", eligibility = SyncEligibility.SENDABLE)
+
+    @Test fun recordsSurviveReopenOfFileDatabase() {
+        val path = tmp.newFile("spool.db").absolutePath
+        val records: List<StoredRecord>
+        val run: String
+        JdbcSqlDriver(path).use { d ->
+            val s = newSpool(d)
+            run = s.setupRun()
+            records = listOf(event(run, 0), obs(run, 1), obs(run, 2, channel = ChannelKind.GNSS))
+            s.append(records)
+        }
+        JdbcSqlDriver(path).use { d ->
+            val s = newSpool(d)
+            assertEquals(records, s.records(run))
+            assertEquals(2L, s.maxSequence(run))
+            assertEquals(rev, s.profileRevision(rev.profileRevisionId))
+            assertEquals(RunInfo(run, 0, null, dev, veh), s.run(run))
+            assertEquals(SyncState.LOCAL_ONLY, s.stateOf(records[2].recordId))
+            assertEquals(2L, s.stats().pendingRecords)
+            assertEquals(1L, s.stats().localOnlyRecords)
+        }
+    }
+
+    @Test fun runSequenceIsUniqueAndAppendIsAtomic() {
+        val s = newSpool()
+        val run = s.setupRun()
+        s.append(listOf(obs(run, 0)))
+        assertFailsWith<SpoolWriteException> { s.append(listOf(obs(run, 1), obs(run, 0))) }
+        // the failed batch is rolled back entirely
+        assertEquals(listOf(0L), s.records(run).map { it.sequence })
+        assertEquals(-1L, s.maxSequence("missing-run"))
+    }
+
+    @Test fun markAckedOnlyTouchesGivenPendingIds() {
+        val s = newSpool()
+        val run = s.setupRun()
+        val r = listOf(obs(run, 0), obs(run, 1), obs(run, 2), obs(run, 3, channel = ChannelKind.IMU))
+        s.append(r)
+        s.quarantine(listOf(r[2].recordId), "bad", 5)
+        s.markAcked(listOf(r[0].recordId, r[2].recordId, r[3].recordId, "unknown"), 10)
+        assertEquals(SyncState.ACKED, s.stateOf(r[0].recordId))
+        assertEquals(SyncState.PENDING, s.stateOf(r[1].recordId))
+        assertEquals(SyncState.QUARANTINED, s.stateOf(r[2].recordId))
+        assertEquals(SyncState.LOCAL_ONLY, s.stateOf(r[3].recordId))
+    }
+
+    @Test fun quarantineKeepsRecordsWithReason() {
+        val s = newSpool()
+        val run = s.setupRun()
+        val r = listOf(obs(run, 0), obs(run, 1))
+        s.append(r)
+        s.quarantine(listOf(r[0].recordId), "SCHEMA_INVALID", 7)
+        assertEquals(SyncState.QUARANTINED, s.stateOf(r[0].recordId))
+        assertEquals("SCHEMA_INVALID", s.quarantineReason(r[0].recordId))
+        assertEquals(2, s.records(run).size)
+        assertEquals(1L, s.stats().quarantinedRecords)
+        s.markProfileRegistered(rev.profileRevisionId, 1)
+        assertEquals(listOf(r[1].recordId), s.nextBatchCandidates(10, false, dev, veh).map { it.recordId })
+    }
+
+    @Test fun purgeDeletesOnlyAckedByAgeThenSize() {
+        val s = newSpool()
+        val run = s.setupRun()
+        val r = (0L..5L).map { obs(run, it) } + obs(run, 6, channel = ChannelKind.GNSS)
+        s.append(r)
+        s.quarantine(listOf(r[5].recordId), "x", 1)
+        s.markAcked(listOf(r[0].recordId), 100)           // old
+        s.markAcked(listOf(r[1].recordId), 900_000)       // recent
+        s.markAcked(listOf(r[2].recordId), 950_000)       // recent, newer
+        now = 1_000_000
+        assertEquals(1, s.purgeAcked(olderThanMs = 500_000, maxBytes = null))
+        assertNull(s.stateOf(r[0].recordId))
+        // size limit: keep at most one ACKED record's worth -> oldest ACKED (r1) goes first
+        assertEquals(0, s.purgeAcked(olderThanMs = 10_000_000, maxBytes = 10_000)) // both fit
+        assertEquals(1, s.purgeAcked(olderThanMs = 10_000_000, maxBytes = 250))
+        assertNull(s.stateOf(r[1].recordId))
+        assertEquals(SyncState.ACKED, s.stateOf(r[2].recordId))
+        assertEquals(1, s.purgeAcked(olderThanMs = 10_000_000, maxBytes = 0))
+        // PENDING, QUARANTINED and LOCAL_ONLY are never purged
+        assertEquals(0, s.purgeAcked(olderThanMs = -10_000_000, maxBytes = 0))
+        assertEquals(listOf(3L, 4L, 5L, 6L), s.records(run).map { it.sequence })
+    }
+
+    @Test fun assignmentFilterHoldsForeignAndUnassignedRuns() {
+        val s = newSpool()
+        val mine = s.setupRun()
+        val other = s.setupRun(vehicle = "00000000-0000-4000-8000-0000000000e2")
+        val unassigned = s.setupRun(device = null, vehicle = null)
+        s.markProfileRegistered(rev.profileRevisionId, 1)
+        s.append(listOf(obs(other, 0, at = 1)))
+        s.append(listOf(obs(unassigned, 0, at = 2)))
+        s.append(listOf(obs(mine, 0, at = 0)))
+        assertEquals(listOf(mine), s.nextBatchCandidates(10, true, dev, veh).map { it.runId })
+        assertEquals(listOf(mine), s.nextBatchCandidates(10, false, dev, veh).map { it.runId })
+    }
+
+    @Test fun unregisteredProfileObservationsAreSkippedButEventsAreSendable() {
+        val s = newSpool()
+        val run = s.setupRun()
+        val r = listOf(event(run, 0), obs(run, 1), obs(run, 2, channel = ChannelKind.GNSS))
+        s.append(r)
+        assertEquals(listOf(r[0].recordId), s.nextBatchCandidates(10, false, dev, veh).map { it.recordId })
+        assertEquals(listOf(rev), s.unregisteredProfileRevisionsWithPending())
+        assertTrue(!s.isProfileRegistered(rev.profileRevisionId))
+        s.markProfileRegistered(rev.profileRevisionId, 1)
+        assertTrue(s.isProfileRegistered(rev.profileRevisionId))
+        assertEquals(emptyList(), s.unregisteredProfileRevisionsWithPending())
+        // GNSS (LOCAL_ONLY) is never a candidate
+        assertEquals(listOf(0L, 1L), s.nextBatchCandidates(10, false, dev, veh).map { it.sequence })
+    }
+
+    @Test fun newestAndOldestSelection() {
+        val s = newSpool()
+        val oldRun = s.setupRun(at = 0)
+        val newRun = s.setupRun(at = 1000)
+        s.markProfileRegistered(rev.profileRevisionId, 1)
+        s.append((0L..9L).map { obs(oldRun, it, at = it) })
+        s.append((0L..9L).map { obs(newRun, it, at = 1000 + it) })
+        val oldest = s.nextBatchCandidates(3, false, dev, veh)
+        assertEquals(listOf(oldRun), oldest.map { it.runId }.distinct())
+        assertEquals(listOf(0L, 1L, 2L), oldest.map { it.sequence })
+        val newest = s.nextBatchCandidates(3, true, dev, veh)
+        assertEquals(listOf(newRun), newest.map { it.runId }.distinct())
+        assertEquals(listOf(7L, 8L, 9L), newest.map { it.sequence })
+        s.markAcked(newest.map { it.recordId }, 5)
+        assertEquals(listOf(4L, 5L, 6L), s.nextBatchCandidates(3, true, dev, veh).map { it.sequence })
+    }
+
+    @Test fun profileRevisionIsImmutable() {
+        val s = newSpool()
+        s.saveProfileRevision(rev)
+        s.saveProfileRevision(rev) // idempotent
+        assertFailsWith<SpoolWriteException> { s.saveProfileRevision(rev.copy(fingerprint = "changed")) }
+    }
+
+    @Test fun endRunSetsEndOnce() {
+        val s = newSpool()
+        val run = s.setupRun()
+        s.endRun(run, 50)
+        s.endRun(run, 60)
+        assertEquals(50L, s.run(run)?.endedAtMs)
+    }
+}
