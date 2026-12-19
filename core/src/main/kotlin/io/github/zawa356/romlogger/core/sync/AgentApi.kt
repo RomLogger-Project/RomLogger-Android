@@ -1,0 +1,25 @@
+package io.github.zawa356.romlogger.core.sync
+
+/**
+ * HTTP client boundary for wire v1 (T03 implements `OkHttpAgentApi`).
+ * Every call carries `Authorization: Bearer <device token>`. TLS verification is never
+ * disabled; plain http is only accepted for loopback hosts (tests / local mock).
+ */
+interface AgentApi {
+    fun putProfileRevision(req: WireProfileRevisionRequest): ApiResult<WireProfileRevisionResponse>
+    fun postBatch(req: WireBatchRequest): ApiResult<WireBatchResponse>
+    fun postStatus(req: WireStatusRequest): ApiResult<WireStatusResult>
+    fun claim(req: WireClaimRequest): ApiResult<WireClaimResponse>
+    fun report(req: WireReportRequest): ApiResult<WireStatusResult>
+    fun reconcile(req: WireReconcileRequest): ApiResult<WireReconcileResponse>
+}
+
+sealed class ApiResult<out T> {
+    data class Ok<T>(val httpStatus: Int, val body: T) : ApiResult<T>()
+    /** Non-2xx with optional parsed error body and Retry-After seconds. */
+    data class HttpError(val httpStatus: Int, val error: WireErrorResponse?, val retryAfterSec: Long?) : ApiResult<Nothing>()
+    /** Connection failure / timeout / unparseable 2xx: outcome unknown, treat as not ACKed. */
+    data class NetworkError(val message: String) : ApiResult<Nothing>()
+    /** Not configured (no URL/token/IDs) or URL rejected (non-https, non-loopback). */
+    data class NotConfigured(val reason: String) : ApiResult<Nothing>()
+}
