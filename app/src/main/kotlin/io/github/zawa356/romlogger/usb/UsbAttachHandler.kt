@@ -1,0 +1,146 @@
+package io.github.zawa356.romlogger.usb
+
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
+import android.os.Build
+import android.util.Log
+import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+enum class UsbAttachState { NONE, PERMISSION_PENDING, PERMISSION_DENIED, ATTACHED_UNSUPPORTED }
+
+/** Identification by vendor/product ID only. Serial numbers are never read or logged. */
+data class UsbDeviceKey(val vendorId: Int, val productId: Int) {
+    override fun toString(): String = "%04x:%04x".format(vendorId, productId)
+}
+
+/**
+ * Handles USB_DEVICE_ATTACHED / DETACHED for the (future) ECU adapter.
+ *
+ * Sprint 1: no adapter is supported, so a device that obtains permission ends in
+ * ATTACHED_UNSUPPORTED. No interface is claimed and no bytes are sent to the device.
+ * When the app was launched by the attach intent filter and the user accepted the
+ * system dialog, permission is already granted and no second request is made.
+ */
+class UsbAttachHandler(context: Context) {
+    private val appContext = context.applicationContext
+    private val usbManager: UsbManager? = appContext.getSystemService(Context.USB_SERVICE) as? UsbManager
+
+    private val _state = MutableStateFlow(UsbAttachState.NONE)
+    val state: StateFlow<UsbAttachState> = _state.asStateFlow()
+    private val _device = MutableStateFlow<UsbDeviceKey?>(null)
+    val device: StateFlow<UsbDeviceKey?> = _device.asStateFlow()
+
+    private var receiverRegistered = false
+    private val permissionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != ACTION_USB_PERMISSION) return
+            val dev = IntentCompat.getParcelableExtra(intent, UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+            val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+            onPermissionResult(dev?.let { UsbDeviceKey(it.vendorId, it.productId) }, granted)
+        }
+    }
+
+    /** Entry point for MainActivity.onCreate/onNewIntent and a detach receiver. */
+    fun handleIntent(intent: Intent?) {
+        when (intent?.action) {
+            UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
+                val dev = IntentCompat.getParcelableExtra(intent, UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                if (dev == null) {
+                    onNoDevice()
+                    return
+                }
+                val mgr = usbManager
+                if (mgr == null) {
+                    onNoDevice()
+                    return
+                }
+                onDeviceAttached(UsbDeviceKey(dev.vendorId, dev.productId), mgr.hasPermission(dev)) {
+                    requestPermission(mgr, dev)
+                }
+            }
+            UsbManager.ACTION_USB_DEVICE_DETACHED -> onDetached()
+            else -> Unit
+        }
+    }
+
+    internal fun onNoDevice() {
+        _device.value = null
+        _state.value = UsbAttachState.NONE
+    }
+
+    internal fun onDeviceAttached(key: UsbDeviceKey, hasPermission: Boolean, request: () -> Unit) {
+        _device.value = key
+        Log.i(TAG, "USB device attached $key")
+        if (hasPermission) {
+            _state.value = UsbAttachState.ATTACHED_UNSUPPORTED
+            return
+        }
+        _state.value = UsbAttachState.PERMISSION_PENDING
+        try {
+            request()
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "USB permission request failed: ${e.javaClass.simpleName}")
+            _state.value = UsbAttachState.PERMISSION_DENIED
+        }
+    }
+
+    internal fun onPermissionResult(key: UsbDeviceKey?, granted: Boolean) {
+        val current = _device.value
+        // Ignore stale answers for a device that is no longer the current one.
+        if (current == null || (key != null && key != current)) return
+        if (_state.value != UsbAttachState.PERMISSION_PENDING) return
+        _state.value = if (granted) UsbAttachState.ATTACHED_UNSUPPORTED else UsbAttachState.PERMISSION_DENIED
+        Log.i(TAG, "USB permission ${if (granted) "granted" else "denied"} for $current")
+    }
+
+    internal fun onDetached() {
+        _device.value = null
+        _state.value = UsbAttachState.NONE
+    }
+
+    private fun requestPermission(mgr: UsbManager, dev: UsbDevice) {
+        if (!receiverRegistered) {
+            ContextCompat.registerReceiver(appContext, permissionReceiver, IntentFilter(ACTION_USB_PERMISSION),
+                ContextCompat.RECEIVER_NOT_EXPORTED)
+            receiverRegistered = true
+        }
+        mgr.requestPermission(dev, permissionPendingIntent(appContext))
+    }
+
+    /** Unregisters the permission receiver (call from the owner's onDestroy). */
+    fun close() {
+        if (receiverRegistered) {
+            try { appContext.unregisterReceiver(permissionReceiver) } catch (_: IllegalArgumentException) {}
+            receiverRegistered = false
+        }
+    }
+
+    companion object {
+        private const val TAG = "UsbAttachHandler"
+        const val ACTION_USB_PERMISSION = "io.github.zawa356.romlogger.USB_PERMISSION"
+
+        /**
+         * The system fills EXTRA_DEVICE / EXTRA_PERMISSION_GRANTED into this intent, so it
+         * must be FLAG_MUTABLE on API 31+; the explicit package keeps it safe (API 34 forbids
+         * mutable implicit PendingIntents).
+         */
+        internal fun pendingIntentFlags(sdkInt: Int = Build.VERSION.SDK_INT): Int =
+            if (sdkInt >= Build.VERSION_CODES.S) PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            else PendingIntent.FLAG_UPDATE_CURRENT
+
+        internal fun permissionIntent(context: Context): Intent =
+            Intent(ACTION_USB_PERMISSION).setPackage(context.packageName)
+
+        internal fun permissionPendingIntent(context: Context): PendingIntent =
+            PendingIntent.getBroadcast(context, 0, permissionIntent(context), pendingIntentFlags())
+    }
+}

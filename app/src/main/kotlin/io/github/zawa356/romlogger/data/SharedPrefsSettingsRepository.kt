@@ -1,0 +1,91 @@
+package io.github.zawa356.romlogger.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import io.github.zawa356.romlogger.core.config.AcquisitionMode
+import io.github.zawa356.romlogger.core.config.AppSettings
+import io.github.zawa356.romlogger.core.config.SettingsRepository
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/**
+ * [SettingsRepository] on private SharedPreferences (plain keys, no secrets: the token
+ * lives in [KeystoreTokenStore]). Unknown/corrupt stored values fall back to defaults.
+ * Validation of URLs/IDs is the caller's (T07 config validation) responsibility.
+ */
+class SharedPrefsSettingsRepository(
+    context: Context,
+    prefsName: String = PREFS_NAME,
+) : SettingsRepository {
+    private val prefs: SharedPreferences =
+        context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+    private val _settings = MutableStateFlow(read(prefs))
+    override val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+
+    @Synchronized
+    override fun update(transform: (AppSettings) -> AppSettings) {
+        val next = transform(_settings.value)
+        if (next == _settings.value) return
+        write(prefs, next)
+        _settings.value = next
+    }
+
+    companion object {
+        const val PREFS_NAME = "romlogger_settings"
+        private const val K_SERVER = "server_base_url"
+        private const val K_DEVICE = "device_id"
+        private const val K_VEHICLE = "vehicle_id"
+        private const val K_RETENTION = "acked_retention_days"
+        private const val K_MAX_ACKED = "max_acked_bytes"
+        private const val K_MIN_FREE = "min_free_bytes_warning"
+        private const val K_PROFILE = "active_measurement_profile_id"
+        private const val K_PRESET = "active_display_preset_id"
+        private const val K_MODE = "acquisition_mode"
+        private const val K_GNSS_HZ = "gnss_hz"
+        private const val K_IMU_HZ = "imu_hz"
+
+        internal fun read(p: SharedPreferences): AppSettings {
+            val d = AppSettings()
+            return AppSettings(
+                serverBaseUrl = p.getString(K_SERVER, d.serverBaseUrl),
+                deviceId = p.getString(K_DEVICE, d.deviceId),
+                vehicleId = p.getString(K_VEHICLE, d.vehicleId),
+                ackedRetentionDays = p.safeInt(K_RETENTION, d.ackedRetentionDays),
+                maxAckedBytes = p.safeLong(K_MAX_ACKED, d.maxAckedBytes),
+                minFreeBytesWarning = p.safeLong(K_MIN_FREE, d.minFreeBytesWarning),
+                activeMeasurementProfileId = p.getString(K_PROFILE, null) ?: d.activeMeasurementProfileId,
+                activeDisplayPresetId = p.getString(K_PRESET, null) ?: d.activeDisplayPresetId,
+                acquisitionMode = p.getString(K_MODE, null)
+                    ?.let { name -> AcquisitionMode.entries.firstOrNull { it.name == name } }
+                    ?: d.acquisitionMode,
+                gnssHz = p.safeDouble(K_GNSS_HZ, d.gnssHz),
+                imuHz = p.safeDouble(K_IMU_HZ, d.imuHz),
+            )
+        }
+
+        internal fun write(p: SharedPreferences, s: AppSettings) {
+            // commit(): settings changes are rare and must survive an immediate process kill.
+            p.edit()
+                .putString(K_SERVER, s.serverBaseUrl)
+                .putString(K_DEVICE, s.deviceId)
+                .putString(K_VEHICLE, s.vehicleId)
+                .putInt(K_RETENTION, s.ackedRetentionDays)
+                .putLong(K_MAX_ACKED, s.maxAckedBytes)
+                .putLong(K_MIN_FREE, s.minFreeBytesWarning)
+                .putString(K_PROFILE, s.activeMeasurementProfileId)
+                .putString(K_PRESET, s.activeDisplayPresetId)
+                .putString(K_MODE, s.acquisitionMode.name)
+                .putString(K_GNSS_HZ, s.gnssHz.toString())
+                .putString(K_IMU_HZ, s.imuHz.toString())
+                .commit()
+        }
+
+        private fun SharedPreferences.safeInt(k: String, def: Int) =
+            try { getInt(k, def) } catch (e: ClassCastException) { def }
+        private fun SharedPreferences.safeLong(k: String, def: Long) =
+            try { getLong(k, def) } catch (e: ClassCastException) { def }
+        private fun SharedPreferences.safeDouble(k: String, def: Double): Double =
+            try { getString(k, null)?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 } ?: def } catch (e: ClassCastException) { def }
+    }
+}
