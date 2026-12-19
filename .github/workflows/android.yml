@@ -52,7 +52,9 @@ jobs:
             "$AAPT2" dump badging "$APK" | grep -E "^(package|sdkVersion|targetSdkVersion|native-code|uses-permission)" || true
             "$APKSIGNER" verify --print-certs "$APK" | grep -E "Signer #1 certificate (DN|SHA-256)" || true
             echo '```'
-          } | tee apk-facts.md >> "$GITHUB_STEP_SUMMARY"
+          } > apk-facts.md
+          cat apk-facts.md
+          cat apk-facts.md >> "$GITHUB_STEP_SUMMARY"
           cp apk-facts.md app/build/outputs/apk/debug/
       - name: Upload debug APK
         if: success()
