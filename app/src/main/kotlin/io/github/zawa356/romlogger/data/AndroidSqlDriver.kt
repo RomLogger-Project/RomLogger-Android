@@ -42,7 +42,7 @@ class AndroidSqlDriver(private val db: SQLiteDatabase) : SqlDriver {
         val cursor = db.rawQueryWithFactory({ _, driver, editTable, query ->
             bindAll(query, args)
             SQLiteCursor(driver, editTable, query)
-        }, sql, null, null)
+        }, sql, null, "")
         cursor.use { c ->
             val row = CursorRow(c)
             val out = ArrayList<T>(c.count)
