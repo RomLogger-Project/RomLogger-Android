@@ -1,0 +1,73 @@
+package io.github.zawa356.romlogger.core.vehicle.ssm
+
+/**
+ * SSM2 over K-Line (ISO 9141, 4800 bps 8N1) constants, written from the public packet
+ * description: `0x80, destination, source, length, data..., checksum`, where the checksum
+ * is the low 8 bits of the sum of all preceding bytes and `length` counts the data bytes.
+ *
+ * Only the read-only subset is modelled: ECU init (0xBF -> 0xFF) and single-response
+ * memory address read (0xA8 -> 0xE8). Write/reset commands are intentionally absent.
+ */
+object SsmProtocol {
+    const val HEADER: Int = 0x80
+    const val ADDR_ECU: Int = 0x10
+    const val ADDR_TESTER: Int = 0xF0
+
+    const val CMD_INIT: Int = 0xBF
+    const val CMD_READ_ADDRESSES: Int = 0xA8
+    const val RESP_INIT: Int = 0xFF
+    const val RESP_READ_ADDRESSES: Int = 0xE8
+
+    /** 0xA8 padding byte: 0x00 = answer once (the only mode this app uses). */
+    const val READ_MODE_SINGLE: Int = 0x00
+
+    /** Request command bytes that may ever be encoded towards the ECU. */
+    val ALLOWED_REQUEST_COMMANDS: Set<Int> = setOf(CMD_INIT, CMD_READ_ADDRESSES)
+
+    /** header + dst + src + len + checksum. */
+    const val FRAME_OVERHEAD: Int = 5
+    const val MAX_DATA_LENGTH: Int = 0xFF
+
+    /** (255 data bytes - command - mode) / 3 bytes per address. */
+    const val MAX_ADDRESSES_PER_REQUEST: Int = (MAX_DATA_LENGTH - 2) / 3
+    const val MAX_ADDRESS: Int = 0xFFFFFF
+
+    /** Init response: 0xFF + SSM ID (3) + ROM ID (5) + capability bytes. */
+    const val SSM_ID_LENGTH: Int = 3
+    const val ROM_ID_LENGTH: Int = 5
+
+    fun checksum(bytes: ByteArray, from: Int = 0, toExclusive: Int = bytes.size): Int {
+        var sum = 0
+        for (i in from until toExclusive) sum += bytes[i].toInt() and 0xFF
+        return sum and 0xFF
+    }
+}
+
+enum class SsmErrorKind {
+    /** No complete response before the deadline. */
+    TIMEOUT,
+    /** Transport threw or reported a closed/broken link. */
+    TRANSPORT,
+    CHECKSUM_MISMATCH,
+    /** Frame length/structure invalid or response size does not match the request. */
+    LENGTH_MISMATCH,
+    /** Frame direction is not ECU -> tester where a response was expected. */
+    BAD_DIRECTION,
+    /** A valid frame with a response code other than the expected one. */
+    UNEXPECTED_RESPONSE,
+    /** Too much unparseable input while waiting for a response. */
+    GARBAGE,
+}
+
+data class SsmError(val kind: SsmErrorKind, val detail: String)
+
+/** Typed result; failures never carry substitute values. */
+sealed interface SsmOutcome<out T> {
+    data class Ok<T>(val value: T) : SsmOutcome<T>
+    data class Failed(val error: SsmError) : SsmOutcome<Nothing>
+}
+
+internal fun <T> failed(kind: SsmErrorKind, detail: String): SsmOutcome<T> =
+    SsmOutcome.Failed(SsmError(kind, detail))
+
+internal fun ByteArray.toHex(): String = joinToString(" ") { "%02X".format(it.toInt() and 0xFF) }
