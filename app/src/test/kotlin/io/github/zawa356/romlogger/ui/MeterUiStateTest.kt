@@ -1,0 +1,108 @@
+package io.github.zawa356.romlogger.ui
+
+import io.github.zawa356.romlogger.core.acquisition.LatestValue
+import io.github.zawa356.romlogger.core.acquisition.LoggerState
+import io.github.zawa356.romlogger.core.acquisition.SourceState
+import io.github.zawa356.romlogger.core.acquisition.SourceStatus
+import io.github.zawa356.romlogger.core.config.AppSettings
+import io.github.zawa356.romlogger.core.config.display.BuiltInDisplayPresets
+import io.github.zawa356.romlogger.core.config.display.Freshness
+import io.github.zawa356.romlogger.core.model.ChannelKind
+import io.github.zawa356.romlogger.core.model.ParamValue
+import io.github.zawa356.romlogger.core.model.Provenance
+import io.github.zawa356.romlogger.core.spool.SpoolStats
+import io.github.zawa356.romlogger.core.sync.SyncPhase
+import io.github.zawa356.romlogger.core.sync.SyncStatus
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MeterUiStateTest {
+    private val preset = BuiltInDisplayPresets.resolve("standard")
+
+    @Test fun emptySessionShowsNotReceivedAndNoSyntheticBadge() {
+        val s = MeterUiStateBuilder.build(MeterUiStateBuilder.emptySnapshot(), null, null, preset, null, emptyList(), 0)
+        assertTrue(s.widgets.all { it.freshness == Freshness.NOT_RECEIVED && it.text == "未取得" })
+        assertFalse(s.anySynthetic)
+        assertNull(s.sync.phase)
+        assertNull(s.sync.pendingRecords)
+        assertNull(s.runShortId)
+    }
+
+    @Test fun syntheticValueRaisesBadgeAndStatusFieldsAreMapped() {
+        val snap = MeterUiStateBuilder.emptySnapshot().copy(
+            loggerState = LoggerState.LOGGING,
+            runId = "0123456789abcdef",
+            latest = mapOf("ecu.engine_speed" to LatestValue(ParamValue("ecu.engine_speed", 900.0), ChannelKind.ECU, Provenance.SYNTHETIC, 990)),
+            sources = mapOf(ChannelKind.IMU to SourceState(SourceStatus.UNSUPPORTED), ChannelKind.ECU to SourceState(SourceStatus.RUNNING)),
+            lastObservedAtMs = 990,
+        )
+        val stats = SpoolStats(12, 1000, 3, 2, 0, null)
+        val s = MeterUiStateBuilder.build(snap, stats, SyncStatus(SyncPhase.AUTH_FAILED, lastError = "401"), preset, "attached", listOf("n"), 1000)
+        assertTrue(s.anySynthetic)
+        assertEquals("01234567", s.runShortId)
+        assertEquals(listOf(ChannelKind.ECU, ChannelKind.IMU), s.sources.map { it.channel })
+        assertEquals(12L, s.sync.pendingRecords)
+        assertEquals(2L, s.sync.quarantined)
+        assertEquals("401", s.sync.authError)
+        assertEquals(10L, s.lastObservedAgeMs)
+        assertEquals("900", s.widgets.first { it.parameterId == "ecu.engine_speed" }.text)
+    }
+
+    @Test fun measuredOnlyHasNoSyntheticBadge() {
+        val snap = MeterUiStateBuilder.emptySnapshot().copy(
+            latest = mapOf("gnss.speed" to LatestValue(ParamValue("gnss.speed", 1.0), ChannelKind.GNSS, Provenance.MEASURED, 0)),
+        )
+        val s = MeterUiStateBuilder.build(snap, null, SyncStatus(SyncPhase.IDLE), BuiltInDisplayPresets.resolve("driving"), null, emptyList(), 0)
+        assertFalse(s.anySynthetic)
+        assertNull(s.sync.authError)
+    }
+
+    @Test fun holderEmitsInitialState() = runTest {
+        val holder = MeterStateHolder(
+            backgroundScope, MutableStateFlow(MeterUiStateBuilder.emptySnapshot()), MutableStateFlow(preset), clock = { 0L },
+        )
+        assertEquals("standard", holder.uiState.first().presetId)
+    }
+}
+
+class SettingsFormTest {
+    private fun input(url: String = "", dev: String = "", veh: String = "", days: String = "7") =
+        SettingsFormInput(url, dev, veh, days, "engine", "standard")
+
+    @Test fun validInputUpdatesSettings() {
+        val r = SettingsForm.validate(
+            input("https://example.invalid:8443/", "11111111-2222-4333-8444-555555555555", "", "30"), AppSettings(),
+        ) as SettingsFormResult.Valid
+        assertEquals("https://example.invalid:8443", r.settings.serverBaseUrl)
+        assertEquals("11111111-2222-4333-8444-555555555555", r.settings.deviceId)
+        assertNull(r.settings.vehicleId)
+        assertEquals(30, r.settings.ackedRetentionDays)
+        assertEquals("engine", r.settings.activeDisplayPresetId)
+    }
+
+    @Test fun emptyUrlMeansLocalOnly() {
+        val r = SettingsForm.validate(input(), AppSettings(serverBaseUrl = "https://x.invalid")) as SettingsFormResult.Valid
+        assertNull(r.settings.serverBaseUrl)
+    }
+
+    @Test fun rejectsHttpPathBadIdsAndDays() {
+        for (bad in listOf("http://example.invalid", "https://example.invalid/api", "example.invalid", "https://user@host")) {
+            assertTrue(bad, SettingsForm.validate(input(url = bad), AppSettings()) is SettingsFormResult.Invalid)
+        }
+        val r = SettingsForm.validate(input(dev = "abc", veh = "xyz", days = "0"), AppSettings()) as SettingsFormResult.Invalid
+        assertEquals(3, r.errors.size)
+        assertTrue(SettingsForm.validate(input(days = "x"), AppSettings()) is SettingsFormResult.Invalid)
+    }
+
+    @Test fun tokenRules() {
+        assertTrue(SettingsForm.tokenError("") != null)
+        assertTrue(SettingsForm.tokenError("a b") != null)
+        assertNull(SettingsForm.tokenError("dummy-token-for-tests"))
+    }
+}
