@@ -25,3 +25,9 @@ interface TokenStore {
     fun getToken(): String?
     fun setToken(token: String?)
 }
+
+/** Settings persistence (T06 implements with SharedPreferences). Changes apply to future data only. */
+interface SettingsRepository {
+    val settings: kotlinx.coroutines.flow.StateFlow<AppSettings>
+    fun update(transform: (AppSettings) -> AppSettings)
+}

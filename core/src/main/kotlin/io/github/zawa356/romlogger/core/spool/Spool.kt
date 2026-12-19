@@ -18,6 +18,7 @@ import io.github.zawa356.romlogger.core.model.StoredRecord
 interface Spool {
     fun saveRun(run: RunInfo)
     fun endRun(runId: String, endedAtMs: Long)
+    fun run(runId: String): RunInfo?
     fun saveSegment(segment: SegmentInfo)
     fun saveProfileRevision(revision: ProfileRevision)
     fun profileRevision(id: String): ProfileRevision?
@@ -29,11 +30,14 @@ interface Spool {
     fun append(records: List<StoredRecord>)
 
     /**
-     * Next sendable PENDING records of one run for a batch, mixing newest and oldest
-     * (anti-starvation, wire v1 CT-09). Only records whose profile revision is
-     * registered (see [isProfileRegistered]) are returned for observations.
+     * Next SENDABLE PENDING records of ONE run for a batch, in sequence order.
+     * preferNewest=true picks the run/window holding the newest pending record,
+     * false the oldest (callers alternate: anti-starvation, wire v1 CT-09).
+     * Only runs whose stored assignment equals ([deviceId],[vehicleId]) are eligible
+     * (no cross-device/vehicle sends; unassigned runs are held). Observations whose
+     * profile revision is not registered are skipped.
      */
-    fun nextBatchCandidates(maxRecords: Int, preferNewest: Boolean): List<StoredRecord>
+    fun nextBatchCandidates(maxRecords: Int, preferNewest: Boolean, deviceId: String, vehicleId: String): List<StoredRecord>
 
     /** Mark exactly these IDs ACKED (after a verified committed response). */
     fun markAcked(recordIds: Collection<String>, ackedAtMs: Long)

@@ -46,3 +46,11 @@
 - 上限: profile parameters ≤200、values ≤200/record、本文 512KiB（batches）。Agent 初期値は 128 records / 256KiB。
 - commands: Server が配送するのは `suspend_ai_changes` のみ（`DELIVERABLE_ACTIONS`）、claim は `ROMLOGGER_ENABLE_COMMAND_CLAIM=true` 時のみ。OpenAPI 列挙の `apply_measurement_plan` 等は Server 未配送。→ Android の遠隔プロファイル適用は **模擬のみ**（T08）。表示プリセットの遠隔更新は契約なし（模擬のみ）。
 - 未統合 PR #78/#79（GNSS/IMU）・#80 は仕様として扱わない。
+
+## 5. 追補（並列開始前に凍結）
+
+- `StandardParameters`: mock ECU・プリセット・GNSS/IMU の共通パラメーターID。ECU側IDはプロジェクト内の名前で RomRaider 定義IDではない（実定義IDとの対応は後続）。
+- `Spool.run()`、`nextBatchCandidates(max, preferNewest, deviceId, vehicleId)`: 送信は run の割当（device/vehicle）が現在設定と一致する run のみ。未割当 run は保持（利用者確認待ち）。
+- `MeasurementSession`/`SourceBinding`/`LoggerControl`（acquisition）、`SyncRunner`/`SyncStatus`/`SyncPhase`（sync）、`SettingsRepository`（config）。
+- `AppGraph` の interface 型メンバーは統合時に統括が実装へ差し替える。各タスクは AppGraph・Manifest・Gradle を編集しない。
+- Manifest に `CHANGE_NETWORK_STATE`（API 34+ connectedDevice FGS の前提条件）を追加。
