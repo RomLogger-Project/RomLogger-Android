@@ -1,0 +1,199 @@
+package io.github.zawa356.romlogger.core.sync
+
+import kotlinx.serialization.KSerializer
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.io.IOException
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.TimeUnit
+
+/**
+ * wire v1 HTTP client over OkHttp.
+ *
+ * - `Authorization: Bearer <token>` on every call; the token is never logged or put into
+ *   an error message.
+ * - URL policy: https required; plain http only for loopback hosts (local mock/tests).
+ *   Anything else yields [ApiResult.NotConfigured] without touching the network.
+ * - TLS verification is the platform default and is never relaxed here. Redirects are not
+ *   followed (a redirect must not carry the bearer token elsewhere).
+ * - Responses are decoded leniently (unknown keys ignored) and read with a size cap.
+ *   A 2xx whose body cannot be decoded is a [ApiResult.NetworkError]: outcome unknown.
+ *
+ * [baseUrlProvider] is read on every call so a settings change takes effect immediately.
+ */
+class OkHttpAgentApi(
+    private val baseUrlProvider: () -> String?,
+    private val tokenProvider: () -> String?,
+    private val client: OkHttpClient = defaultClient(),
+    private val maxResponseBytes: Long = DEFAULT_MAX_RESPONSE_BYTES,
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
+) : AgentApi {
+
+    constructor(baseUrl: String, tokenProvider: () -> String?, client: OkHttpClient = defaultClient()) :
+        this({ baseUrl }, tokenProvider, client)
+
+    override fun putProfileRevision(req: WireProfileRevisionRequest): ApiResult<WireProfileRevisionResponse> =
+        call("PUT", listOf("profile-revisions", req.profileRevisionId),
+            WireJson.batch.encodeToString(WireProfileRevisionRequest.serializer(), req),
+            WireProfileRevisionResponse.serializer())
+
+    override fun postBatch(req: WireBatchRequest): ApiResult<WireBatchResponse> =
+        call("POST", listOf("telemetry", "batches"), encodeBatch(req), WireBatchResponse.serializer())
+
+    override fun postStatus(req: WireStatusRequest): ApiResult<WireStatusResult> =
+        call("POST", listOf("status"),
+            WireJson.keepNulls.encodeToString(WireStatusRequest.serializer(), req),
+            WireStatusResult.serializer())
+
+    override fun claim(req: WireClaimRequest): ApiResult<WireClaimResponse> =
+        call("POST", listOf("commands", "claim"),
+            WireJson.keepNulls.encodeToString(WireClaimRequest.serializer(), req),
+            WireClaimResponse.serializer())
+
+    override fun report(req: WireReportRequest): ApiResult<WireStatusResult> =
+        call("POST", listOf("commands", req.commandId, "report"),
+            WireJson.keepNulls.encodeToString(WireReportRequest.serializer(), req),
+            WireStatusResult.serializer())
+
+    override fun reconcile(req: WireReconcileRequest): ApiResult<WireReconcileResponse> =
+        call("POST", listOf("reconcile"),
+            WireJson.keepNulls.encodeToString(WireReconcileRequest.serializer(), req),
+            WireReconcileResponse.serializer())
+
+    private fun <T> call(
+        method: String,
+        segments: List<String>,
+        json: String,
+        serializer: KSerializer<T>,
+    ): ApiResult<T> {
+        val base = when (val v = validateBaseUrl(baseUrlProvider())) {
+            is UrlCheck.Ok -> v.url
+            is UrlCheck.Rejected -> return ApiResult.NotConfigured(v.reason)
+        }
+        val token = tokenProvider()
+        if (token.isNullOrEmpty()) return ApiResult.NotConfigured("device token not set")
+        if (!isValidToken(token)) return ApiResult.NotConfigured("device token has invalid characters or length")
+
+        val url = base.newBuilder().apply {
+            API_PREFIX.trim('/').split('/').forEach { addPathSegment(it) }
+            segments.forEach { addPathSegment(it) }
+        }.build()
+        val request = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/json")
+            .method(method, json.toRequestBody(JSON_MEDIA))
+            .build()
+
+        return try {
+            client.newCall(request).execute().use { resp -> handle(resp, serializer) }
+        } catch (e: IOException) {
+            ApiResult.NetworkError("I/O failure: ${e.javaClass.simpleName}")
+        } catch (e: IllegalStateException) {
+            ApiResult.NetworkError("HTTP client failure: ${e.javaClass.simpleName}")
+        }
+    }
+
+    private fun <T> handle(resp: Response, serializer: KSerializer<T>): ApiResult<T> {
+        val code = resp.code
+        val text = readCapped(resp)
+        if (code in 200..299) {
+            if (text == null) return ApiResult.NetworkError("HTTP $code: response body missing or too large")
+            return try {
+                ApiResult.Ok(code, WireJson.response.decodeFromString(serializer, text))
+            } catch (e: Exception) {
+                ApiResult.NetworkError("HTTP $code: unparseable response body")
+            }
+        }
+        val error = text?.let {
+            try {
+                WireJson.response.decodeFromString(WireErrorResponse.serializer(), it)
+            } catch (e: Exception) {
+                null
+            }
+        }
+        return ApiResult.HttpError(code, error, parseRetryAfter(resp.header("Retry-After"), nowMs()))
+    }
+
+    private fun readCapped(resp: Response): String? {
+        val body = resp.body ?: return null
+        return try {
+            val source = body.source()
+            source.request(maxResponseBytes + 1)
+            if (source.buffer.size > maxResponseBytes) null else source.buffer.readUtf8()
+        } catch (e: IOException) {
+            null
+        }
+    }
+
+    companion object {
+        const val DEFAULT_MAX_RESPONSE_BYTES: Long = 256L * 1024
+        private val JSON_MEDIA = "application/json".toMediaType()
+
+        fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(60, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .build()
+
+        fun encodeBatch(req: WireBatchRequest): String =
+            WireJson.batch.encodeToString(WireBatchRequest.serializer(), req)
+
+        /** Retry-After as delta-seconds or HTTP-date; null if absent/unparseable. */
+        fun parseRetryAfter(value: String?, nowMs: Long): Long? {
+            val v = value?.trim()
+            if (v.isNullOrEmpty()) return null
+            v.toLongOrNull()?.let { return if (it >= 0) it else null }
+            return try {
+                val at = ZonedDateTime.parse(v, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()
+                ((at - nowMs) / 1000).coerceAtLeast(0)
+            } catch (e: Exception) {
+                null
+            }
+        }
+
+        private fun isValidToken(token: String): Boolean =
+            token.length <= 512 && token.all { it in '\u0021'..'\u007e' }
+
+        fun isLoopbackHost(host: String): Boolean {
+            val h = host.lowercase().removePrefix("[").removeSuffix("]")
+            if (h == "localhost" || h == "::1" || h == "0:0:0:0:0:0:0:1") return true
+            val parts = h.split('.')
+            return parts.size == 4 && parts[0] == "127" && parts.all { p -> p.toIntOrNull()?.let { it in 0..255 } == true }
+        }
+
+        sealed class UrlCheck {
+            data class Ok(val url: HttpUrl) : UrlCheck()
+            data class Rejected(val reason: String) : UrlCheck()
+        }
+
+        fun validateBaseUrl(raw: String?): UrlCheck {
+            if (raw.isNullOrBlank()) return UrlCheck.Rejected("server URL not set")
+            val url = raw.trim().toHttpUrlOrNull() ?: return UrlCheck.Rejected("server URL invalid")
+            if (url.username.isNotEmpty() || url.password.isNotEmpty()) return UrlCheck.Rejected("server URL must not contain credentials")
+            if (url.query != null || url.fragment != null) return UrlCheck.Rejected("server URL must not contain query or fragment")
+            return when {
+                url.scheme == "https" -> UrlCheck.Ok(url.withoutTrailingSlash())
+                url.scheme == "http" && isLoopbackHost(url.host) -> UrlCheck.Ok(url.withoutTrailingSlash())
+                else -> UrlCheck.Rejected("https required (http only for loopback)")
+            }
+        }
+
+        private fun HttpUrl.withoutTrailingSlash(): HttpUrl {
+            val segs = pathSegments.filter { it.isNotEmpty() }
+            val b = newBuilder().encodedPath("/")
+            segs.forEach { b.addPathSegment(it) }
+            return b.build()
+        }
+    }
+}
