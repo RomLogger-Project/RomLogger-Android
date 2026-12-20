@@ -90,6 +90,14 @@ interface CommandHandler {
     /** A disabled handler makes its action "unsupported" (rejected before anything else). */
     val enabled: Boolean get() = true
 
+    /**
+     * true (default): the lease's plan revision must equal the plan revision adopted from
+     * reconcile (`stale_plan_revision` otherwise). An action that installs a NEW plan (the
+     * draft `apply_measurement_plan` delivery) sets false and enforces its own revision
+     * rules in [precheck]. Only consulted for enabled handlers.
+     */
+    val requiresCurrentPlanMatch: Boolean get() = true
+
     /** Extra action-specific validation before acceptance; returns a reject reason or null. */
     fun precheck(lease: WireCommandLease): String? = null
 
