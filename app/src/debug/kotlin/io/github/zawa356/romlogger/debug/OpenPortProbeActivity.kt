@@ -98,6 +98,8 @@ class OpenPortProbeActivity : Activity() {
                 appendLine("error: ${r.error ?: "-"}")
                 appendLine("failed_step: ${r.failedStep ?: "-"}")
                 appendLine("discarded_bytes: ${r.discardedBytes}")
+                appendLine("reply_numbers_echoed: ${r.replyNumbersEchoed}")
+                appendLine("stale_replies_dropped: ${r.staleRepliesDropped}")
                 appendLine("unmatched_replies (${r.unmatchedReplies.size}):")
                 r.unmatchedReplies.forEachIndexed { i, u -> appendLine("  [$i] $u") }
                 append("result: ${if (r.error == null) "PASS" else "STOPPED"}")

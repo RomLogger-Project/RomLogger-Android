@@ -350,16 +350,120 @@ class OpenPortTransportTest {
 
     // ---- bench diagnostics ----
 
+    // ---- reply numbering (fw 1.17 echoes the number, the fw 1.15 compatible does not) ----
+
     @Test
-    fun repliesWithoutNumbersAreReportedWithStepAndPartialIdentity() {
+    fun unnumberedAdapterIdentifiesLikeTheLabAdapter() {
+        dev.omitSeq = true
+        dev.firmware = "main code version : 1.15.4340"
+        dev.batteryMillivolts = 283
+        val s = OpenPortSession(dev, clock)
+        val id = s.identify()
+        assertEquals("main code version : 1.15.4340", id.firmware)
+        assertEquals(283, id.batteryMillivolts)
+        assertNull(s.failedStep)
+        val d = s.diagnostics()
+        assertEquals(false, d.adapterNumbersReplies)
+        assertTrue(d.recentUnmatched.isEmpty(), "every reply matched: ${d.recentUnmatched}")
+        s.close()
+        assertEquals(listOf("ati", "atr", "ata", "ata"), dev.lines.map { it.split(' ').first() })
+        assertOnlyAllowedLines()
+    }
+
+    @Test
+    fun unnumberedAdapterRunsTheFullSsmRead() {
+        dev.omitSeq = true
+        dev.loopback = true
+        dev.dataRecordChunk = 3
+        val s = OpenPortSession(dev, clock)
+        val reader = SsmReader(s.openSsmTransport(), clock)
+        assertIs<SsmOutcome.Ok<*>>(reader.init())
+        val r = reader.poll(reader.plan(listOf(TestParams.rpm, TestParams.coolant)))
+        assertEquals(mapOf("ecu.engine_speed" to 2000.0, "ecu.coolant_temp" to 82.0), r.values.associate { it.parameterId to it.value })
+        s.close()
+        assertEquals(
+            listOf("ati", "atr", "ata", "atr", "ato3", "atf3", "att3", "att3", "atc3", "ata"),
+            dev.lines.map { it.split(' ').first() },
+        )
+        assertOnlyAllowedLines()
+        assertEquals(0, s.diagnostics().strayReplies)
+    }
+
+    @Test
+    fun numberedAdapterStillRequiresTheNumber() {
+        val link = OpenPortLink(dev, clock)
+        link.execute(OpenPortCommand.ReadBatteryVoltage)
+        assertTrue(link.adapterNumbersReplies)
+        // After a numbered reply, a bare `aro` arriving before the real one is not ours.
+        dev.garbageBeforeNextReply = ascii("aro\r\naro 7\r\n")
+        val r = link.execute(OpenPortCommand.CloseAll)
+        assertEquals(listOf("257"), r.tokens)
+        assertEquals(2, link.strayReplies)
+        assertEquals(listOf("aro", "aro 7"), link.recentUnmatched())
+    }
+
+    @Test
+    fun numberedReplyWithWrongNumberOrShapeIsStray() {
+        val link = OpenPortLink(dev, clock)
+        dev.garbageBeforeNextReply = ascii("arr 16 130 1\r\narr 16\r\narr 16 130 256 9\r\n")
+        val r = link.execute(OpenPortCommand.ReadBatteryVoltage)
+        assertEquals(listOf("16", "130", "256"), r.tokens)
+        assertEquals(3, link.strayReplies)
+    }
+
+    @Test
+    fun unnumberedAdapterErrorIsReportedWithItsCode() {
+        dev.omitSeq = true
+        dev.errorFor = "ato3" to 20
+        val s = OpenPortSession(dev, clock)
+        val e = assertFailsWith<OpenPortException> { s.openSsmTransport() }
+        assertEquals(20, e.j2534Error)
+        assertEquals("open:ato3", s.failedStep)
+        assertTrue(dev.lines.none { it.startsWith("att") })
+    }
+
+    @Test
+    fun lateUnnumberedVoltageIsNotTakenForTheFreshReading() {
         dev.omitSeq = true
         val s = OpenPortSession(dev, clock)
-        assertFailsWith<OpenPortException> { s.identify() }
-        assertEquals("identify:ata", s.failedStep)
-        assertEquals("main code version : 1.17.4877", s.partialFirmware, "ari was received before the failure")
-        assertNull(s.partialBatteryMillivolts, "arr without number is not trusted")
+        s.identify()
+        // A vehicle is connected now; a late "no vehicle" reading of an earlier atr is waiting.
+        dev.batteryMillivolts = 12_400
+        dev.inject("arr 16 130\r\n")
+        assertFailsWith<OpenPortException> { s.openSsmTransport() }
+        assertEquals("open:vbatt_too_high", s.failedStep)
+        assertTrue(dev.lines.none { it.startsWith("ato") }, "channel must not open with vehicle voltage")
         val d = s.diagnostics()
-        assertEquals(listOf("arr 16 130", "aro"), d.recentUnmatched)
+        assertEquals(1, d.staleRepliesDropped)
+        assertEquals("arr 16 130", d.recentUnmatched.last())
+    }
+
+    @Test
+    fun lateAroOfATimedOutTransmitIsNotTakenForTheNextOne() {
+        dev.omitSeq = true
+        val s = OpenPortSession(dev, clock)
+        val t = s.openSsmTransport()
+        dev.dropNextReplyFor.add("o")
+        assertFailsWith<IOException> { t.write(SsmRequests.init().toBytes(), 300) }
+        t.read(ByteArray(64), 10) // ECU answer of the first request, if any
+        dev.inject("aro\r\n") // that transmit's aro, too late
+        val before = dev.lines.size
+        t.write(SsmRequests.init().toBytes(), 300)
+        assertEquals(before + 1, dev.lines.size)
+        assertEquals(1, s.diagnostics().staleRepliesDropped)
+        s.close()
+        assertOnlyAllowedLines()
+    }
+
+    @Test
+    fun diagnosticsReportTheFailedStepAndPartialIdentity() {
+        dev.arrReply = { seq -> "arr 16 abc $seq" }
+        val s = OpenPortSession(dev, clock)
+        s.identify()
+        assertNull(s.partialBatteryMillivolts, "malformed mV is not trusted")
+        assertFailsWith<OpenPortException> { s.openSsmTransport() }
+        assertEquals("open:vbatt_unreadable", s.failedStep)
+        assertEquals("main code version : 1.17.4877", s.partialFirmware)
         assertTrue(dev.lines.none { it.startsWith("ato") || it.startsWith("att") })
     }
 

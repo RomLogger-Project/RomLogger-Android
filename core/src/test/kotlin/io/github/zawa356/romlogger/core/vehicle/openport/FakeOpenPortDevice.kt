@@ -41,7 +41,10 @@ class FakeOpenPortDevice(
     var shortWriteNext: Int? = null
     /** Replace the `arr` reply text (without seq handling) for shape tests. */
     var arrReply: ((seq: Int?) -> String)? = null
-    /** Simulate an adapter that does not echo command numbers in its replies. */
+    /**
+     * Simulate an adapter that does not echo command numbers in its replies, like the
+     * compatible adapter on firmware 1.15 seen in the Lab (`arr 16 283`, `aro`).
+     */
     var omitSeq = false
     /** bulkOut calls made after [unplug]. */
     var writesAfterUnplug = 0
@@ -89,6 +92,9 @@ class FakeOpenPortDevice(
     override fun close() { closed = true }
 
     fun unplug() { gone = true }
+
+    /** Puts [text] in the receive queue now, as if a reply arrived late (no command sent). */
+    fun inject(text: String) = emit(text.toByteArray(Charsets.US_ASCII))
 
     /** Handles one line; returns how many payload bytes after it were consumed. */
     private fun handle(line: String, bytes: ByteArray, payloadAt: Int): Int {
