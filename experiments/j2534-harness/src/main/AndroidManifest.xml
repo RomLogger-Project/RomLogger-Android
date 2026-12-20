@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- J2534 lab harness (Issue #50, research only). Deliberately NO USB_DEVICE_ATTACHED
+     intent filter / device_filter.xml: the product app stays the default handler of the
+     OpenPort. No INTERNET permission. Exported only so that `adb shell am start -n` can
+     launch it; it has no launcher icon. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
+
+    <application
+        android:allowBackup="false"
+        android:label="J2534 lab (research)"
+        android:supportsRtl="true">
+        <activity
+            android:name=".HarnessActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:label="J2534 lab (research)" />
+    </application>
+</manifest>

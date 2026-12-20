@@ -1,0 +1,168 @@
+package io.github.zawa356.romlogger.j2534lab
+
+import io.github.zawa356.romlogger.core.util.Clock
+import io.github.zawa356.romlogger.core.vehicle.adapter.UsbDeviceDescriptor
+import io.github.zawa356.romlogger.core.vehicle.adapter.UsbEndpointDescriptor
+import io.github.zawa356.romlogger.core.vehicle.adapter.UsbInterfaceDescriptor
+import io.github.zawa356.romlogger.core.vehicle.openport.UsbBulkIo
+import io.github.zawa356.romlogger.j2534.kline.UsbBulkIoFactory
+import java.util.ArrayDeque
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+/** Same code the Activity runs on ART, executed on the JVM. */
+class SyntheticSuiteTest {
+    @Test
+    fun everySyntheticCasePasses() {
+        val lines = mutableListOf<String>()
+        val r = SyntheticSuite("jvm-unit-test").run { lines += it.toJson() }
+        val failed = r.cases.filter { !it.pass }
+        assertTrue(failed.isEmpty(), failed.joinToString("\n"))
+        assertTrue(r.cases.size >= 13, "cases ${r.cases.size}")
+        assertTrue(r.allPass)
+        assertTrue(r.summaryJson().contains("\"result\":\"PASS\""), r.summaryJson())
+        assertTrue(lines.all { it.startsWith("{") && !it.contains('\n') })
+        listOf("kline.ssm_init", "kline.ssm_read", "kline.allowlist_refuses_non_read_requests",
+            "can.obd_mode01_iso15765", "can.obd_mode09_vin_multiframe", "can.allowlist_refuses_mode04_and_uds")
+            .forEach { n -> assertTrue(r.cases.any { it.name == n }, n) }
+    }
+}
+
+class JsonTest {
+    @Test
+    fun escapesAndNests() {
+        assertEquals("""{"a":"x\"y\\z\n","b":[1,true,null],"c":{"d":2.5}}""",
+            Json.obj("a" to "x\"y\\z\n", "b" to listOf(1, true, null), "c" to mapOf("d" to 2.5)))
+        assertEquals("""{"n":null}""", Json.obj("n" to Double.NaN))
+    }
+}
+
+class EnumerateReportTest {
+    private val openport = UsbDeviceDescriptor(0x0403, 0xCC4D, listOf(
+        UsbInterfaceDescriptor(0, 0x02, 0x02, listOf(UsbEndpointDescriptor(0x81, 3, 16))),
+        UsbInterfaceDescriptor(1, 0x0A, 0x00, listOf(UsbEndpointDescriptor(0x02, 2, 64), UsbEndpointDescriptor(0x82, 2, 64))),
+    ))
+    private val other = UsbDeviceDescriptor(0x1234, 0x5678, emptyList())
+
+    @Test
+    fun reportsOpenPortLayoutAndPermissionOnly() {
+        val lines = EnumerateReport.lines(listOf(EnumeratedDevice(other, true), EnumeratedDevice(openport, false)))
+        assertEquals(2, lines.size)
+        val dev = lines[0]
+        assertTrue(dev.contains("\"vid_pid\":\"0403:cc4d\""), dev)
+        assertTrue(dev.contains("\"has_permission\":false"))
+        assertTrue(dev.contains("\"serial\":\"not_read\""))
+        assertTrue(dev.contains("\"bulk_pipe\":\"if1 out=02 in=82 mps=64\""), dev)
+        assertTrue(lines[1].contains("\"result\":\"FOUND\"") && lines[1].contains("\"usb_devices_total\":2"), lines[1])
+        assertFalse(lines.any { it.contains("1234") }, "non-OpenPort devices are only counted")
+    }
+
+    @Test
+    fun noDevice() {
+        val lines = EnumerateReport.lines(emptyList())
+        assertEquals(1, lines.size)
+        assertTrue(lines[0].contains("\"result\":\"NO_DEVICE\""))
+    }
+}
+
+/** Test clock that time-travels when the fake pipe has nothing to deliver. */
+private class StepClock : Clock {
+    var now = 1_000_000L
+    override fun nowMs(): Long = now
+}
+
+/**
+ * SYNTHETIC OpenPort-like pipe (identify / pin 16 / channel open-close only), written from the
+ * public command description. Any `att` reaching it would be recorded in [lines].
+ */
+private class FakeAdapterIo(private val clock: StepClock, private val mv: Int?, private val numbered: Boolean = false) : UsbBulkIo {
+    val lines = mutableListOf<String>()
+    var closed = 0
+    private val out = ArrayDeque<Byte>()
+
+    override fun bulkOut(bytes: ByteArray, timeoutMs: Int): Int {
+        val end = (0 until bytes.size - 1).first { bytes[it] == '\r'.code.toByte() && bytes[it + 1] == '\n'.code.toByte() }
+        if (end == 0) { lines += "<resync>"; return bytes.size }
+        val line = String(bytes, 0, end, Charsets.US_ASCII)
+        lines += line
+        val t = line.split(' ')
+        val seq = if (numbered) " ${t.last()}" else ""
+        when {
+            t[0] == "ati" -> reply("ari main code version : 1.15.4340")
+            t[0] == "atr" -> if (mv != null) reply("arr 16 $mv$seq") else reply("are 19$seq")
+            t[0] == "ata" || t[0].startsWith("ato") || t[0].startsWith("atc") -> reply("aro$seq")
+            t[0].startsWith("atf") -> reply("arf3 0$seq")
+        }
+        return bytes.size
+    }
+
+    override fun bulkIn(buffer: ByteArray, timeoutMs: Int): Int {
+        if (out.isEmpty()) { clock.now += timeoutMs; return 0 }
+        var n = 0
+        while (n < buffer.size && n < 64 && out.isNotEmpty()) buffer[n++] = out.poll()
+        return n
+    }
+
+    override fun close() { closed++ }
+
+    private fun reply(s: String) = "$s\r\n".toByteArray(Charsets.US_ASCII).forEach { out.add(it) }
+}
+
+class AdapterProbeTest {
+    private val clock = StepClock()
+    private val ios = mutableListOf<FakeAdapterIo>()
+
+    private fun probe(mv: Int?, permission: Boolean = true) =
+        AdapterProbe(permission, UsbBulkIoFactory { FakeAdapterIo(clock, mv).also { ios += it } }, clock).run()
+
+    @Test
+    fun noPermissionIsBlockedAndTouchesNothing() {
+        val r = probe(130, permission = false)
+        assertEquals(AdapterProbe.BLOCKED_NO_PERMISSION, r.result)
+        assertTrue(ios.isEmpty(), "USB must not be opened without permission")
+        assertTrue(r.toJson().contains("\"result\":\"BLOCKED_NO_PERMISSION\""))
+    }
+
+    @Test
+    fun adapterOnlyRunOpensAndReleasesChannelWithoutFrames() {
+        val r = probe(130)
+        assertEquals("PASS", r.result, r.toJson())
+        assertEquals(130, r.pin16Millivolts)
+        assertTrue(r.firmware!!.contains("1.15"))
+        assertTrue(r.channelOpened)
+        assertTrue(r.closeConfirmed, r.closeAcks)
+        assertEquals("atc3=ACKED ata=ACKED", r.closeAcks)
+        val all = ios.flatMap { it.lines }
+        assertTrue(all.none { it.startsWith("att") || it.startsWith("ats") }, all.toString())
+        assertTrue(all.all { it == "<resync>" || S3CommandGuardIo.ALLOWED.matches(it) }, all.toString())
+        assertEquals(listOf("resync", "ati", "atr 16", "ata", "atr 16", "ato3", "atf3", "atc3", "ata"), r.sentCommands)
+        assertTrue(ios.all { it.closed == 1 })
+        assertTrue(r.toJson().contains("\"write_msgs_called\":false"))
+    }
+
+    @Test
+    fun pin16AboveGuardRefusesChannelButClosesCleanly() {
+        val r = probe(12_400)
+        assertEquals("STOPPED", r.result)
+        assertFalse(r.channelOpened)
+        assertTrue(r.lastError!!.contains("12400 mV"), r.lastError)
+        assertTrue(ios.flatMap { it.lines }.none { it.startsWith("ato") || it.startsWith("atf") })
+        assertTrue(ios.all { it.closed == 1 })
+        assertEquals("ata=ACKED", r.closeAcks)
+    }
+
+    @Test
+    fun guardRefusesAnythingOutsideTheS3Set() {
+        val inner = FakeAdapterIo(clock, 130)
+        val g = S3CommandGuardIo(inner)
+        assertEquals(-1, g.bulkOut("att3 7 0 20000 5\r\n".toByteArray() + ByteArray(7), 100))
+        assertEquals(-1, g.bulkOut("ats3 1 2 3\r\n".toByteArray(), 100))
+        assertEquals(-1, g.bulkOut(byteArrayOf(0x80.toByte(), 0x10, 0xF0.toByte()), 100))
+        assertTrue(inner.lines.isEmpty())
+        assertEquals(3, g.refused.size)
+        assertTrue(g.bulkOut("ati\r\n".toByteArray(), 100) > 0)
+        assertEquals(listOf("ati"), g.sent)
+    }
+}
