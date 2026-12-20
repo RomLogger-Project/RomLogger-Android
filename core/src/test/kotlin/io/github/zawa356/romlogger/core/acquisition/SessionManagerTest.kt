@@ -105,10 +105,22 @@ class SessionManagerTest {
         assertEquals(41, obsByChannel.getValue(ChannelKind.IMU).size)
         // eligibility and provenance
         assertTrue(obsByChannel.getValue(ChannelKind.ECU).all { it.eligibility == SyncEligibility.SENDABLE })
-        assertTrue((obsByChannel.getValue(ChannelKind.GNSS) + obsByChannel.getValue(ChannelKind.IMU)).all { it.eligibility == SyncEligibility.LOCAL_ONLY })
+        // S2-B: GNSS/IMU are SENDABLE in their own single-sensor revision and segment.
+        assertTrue((obsByChannel.getValue(ChannelKind.GNSS) + obsByChannel.getValue(ChannelKind.IMU)).all { it.eligibility == SyncEligibility.SENDABLE })
         assertTrue(recs.all { it.provenance == Provenance.SYNTHETIC })
         assertTrue(kinds.getValue(RecordKind.EVENT).all { it.channel == ChannelKind.AGENT && it.eligibility == SyncEligibility.SENDABLE && it.profileRevisionId == null })
-        assertTrue(kinds.getValue(RecordKind.OBSERVATION).all { it.profileRevisionId == r.profileRevisionId && it.segmentId != null })
+        assertTrue(obsByChannel.getValue(ChannelKind.ECU).all { it.profileRevisionId == r.profileRevisionId && it.segmentId == obsByChannel.getValue(ChannelKind.ECU).first().segmentId })
+        assertTrue(kinds.getValue(RecordKind.EVENT).all { it.segmentId == null || it.segmentId == obsByChannel.getValue(ChannelKind.ECU).first().segmentId })
+        for ((ch, all) in listOf(ChannelKind.GNSS to SP.GNSS_ALL, ChannelKind.IMU to SP.IMU_ALL)) {
+            val list = obsByChannel.getValue(ch)
+            val revId = list.map { it.profileRevisionId }.toSet().single()!!
+            val segId = list.map { it.segmentId }.toSet().single()!!
+            assertNotEquals(r.profileRevisionId, revId)
+            val child = sp.profileRevision(revId)!!
+            assertEquals(all, child.parameters, "$ch revision holds only its own parameters")
+            assertEquals(r.profileId, child.profileId); assertEquals(r.fingerprint, child.fingerprint)
+            assertTrue(recs.any { it.eventType == EventTypes.SEGMENT_START && it.dataJson!!.contains(segId) && it.dataJson!!.contains("\"channel\":\"$ch\"") })
+        }
         val types = recs.mapNotNull { it.eventType }
         assertEquals(EventTypes.LOGGING_START, types.first())
         assertEquals(EventTypes.LOGGING_STOP, types.last())
@@ -117,6 +129,34 @@ class SessionManagerTest {
         val run = sp.run(runId)!!
         assertEquals(dev, run.deviceId); assertEquals(veh, run.vehicleId); assertNotNull(run.endedAtMs)
         assertEquals(LoggerState.STOPPED, s.snapshot.value.loggerState)
+    }
+
+    @Test fun sensorWithoutItsRevisionParametersStaysLocalOnly() {
+        val sp = spool()
+        val s = session(sp)
+        val gnss = FakeSource(ChannelKind.GNSS)
+        s.start(rev(params = SP.ECU_ALL), listOf(bind(gnss, SP.GNSS_ALL.map { it.parameterId }, 1.0)))
+        gnss.emit(now.get(), SP.GNSS_LAT.parameterId to 0.0, SP.GNSS_LON.parameterId to 0.0)
+        s.stop()
+        val obs = allRecords(sp, s.snapshot.value.runId!!).filter { it.kind == RecordKind.OBSERVATION }
+        assertEquals(1, obs.size)
+        assertEquals(SyncEligibility.LOCAL_ONLY, obs.single().eligibility)
+    }
+
+    @Test fun switchCreatesNewSensorRevisionsAndSegments() {
+        val sp = spool()
+        val s = session(sp)
+        val imu = FakeSource(ChannelKind.IMU)
+        s.start(rev(params = SP.IMU_ALL), listOf(bind(imu, SP.IMU_ALL.map { it.parameterId })))
+        imu.emit(now.get(), SP.ACC_Z.parameterId to 9.8)
+        s.switchProfile(rev(params = SP.IMU_ALL), listOf(bind(imu, SP.IMU_ALL.map { it.parameterId })))
+        imu.emit(now.get() + 50, SP.ACC_Z.parameterId to 9.7)
+        s.stop()
+        val obs = allRecords(sp, s.snapshot.value.runId!!).filter { it.kind == RecordKind.OBSERVATION }
+        assertEquals(2, obs.size)
+        assertNotEquals(obs[0].segmentId, obs[1].segmentId)
+        assertNotEquals(obs[0].profileRevisionId, obs[1].profileRevisionId)
+        assertTrue(obs.all { it.eligibility == SyncEligibility.SENDABLE })
     }
 
     @Test fun profileSwitchCreatesNewSegmentAndKeepsOldData() {

@@ -57,10 +57,18 @@ data class SessionConfig(
  *
  * Sources push [RawObservation]s through a non-blocking bounded queue. One writer thread
  * drains it, assigns record ID, the run-wide sequence (shared by all channels and record
- * kinds), segment and profile revision, decides [SyncEligibility] (ECU -> SENDABLE,
- * GNSS/IMU -> LOCAL_ONLY, events/gaps -> SENDABLE on channel AGENT) and appends small
+ * kinds), segment and profile revision, decides [SyncEligibility] and appends small
  * batches to the [Spool]. Control operations (start/switch/stop) are executed on the same
  * writer thread, in order with the data, so no record is attributed to the wrong segment.
+ *
+ * Segments per sensor (Server wire v1 §4.5, S2-B): the revision passed to start/switch is
+ * the *primary* revision. It keeps its own segment, which carries ECU observations and all
+ * events/gaps exactly as in Sprint 1 (only its ECU parameters are ever registered). For each
+ * of GNSS and IMU that the revision contains, a derived single-sensor revision (new ID, same
+ * profile ID/version/fingerprint, only that channel's parameters) and its own segment are
+ * created in the same run; those observations are SENDABLE as `sensor_kind` gnss/imu. A
+ * GNSS/IMU observation without such a segment stays LOCAL_ONLY on the primary segment.
+ * The run-wide sequence stays shared by every channel and record kind.
  *
  * Event/gap provenance: SYNTHETIC when every bound source is SYNTHETIC, otherwise MEASURED
  * (source_state events use the provenance of the source they describe).
@@ -123,6 +131,8 @@ class SessionManager(
     private var runId: String? = null
     private var segmentId: String? = null
     private var revisionId: String? = null
+    /** GNSS/IMU -> (segment ID, derived single-sensor revision ID) of the current segment set. */
+    private val sensorSegments = HashMap<ChannelKind, Pair<String, String>>()
     private var nextSeq = 0L
     private var failed = false
     private val buffer = ArrayList<StoredRecord>()
@@ -155,6 +165,7 @@ class SessionManager(
             runId = newRun
             segmentId = null
             revisionId = null
+            sensorSegments.clear()
             // A new run never reuses an old sequence space; maxSequence is -1 for a fresh run.
             nextSeq = spool.maxSequence(newRun) + 1
             lastMissingEventMs.clear(); suppressedMissing.clear()
@@ -209,7 +220,7 @@ class SessionManager(
                 flushBuffer()
             }
             try { spool.endRun(run, now) } catch (e: Exception) { if (!failed) onWriteFailure(e, emptyList()) }
-            runId = null; segmentId = null; revisionId = null
+            runId = null; segmentId = null; revisionId = null; sensorSegments.clear()
         }
         // After a write failure the ERROR state (and writeFailure) stays visible until the next start().
         _snapshot.update { it.copy(loggerState = if (failed) LoggerState.ERROR else LoggerState.STOPPED, recentHz = null) }
@@ -362,12 +373,18 @@ class SessionManager(
                 if (o.missing.isNotEmpty()) missingEvent(o.channel, o.provenance, o.capturedAtMs, o.missing)
                 // An observation with no value at all is not stored (wire v1: empty values -> 422).
                 if (o.values.isEmpty()) return
+                val sensor = sensorSegments[o.channel]
+                val eligibility = when {
+                    o.channel == ChannelKind.ECU -> SyncEligibility.SENDABLE
+                    sensor != null -> SyncEligibility.SENDABLE
+                    else -> SyncEligibility.LOCAL_ONLY
+                }
                 addRecord(
                     StoredRecord(
-                        recordId = ids.newId(), runId = runId!!, segmentId = segmentId, sequence = nextSeq++,
+                        recordId = ids.newId(), runId = runId!!, segmentId = sensor?.first ?: segmentId, sequence = nextSeq++,
                         kind = RecordKind.OBSERVATION, channel = o.channel, provenance = o.provenance,
-                        capturedAtMs = o.capturedAtMs, profileRevisionId = revisionId, values = o.values,
-                        eligibility = if (o.channel == ChannelKind.ECU) SyncEligibility.SENDABLE else SyncEligibility.LOCAL_ONLY,
+                        capturedAtMs = o.capturedAtMs, profileRevisionId = sensor?.second ?: revisionId, values = o.values,
+                        eligibility = eligibility,
                     ),
                 )
             }
@@ -401,6 +418,31 @@ class SessionManager(
             put("profile_revision_id", revision.profileRevisionId)
             put("profile_id", revision.profileId)
             put("profile_version", revision.profileVersion)
+        }
+        sensorSegments.clear()
+        for (channel in SENSOR_CHANNELS) {
+            val params = revision.parameters.filter { it.channel == channel }
+            if (params.isEmpty()) continue
+            val child = ProfileRevision(
+                profileRevisionId = ids.newId(),
+                profileId = revision.profileId,
+                profileVersion = revision.profileVersion,
+                fingerprint = revision.fingerprint,
+                parameters = params,
+                createdAtMs = now,
+            )
+            spool.saveProfileRevision(child)
+            val childSeg = ids.newId()
+            spool.saveSegment(SegmentInfo(childSeg, run, child.profileRevisionId, now))
+            sensorSegments[channel] = childSeg to child.profileRevisionId
+            bufferEvent(EventTypes.SEGMENT_START, sessionProvenance, now) {
+                put("segment_id", childSeg)
+                put("profile_revision_id", child.profileRevisionId)
+                put("profile_id", revision.profileId)
+                put("profile_version", revision.profileVersion)
+                put("channel", channel.name)
+                put("parent_profile_revision_id", revision.profileRevisionId)
+            }
         }
     }
 
@@ -482,6 +524,10 @@ class SessionManager(
             // The spool itself is unusable; the ERROR state and writeFailure remain visible.
         }
         try { spool.endRun(run, clock.nowMs()) } catch (_: Exception) { }
+    }
+
+    private companion object {
+        val SENSOR_CHANNELS = listOf(ChannelKind.GNSS, ChannelKind.IMU)
     }
 
     private fun sourceJson(b: SourceBinding): JsonObject = buildJsonObject {

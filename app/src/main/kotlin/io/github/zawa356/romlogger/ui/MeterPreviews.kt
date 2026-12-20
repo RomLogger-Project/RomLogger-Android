@@ -26,7 +26,7 @@ internal object SyntheticPreviewData {
             latest = mapOf(
                 lv("ecu.engine_speed", 3250.0), lv("ecu.boost", 85.0), lv("ecu.coolant_temp", 88.0),
                 lv("ecu.iam", 1.0), lv("ecu.knock_correction", -1.4, age = 4_000),
-                lv("ecu.throttle", 42.0), lv("imu.acc_x", -2.1, ChannelKind.IMU),
+                lv("ecu.throttle", 42.0), lv("imu.accel_x", -2.1, ChannelKind.IMU),
             ),
             sources = mapOf(
                 ChannelKind.ECU to SourceState(SourceStatus.RUNNING),
