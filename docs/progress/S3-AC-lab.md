@@ -36,8 +36,9 @@
 | A-2 | 短時間抜去（約6秒）で継続 | PASS（`adapter re-attached within grace; keeping the run`、同一 run 継続） |
 | A-2 | 猶予超過（60秒）で停止 | PASS（抜去から60秒後に `adapter not re-attached; stopping the USB-started run`） |
 | A-2 | 猶予超過停止後の再挿入 | 自動開始する（仕様どおり: 自動開始を抑止するのはユーザー停止のみ。抜去停止後の再挿入で再開させない要望があれば製品仕様の変更として判断） |
-| A-2 | 手動開始は抜去で停止しない / 手動停止後の再挿入で再開しない | **NOT RUN（利用者の都合で後日実施）** |
-| A-2 | プロセス非起動時の attach intent cold start | 未分離（今回の抜き差しはアプリ起動中。後日の物理試験で force-stop 後に実施） |
+| A-2 | 手動開始の記録は抜去で停止しない | PASS（106秒抜去しても同一 run 継続、停止ログなし） |
+| A-2 | 手動停止後の再挿入で再開しない | PASS（即時の抜き差しを2回行い、記録は再開せず） |
+| A-2 | force-stop 後（プロセスなし）の attach intent cold start | PASS（attach でアプリが起動し自動開始。intent は2回届いたが開始は1回） |
 | A-3 | transport によるアダプター識別・チャネル初期化 | NOT RUN（S3-B #25 未統合。統合後に固定 commit で実施） |
 | A-4 | ADB 維持 | PASS（ADB は wlan 経由のため USB 抜去の影響を受けない構成） |
 | A-4 | 充電と OTG の併用 | PASS（PD 給電で充電中に OpenPort を OTG 使用） |
@@ -79,7 +80,6 @@ Server 側 DB の内訳（MOCK のため全て synthetic）: observation ecu/gns
 5. Server は event を sequence NULL で保存するため、Server 上で observation の sequence を見ると event 分が欠番に見える（端末側は event を含め連続）。欠落判定は端末 ACK 状態か record 件数で行うこと。
 
 ## 未完了・次の作業
-- A-2 残り: 手動開始中の抜去で停止しないこと、手動停止後の再挿入で再開しないこと、force-stop 後の attach cold start（利用者操作、後日）。
 - A-3: S3-B（#25）統合後、固定 commit・車両未接続確認の上で識別/初期化/解放のみ。
 - C-6: 実測 GNSS/IMU モード追加後に権限許可/拒否・取得/欠測・source_kind/sensor_kind を再試験（室内 fix 不可なら NOT RUN と理由を記録、位置は公開記録に残さない）。
 - GNSS 送信 OFF: S3-D 統合後。
