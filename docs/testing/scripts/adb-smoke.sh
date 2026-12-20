@@ -115,10 +115,60 @@ fi
 LAUNCH=$(adb shell am start -W -n $ACT 2>&1 | tr -d '\r')
 echo "$LAUNCH" > "$OUT/launch.txt"
 TOTAL=$(echo "$LAUNCH" | sed -n 's/^TotalTime: //p')
-if echo "$LAUNCH" | grep -q "Status: ok" && wait_for exact "設定" 30 >/dev/null; then
-  record launch PASS "TotalTime=${TOTAL:-?}ms, meter screen shown"
+# The first user launch shows the runtime permission prompt (S2-C) over the meter, one dialog per
+# group (location, then notifications). Deny each one (tap "Don't allow", or BACK when that button
+# is not in the dump) so step 2 runs without permissions as
+# intended; step 5 grants them with `pm grant`. Whether the prompt appears before the first UI
+# dump is timing-dependent, which made launch fail intermittently (#39).
+PROMPTS_DENIED=0
+wait_meter() { # wait_meter <timeout_s>: 0 when the meter is shown
+  local end=$((SECONDS + $1)) pos
+  while [ $SECONDS -lt $end ]; do
+    if dump_ui; then
+      find_node exact "設定" >/dev/null && return 0
+      if pos=$(find_node regex "^Don.t allow$"); then
+        adb shell input tap $pos
+        PROMPTS_DENIED=$((PROMPTS_DENIED + 1))
+      elif grep -q 'package="com[.a-z]*android.permissioncontroller"' "$OUT/ui-last.xml"; then
+        # The deny button can be outside the dump (only the title and the first options were
+        # dumped on the CI emulator); BACK dismisses the prompt as a denial.
+        adb shell input keyevent KEYCODE_BACK
+        PROMPTS_DENIED=$((PROMPTS_DENIED + 1))
+        sleep 1
+      fi
+    fi
+    sleep 1
+  done
+  return 1
+}
+if echo "$LAUNCH" | grep -q "Status: ok" && wait_meter 30; then
+  record launch PASS "TotalTime=${TOTAL:-?}ms, meter screen shown (permission prompts denied: $PROMPTS_DENIED)"
 else
   record launch FAIL "meter screen not found: $(echo "$LAUNCH" | tail -2 | tr '\n' ' ')"
+  # #39: print what was on screen instead, so the intermittent failure can be diagnosed from the job log.
+  {
+    echo "--- launch diagnostics (#39) ---"
+    echo "am start: $(echo "$LAUNCH" | grep -E '^(Status|Activity|LaunchState|TotalTime|WaitTime):' | tr '\n' ' ')"
+    echo "resumed: $(sh_adb dumpsys activity activities | grep -m1 -E 'mResumedActivity|topResumedActivity')"
+    echo "focus: $(sh_adb dumpsys window | grep -m1 mCurrentFocus)"
+    echo "pid: $(app_pid)  crashes: $(crash_count)"
+    if dump_ui; then
+      python3 - "$OUT/ui-last.xml" <<'PY'
+import sys, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception as e:
+    print("ui: unparsable", e); sys.exit(0)
+pk = sorted({n.get("package") or "" for n in root.iter("node")})
+txt = [t for n in root.iter("node") for t in (n.get("text"), n.get("content-desc")) if t][:25]
+print("ui packages:", pk)
+print("ui texts:", txt)
+PY
+    else
+      echo "ui: uiautomator dump failed"
+    fi
+    adb logcat -d -t 80 2>/dev/null | tr -d '\r' | grep -E "AndroidRuntime|ActivityManager|ANR|$PKG" | tail -20
+  } | tee "$OUT/launch-diagnostics.txt"
   screenshot launch-failed
   adb logcat -d > "$OUT/logcat-full.txt" 2>/dev/null
   exit 1

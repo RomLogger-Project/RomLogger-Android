@@ -109,33 +109,45 @@ object VehicleAdapterRegistry {
  */
 class AllowlistedSsmTransport(private val delegate: VehicleTransport) : VehicleTransport {
     override fun write(bytes: ByteArray, timeoutMs: Int): Int {
-        val frame = when (val r = SsmFrame.parse(bytes)) {
-            is SsmOutcome.Ok -> r.value
-            is SsmOutcome.Failed -> throw IOException("refused: not a single valid SSM frame (${r.error.kind})")
-        }
-        if (frame.direction != SsmDirection.TESTER_TO_ECU) {
-            throw IOException("refused: not a tester-to-ECU frame")
-        }
-        if (frame.command !in SsmProtocol.ALLOWED_REQUEST_COMMANDS) {
-            throw IOException("refused: command 0x%02X not in read-only allowlist".format(frame.command))
-        }
-        val data = frame.data()
-        when (frame.command) {
-            SsmProtocol.CMD_INIT -> if (data.size != 1) throw IOException("refused: init request with extra data")
-            SsmProtocol.CMD_READ_ADDRESSES -> {
-                val addresses = (data.size - 2) / 3
-                if (data.size < 5 || (data.size - 2) % 3 != 0 ||
-                    addresses > SsmProtocol.MAX_ADDRESSES_PER_REQUEST ||
-                    (data[1].toInt() and 0xFF) != SsmProtocol.READ_MODE_SINGLE
-                ) {
-                    throw IOException("refused: malformed, oversized or non-single-response address read")
-                }
-            }
-        }
+        SsmRequestAllowlist.check(bytes)?.let { throw IOException("refused: $it") }
         return delegate.write(bytes, timeoutMs)
     }
 
     override fun read(buffer: ByteArray, timeoutMs: Int): Int = delegate.read(buffer, timeoutMs)
 
     override fun close() = delegate.close()
+}
+
+/**
+ * The read-only SSM request rule shared by [AllowlistedSsmTransport] and adapter encoders
+ * (e.g. the OpenPort transmit command): exactly one valid tester-to-ECU frame, 0xBF with
+ * no further data or 0xA8 in single-response mode with 1..[SsmProtocol.MAX_ADDRESSES_PER_REQUEST]
+ * complete 24-bit addresses.
+ */
+object SsmRequestAllowlist {
+    /** Null when [bytes] is allowed, otherwise the reason it is refused. */
+    fun check(bytes: ByteArray): String? {
+        val frame = when (val r = SsmFrame.parse(bytes)) {
+            is SsmOutcome.Ok -> r.value
+            is SsmOutcome.Failed -> return "not a single valid SSM frame (${r.error.kind})"
+        }
+        if (frame.direction != SsmDirection.TESTER_TO_ECU) return "not a tester-to-ECU frame"
+        if (frame.command !in SsmProtocol.ALLOWED_REQUEST_COMMANDS) {
+            return "command 0x%02X not in read-only allowlist".format(frame.command)
+        }
+        val data = frame.data()
+        when (frame.command) {
+            SsmProtocol.CMD_INIT -> if (data.size != 1) return "init request with extra data"
+            SsmProtocol.CMD_READ_ADDRESSES -> {
+                val addresses = (data.size - 2) / 3
+                if (data.size < 5 || (data.size - 2) % 3 != 0 ||
+                    addresses > SsmProtocol.MAX_ADDRESSES_PER_REQUEST ||
+                    (data[1].toInt() and 0xFF) != SsmProtocol.READ_MODE_SINGLE
+                ) {
+                    return "malformed, oversized or non-single-response address read"
+                }
+            }
+        }
+        return null
+    }
 }

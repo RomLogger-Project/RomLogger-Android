@@ -78,13 +78,15 @@ fun SettingsScreen(
     enrollment: EnrollmentUi = EnrollmentUi(),
     enrollmentCallbacks: EnrollmentCallbacks = EnrollmentCallbacks(),
 ) {
+    // Keyed by the form fields only: switches stored in AppSettings outside the form (e.g. the
+    // debug device-sensor mode) must not discard unsaved edits.
     val initial = remember(settings) { SettingsForm.fromSettings(settings) }
-    var url by remember(settings) { mutableStateOf(initial.serverBaseUrl) }
-    var device by remember(settings) { mutableStateOf(initial.deviceId) }
-    var vehicle by remember(settings) { mutableStateOf(initial.vehicleId) }
-    var days by remember(settings) { mutableStateOf(initial.ackedRetentionDays) }
-    var presetId by remember(settings) { mutableStateOf(initial.displayPresetId) }
-    var profileId by remember(settings) { mutableStateOf(initial.measurementProfileId) }
+    var url by remember(initial) { mutableStateOf(initial.serverBaseUrl) }
+    var device by remember(initial) { mutableStateOf(initial.deviceId) }
+    var vehicle by remember(initial) { mutableStateOf(initial.vehicleId) }
+    var days by remember(initial) { mutableStateOf(initial.ackedRetentionDays) }
+    var presetId by remember(initial) { mutableStateOf(initial.displayPresetId) }
+    var profileId by remember(initial) { mutableStateOf(initial.measurementProfileId) }
     var errors by remember { mutableStateOf(emptyList<String>()) }
     var message by remember { mutableStateOf<String?>(null) }
     var token by remember { mutableStateOf("") }

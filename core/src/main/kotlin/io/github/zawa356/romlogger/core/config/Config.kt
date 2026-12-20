@@ -14,13 +14,32 @@ data class AppSettings(
     val minFreeBytesWarning: Long = 200L * 1024 * 1024,
     val activeMeasurementProfileId: String = "standard",
     val activeDisplayPresetId: String = "standard",
-    /** Mock sources are the only acquisition mode until real hardware is accepted. */
+    /** MOCK by default; see [AcquisitionModePolicy] for where the device-sensor mode is allowed. */
     val acquisitionMode: AcquisitionMode = AcquisitionMode.MOCK,
     val gnssHz: Double = 1.0,
     val imuHz: Double = 20.0,
 )
 
+/**
+ * MOCK: synthetic ECU/GNSS/IMU (default, the only mode in release builds).
+ * REAL_ECU_UNSUPPORTED: Android GNSS/IMU are measured (source_kind=device_sensor) and the
+ * ECU source is UNSUPPORTED: it opens no adapter and sends nothing to any USB device.
+ */
 enum class AcquisitionMode { MOCK, REAL_ECU_UNSUPPORTED }
+
+/**
+ * Which acquisition mode is actually used. The device-sensor mode is a debug/Lab aid
+ * (S3-C C-6) until real GNSS/IMU are accepted for the product; builds that do not allow it
+ * fall back to MOCK even if the mode was stored, so a release never reads real sensors
+ * from a leftover setting.
+ */
+object AcquisitionModePolicy {
+    fun effective(requested: AcquisitionMode, deviceSensorModeAllowed: Boolean): AcquisitionMode =
+        if (requested == AcquisitionMode.REAL_ECU_UNSUPPORTED && !deviceSensorModeAllowed) AcquisitionMode.MOCK else requested
+
+    /** True when GNSS comes from the synthetic source (location permission is not used). */
+    fun syntheticGnss(mode: AcquisitionMode): Boolean = mode == AcquisitionMode.MOCK
+}
 
 /** Protected secret storage (Android Keystore-backed in :app, in-memory in tests). */
 interface TokenStore {

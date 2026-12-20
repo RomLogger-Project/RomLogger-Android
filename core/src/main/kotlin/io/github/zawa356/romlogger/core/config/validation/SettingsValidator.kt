@@ -23,7 +23,11 @@ data class SettingsLimits(
  * Validates [AppSettings] before they are stored or applied. Returns all reasons at once.
  * The token is not part of AppSettings and is not checked here.
  */
-class SettingsValidator(private val limits: SettingsLimits = SettingsLimits()) {
+class SettingsValidator(
+    private val limits: SettingsLimits = SettingsLimits(),
+    /** Debug builds only: accept REAL_ECU_UNSUPPORTED (measured GNSS/IMU, ECU unsupported). */
+    private val allowDeviceSensorMode: Boolean = false,
+) {
 
     fun validate(s: AppSettings): ValidationResult {
         val out = ArrayList<ValidationIssue>()
@@ -52,8 +56,10 @@ class SettingsValidator(private val limits: SettingsLimits = SettingsLimits()) {
         if (!MeasurementProfileValidator.PROFILE_ID_RE.matches(s.activeDisplayPresetId)) {
             out += ValidationIssue(INVALID_ID, "activeDisplayPresetId", "invalid preset id")
         }
-        if (s.acquisitionMode != AcquisitionMode.MOCK) {
-            out += ValidationIssue(UNSUPPORTED_MODE, "acquisitionMode", "only MOCK acquisition is accepted in Sprint 1")
+        if (s.acquisitionMode != AcquisitionMode.MOCK &&
+            !(allowDeviceSensorMode && s.acquisitionMode == AcquisitionMode.REAL_ECU_UNSUPPORTED)
+        ) {
+            out += ValidationIssue(UNSUPPORTED_MODE, "acquisitionMode", "only MOCK acquisition is accepted in this build")
         }
         return ValidationResult(out)
     }
