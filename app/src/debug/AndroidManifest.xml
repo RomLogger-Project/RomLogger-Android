@@ -3,15 +3,8 @@
      Exported so that `adb shell am start -n ...` can launch it; it only identifies an
      OpenPort 2.0 and optionally opens/releases the K-line channel when pin 16 shows no
      vehicle. It never sends SSM requests (no att3). -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools">
-    <!-- S3-C Lab: the debugNetworkSecurityConfig placeholder is @xml/network_security_config (same as main)
-         unless the Gradle property romlogger.debugExtraCa is set; then it points to the
-         generated @xml/network_security_config_lab (main + debug-overrides with the Lab CA).
-         See app/build.gradle.kts and docs/testing/s3-live-server-test.md §7. -->
-    <application
-        android:networkSecurityConfig="${debugNetworkSecurityConfig}"
-        tools:replace="android:networkSecurityConfig">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
         <activity
             android:name=".debug.OpenPortProbeActivity"
             android:exported="true"
