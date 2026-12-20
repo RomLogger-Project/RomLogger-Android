@@ -39,20 +39,23 @@ object SsmKLineLink {
 sealed interface VehicleAdapter {
     val kind: VehicleAdapterKind
 
-    /** Provenance of everything read through this adapter. */
-    val provenance: Provenance
+    /**
+     * Provenance of everything read through this adapter; null when the adapter produces
+     * no data at all (unsupported), so it is never labelled as measured by default.
+     */
+    val provenance: Provenance?
 
     /** Synthetic in-process ECU; the default for development and CI. */
     class Mock(val memorySeed: Long = 1L, private val clock: Clock = SystemClock) : VehicleAdapter {
         override val kind = VehicleAdapterKind.MOCK
-        override val provenance = Provenance.SYNTHETIC
-        fun transportFactory(): VehicleTransportFactory =
+        override val provenance: Provenance = Provenance.SYNTHETIC
+        internal fun transportFactory(): VehicleTransportFactory =
             VehicleTransportFactory { AllowlistedSsmTransport(MockSsmTransport(clock, memorySeed)) }
     }
 
     /** Detected (or selected) but no accepted transport implementation. */
     class Unsupported(override val kind: VehicleAdapterKind, val reason: String) : VehicleAdapter {
-        override val provenance = Provenance.MEASURED
+        override val provenance: Provenance? = null
     }
 }
 
@@ -99,8 +102,9 @@ object VehicleAdapterRegistry {
 
 /**
  * Defence in depth in front of any transport: every write must be exactly one valid
- * tester-to-ECU SSM frame whose command is in [SsmProtocol.ALLOWED_REQUEST_COMMANDS]
- * (0xBF init, 0xA8 read with single-response mode). Anything else is refused with
+ * tester-to-ECU SSM frame whose command is in [SsmProtocol.ALLOWED_REQUEST_COMMANDS]:
+ * 0xBF init with no further data, or 0xA8 read in single-response mode with 1..
+ * [SsmProtocol.MAX_ADDRESSES_PER_REQUEST] complete 24-bit addresses. Anything else is refused with
  * [IOException] before it reaches the delegate.
  */
 class AllowlistedSsmTransport(private val delegate: VehicleTransport) : VehicleTransport {
@@ -115,10 +119,17 @@ class AllowlistedSsmTransport(private val delegate: VehicleTransport) : VehicleT
         if (frame.command !in SsmProtocol.ALLOWED_REQUEST_COMMANDS) {
             throw IOException("refused: command 0x%02X not in read-only allowlist".format(frame.command))
         }
-        if (frame.command == SsmProtocol.CMD_READ_ADDRESSES) {
-            val data = frame.data()
-            if (data.size < 5 || (data.size - 2) % 3 != 0 || (data[1].toInt() and 0xFF) != SsmProtocol.READ_MODE_SINGLE) {
-                throw IOException("refused: malformed or non-single-response address read")
+        val data = frame.data()
+        when (frame.command) {
+            SsmProtocol.CMD_INIT -> if (data.size != 1) throw IOException("refused: init request with extra data")
+            SsmProtocol.CMD_READ_ADDRESSES -> {
+                val addresses = (data.size - 2) / 3
+                if (data.size < 5 || (data.size - 2) % 3 != 0 ||
+                    addresses > SsmProtocol.MAX_ADDRESSES_PER_REQUEST ||
+                    (data[1].toInt() and 0xFF) != SsmProtocol.READ_MODE_SINGLE
+                ) {
+                    throw IOException("refused: malformed, oversized or non-single-response address read")
+                }
             }
         }
         return delegate.write(bytes, timeoutMs)

@@ -105,19 +105,19 @@ GitHub の issue/PR・スター数は、このセッションの GitHub API 権�
 - `VehicleAdapterKind { MOCK, OPENPORT2, KKL_FTDI, UNKNOWN }` と `VehicleAdapter`（sealed: `Mock` / `Unsupported`）。
 - 車両側リンクは **`SsmKLineLink`（ISO 9141、4800 bps 8N1、初期化なし）に固定**。外部からプロトコル・ボーレート・アダプタコマンドを渡す API はない（adapter 設定と車両通信の分離）。
 - `VehicleAdapterRegistry.forKind/forDevice`: Sprint 2 では **MOCK だけがトランスポートを持ち**、OpenPort 2.0・KKL・未知機器は理由付き `Unsupported`。`ecuSource(...)` は Mock → `SsmEcuSource`（provenance **SYNTHETIC**）、Unsupported → `UnsupportedEcuSource(理由)`（値を出さない）。
-- `SsmEcuSource` に `provenance` 引数を追加（既定 MEASURED のまま。合成アダプタだけが SYNTHETIC を渡す）。既存試験は無変更で通る。
+- `SsmEcuSource` に `provenance` 引数を追加（既定 MEASURED のまま。合成アダプタだけが SYNTHETIC を渡す）。既存試験は無変更で通る。合成値が実測扱いになる経路を塞ぐため、`MockSsmTransport` と `Mock.transportFactory()` は `internal`（core モジュール外から直接 `SsmEcuSource` に繋げない）。`Unsupported.provenance` は値を出さないので `null`。
 
 ### 5.2 読取 allowlist の二重防御（`AllowlistedSsmTransport`）
-- 既存の `SsmRequests`（`0xBF`/`0xA8` しか組み立てられない）に加え、**トランスポートの直前で書込みバイト列を検査**: ちょうど1個の正しい tester→ECU SSM フレーム、コマンドが `0xBF` か `0xA8`、`0xA8` は単発応答モード `0x00` かつアドレス長が3の倍数。それ以外（`0xB8`/`0xB0` 書込み、`0xA0`、連続応答モード、2フレーム連結、方向違い、チェックサム不正、ASCII のアダプタコマンド、空）は `IOException` で拒否し、下位へ渡さない。将来の実トランスポートは必ずこれで包む。
+- 既存の `SsmRequests`（`0xBF`/`0xA8` しか組み立てられない）に加え、**トランスポートの直前で書込みバイト列を検査**: ちょうど1個の正しい tester→ECU SSM フレーム、コマンドが `0xBF`（追加データなし）か `0xA8`、`0xA8` は単発応答モード `0x00`、アドレスが 3 バイト単位で 1〜84 個（`MAX_ADDRESSES_PER_REQUEST`）。それ以外（`0xB8`/`0xB0` 書込み、`0xA0`、連続応答モード、2フレーム連結、方向違い、チェックサム不正、ASCII のアダプタコマンド、空）は `IOException` で拒否し、下位へ渡さない。将来の実トランスポートは必ずこれで包む。
 
 ### 5.3 USB 検出と接続状態（`core/vehicle/adapter/UsbAdapterDetection.kt`、`app/usb/UsbDescriptorMapper.kt`）
-- `UsbAdapterCatalog.classify(vid, pid)`: `0403:CC4B/CC4C/CC4D` → OPENPORT2、`0403:6001` → KKL_FTDI、他 → UNKNOWN。
+- `UsbAdapterCatalog.classify(vid, pid)`: `0403:CC4D` → OPENPORT2（S1 調査で複数の第三者資料が一致）。`CC4B`/`CC4C` も OPENPORT2 扱いにしているが、**出典は第三者の記載のみで【未検証】**（roffe [`RE_NOTES.md`:17](https://github.com/roffe/libj2534_openport2/blob/c3afa71636e0d3694d0e2387ed050a48eefd4e49/RE_NOTES.md#L17) の「ベンダードライバーが CC4B/CC4C/CC4D を bind する」という記述、および owis-android `usb/Op2Usb.kt`:22-27 の照合リスト）。Tactrix の公式資料・所有者の互換機の実測はない。判定結果はどれも UNSUPPORTED で通信しないため、誤分類しても送信は起きない。`0403:6001` → KKL_FTDI、他 → UNKNOWN。
 - `BulkPipeSelector`: bulk IN/OUT がちょうど1本ずつの interface を選び、CDC data class を優先。候補なし・複数候補・最大パケット長0は推測せず拒否。
 - `VehicleLinkAssessor.assess(device, hasPermission)`: `NoDevice` → `UnknownDevice` → `PermissionRequired` → `NoUsablePipe` / `TransportUnsupported` の順で判定。**「通信可能」状態はまだ存在しない**。
 - `UsbDescriptorMapper`（app）: `UsbDevice` の VID/PID と interface/endpoint 構成だけを core の記述子に写す。open/claim/転送はしない。シリアル番号・製品名は読まない。`layoutSummary()` は VID:PID と endpoint 構成だけのログ用文字列（最初の実機確認 §8 手順1 に使う）。
 
 ### 5.4 mock transport と自作 fixture（`MockSsmTransport`、`MockSsmCatalog`）
-- プロセス内の**合成 SSM ECU**。`0xBF`/`0xA8` にだけ応答し、それ以外には沈黙する。SSM ID・ROM ID は合成と分かる架空値、メモリ内容は時刻と seed の決定的関数。アドレスは架空（`0x000100`〜`0x000103`）で、実定義XML由来ではない。
+- プロセス内の**合成 SSM ECU**。`0xBF`/`0xA8` にだけ応答し、それ以外には沈黙する。SSM ID・ROM ID は合成と分かる架空値、メモリ内容は時刻と seed の決定的関数で、1 回の読出し要求は同一サンプルから応答する（2 バイト値の上位/下位が別時刻にならない）。アドレスは架空（`0x000100`〜`0x000103`）で、実定義XML由来ではない。
 - `MockSsmCatalog` が標準パラメータID（`ecu.engine_speed` / `ecu.coolant_temp` / `ecu.throttle`）を架空アドレスへ対応付ける。カタログにない項目は欠測（0 埋めしない）。
 
 ### 5.5 試験（`core/src/test/.../vehicle/adapter/`）
@@ -129,7 +129,7 @@ GitHub の issue/PR・スター数は、このセッションの GitHub API 権�
 - OpenPort ASCII コマンド層・受信フレーム解析（決定1待ち。仕様の出典判断が必要で、推測実装しない）。
 - KKL トランスポート（決定3: 新規依存の承認待ち）。
 - AppGraph への配線（共有ファイルのため統括判断）。現状の MOCK モードは S1 の `MockEcuSource` のまま。`VehicleAdapterRegistry.ecuSource(Mock)` は SSM 経路まで通す別の合成源として使える。
-- `usb_device_filter.xml` への CC4B/CC4C 追加（attach は S2-C の所有。§9 で依頼）。
+- `usb_device_filter.xml` への CC4B/CC4C 追加: **出典確認まで保留**（統括判断、2026-12-20）。PID が【未検証】のため。
 
 ---
 
@@ -142,7 +142,7 @@ GitHub の issue/PR・スター数は、このセッションの GitHub API 権�
 | K | KKL ケーブル（FTDI/CH34x）＋usb-serial-for-android 3.10.0 | MIT（新規依存→統括・所有者承認） | 1日＋実機 | OpenPort 固有プロトコル不要、出典問題なし、SSM は 4800 8N1 生シリアルで公開仕様どおり | ケーブル調達が必要、半二重エコー処理（既存 `SsmExchanger` 対応済み） |
 | C/D | RomRaider / subaru-ssm-dashboard の移植 | GPL 系 | — | — | 製品ライセンス未決のため不可（S1 と同じ） |
 
-推奨理由: 所有者の機材は OpenPort 2.0 互換機で、Windows では SSM K-Line 約 7Hz の実績がある。第一候補の OSS はどちらも K-Line を実証しておらず、取り込んでも結局 K-Line 向けの修正と実機確認が必要になる。それなら依存と NDK を増やさず、既存の Kotlin 構成と読取専用設計（allowlist）を保ったまま必要最小限の自作にするのが、保守と安全の両面で妥当と判断した。出典の判断が否なら、案 K（KKL）を推奨に切り替える。
+推奨理由: 所有者の機材は OpenPort 2.0 互換機で、Windows（RomRaider Logger）では BP5 の SSM K-Line 読取を約 7Hz で行えている（【ユーザーの発言】出典: 指示書 `docs/instructions/2026-12-20_S2_parallel.md` §3 S2-A「所有者のBP5ではWindows上OpenPort 2.0のSSM K-Line読取実績あり（約7Hz）」。測定条件・項目数は記録なし、本タスクでは未検証）。第一候補の OSS はどちらも K-Line を実証しておらず、取り込んでも結局 K-Line 向けの修正と実機確認が必要になる。それなら依存と NDK を増やさず、既存の Kotlin 構成と読取専用設計（allowlist）を保ったまま必要最小限の自作にするのが、保守と安全の両面で妥当と判断した。出典の判断が否なら、案 K（KKL）を推奨に切り替える。
 
 ---
 
@@ -166,7 +166,7 @@ GitHub の issue/PR・スター数は、このセッションの GitHub API 権�
 1. **車両未接続**で互換機を接続し、`UsbDescriptorMapper.toDescriptor(...).layoutSummary()` をログに出す。確認: VID/PID（純正想定 `0403:cc4d`）、IF0 interrupt IN / IF1 CDC data bulk IN/OUT 64B か。`VehicleLinkAssessor` が `TransportUnsupported(OPENPORT2)` になるか。互換機との差異を記録。
 2. （決定1が可の場合）車両未接続で `ati` のみ送信し、ファームウェア応答を確認。続いて `ato`（ISO 9141 / 4800）→ `aro` が返るか、`atf` pass-all → `atc`。**車両には何も送らない段階。**
 3. 停車・イグニッション ON・エンジン停止で `0xBF` init のみ → ROM ID 応答（値は共有しない）。受信フレームのレイアウト（短いフレームが届くか、送信エコーの有無と RxStatus）をここで確定する。
-4. `0xA8` で 1〜2 項目 → 周期測定 → 項目数を 1→5→10→20 と増やし、2Hz ガードと Windows 実績（約 7Hz）と比較。
+4. `0xA8` で 1〜2 項目 → 周期測定 → 項目数を 1→5→10→20 と増やし、2Hz ガードと Windows 実績（約 7Hz、所有者報告・測定条件不明。§6 参照）と比較。
 5. 抜去・再接続: 抜去で `SsmEcuSource` が ERROR→再接続待ちになり、欠測が 0 にならないこと。
 
 クラウドで確認できたのは §5.5 の単体試験（自作 fixture・合成 ECU）までで、上記はいずれも実機が必要。
@@ -175,5 +175,5 @@ GitHub の issue/PR・スター数は、このセッションの GitHub API 権�
 
 ## 9. 他担当への依頼
 
-- **S2-C（USB attach/permission）**: `usb_device_filter.xml` に OpenPort の PID `CC4B`(52299)/`CC4C`(52300) の追加を検討。permission 取得後に `UsbDescriptorMapper.assess(device, true)` を呼べば、`ATTACHED_UNSUPPORTED` をより具体的な状態（未知機器 / pipe なし / トランスポート未採用）として表示できる。
+- **S2-C（USB attach/permission）**: `usb_device_filter.xml` への PID `CC4B`(52299)/`CC4C`(52300) 追加は、出典が第三者記載のみ【未検証】のため**保留**（統括判断）。実機の記述子確認（§8 手順1）か公式資料で確認できてから再検討する。permission 取得後に `UsbDescriptorMapper.assess(device, true)` を呼べば、`ATTACHED_UNSUPPORTED` をより具体的な状態（未知機器 / pipe なし / トランスポート未採用）として表示できる。
 - **統括（AppGraph）**: 現状の配線（MOCK=`MockEcuSource`、REAL=`UnsupportedEcuSource`）は変更不要。実トランスポート採用後に `VehicleAdapterRegistry.ecuSource(...)` へ差し替える1か所だけが変更点になる。

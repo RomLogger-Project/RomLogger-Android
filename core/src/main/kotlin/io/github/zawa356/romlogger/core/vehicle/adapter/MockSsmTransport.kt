@@ -20,8 +20,13 @@ import java.util.Random
  * Memory map (invented, matches [MockSsmCatalog]):
  * 0x000100..0x000101 engine speed raw (u16, rpm*4), 0x000102 coolant raw (°C+40),
  * 0x000103 throttle raw (%*2.55). Unmapped addresses read 0x00.
+ *
+ * Internal so that it can only be reached through [VehicleAdapterRegistry] (MOCK adapter),
+ * which labels its data [io.github.zawa356.romlogger.core.model.Provenance.SYNTHETIC]; a
+ * direct `SsmEcuSource(MockSsmTransport)` with the MEASURED default is impossible outside
+ * this module.
  */
-class MockSsmTransport(
+internal class MockSsmTransport(
     private val clock: Clock,
     private val seed: Long = 1L,
 ) : VehicleTransport {
@@ -40,13 +45,14 @@ class MockSsmTransport(
         val resp: ByteArray = when (frame.command) {
             SsmProtocol.CMD_INIT -> byteArrayOf(SsmProtocol.RESP_INIT.toByte()) + SYNTHETIC_SSM_ID + SYNTHETIC_ROM_ID + CAPS
             SsmProtocol.CMD_READ_ADDRESSES -> {
+                val sample = sample()
                 val n = (req.size - 2) / 3
                 val out = ByteArray(1 + n)
                 out[0] = SsmProtocol.RESP_READ_ADDRESSES.toByte()
                 for (i in 0 until n) {
                     val a = ((req[2 + i * 3].toInt() and 0xFF) shl 16) or
                         ((req[3 + i * 3].toInt() and 0xFF) shl 8) or (req[4 + i * 3].toInt() and 0xFF)
-                    out[1 + i] = memoryAt(a).toByte()
+                    out[1 + i] = sample.byteAt(a).toByte()
                 }
                 out
             }
@@ -68,23 +74,31 @@ class MockSsmTransport(
 
     override fun close() { closed = true }
 
-    private fun memoryAt(address: Int): Int {
-        val t = (clock.nowMs() - startMs) / 1000.0
-        val rpm = 900 + 1500 * (1 + kotlin.math.sin(t / 3.0)) + random.nextInt(20)
-        val raw = (rpm * 4).toInt().coerceIn(0, 0xFFFF)
-        return when (address) {
-            0x000100 -> raw ushr 8
-            0x000101 -> raw and 0xFF
-            0x000102 -> (40 + 60 + (t / 10).coerceAtMost(30.0)).toInt() and 0xFF
-            0x000103 -> ((10 + 40 * (1 + kotlin.math.sin(t / 2.0))) * 2.55).toInt().coerceIn(0, 255)
+    /** One consistent snapshot of the synthetic memory, so multi-byte values never tear. */
+    private class Sample(val rpmRaw: Int, val coolantRaw: Int, val throttleRaw: Int) {
+        fun byteAt(address: Int): Int = when (address) {
+            0x000100 -> rpmRaw ushr 8
+            0x000101 -> rpmRaw and 0xFF
+            0x000102 -> coolantRaw
+            0x000103 -> throttleRaw
             else -> 0
         }
     }
 
+    private fun sample(): Sample {
+        val t = (clock.nowMs() - startMs) / 1000.0
+        val rpm = 900 + 1500 * (1 + kotlin.math.sin(t / 3.0)) + random.nextInt(20)
+        return Sample(
+            rpmRaw = (rpm * 4).toInt().coerceIn(0, 0xFFFF),
+            coolantRaw = (40 + 60 + (t / 10).coerceAtMost(30.0)).toInt().coerceIn(0, 255),
+            throttleRaw = ((10 + 40 * (1 + kotlin.math.sin(t / 2.0))) * 2.55).toInt().coerceIn(0, 255),
+        )
+    }
+
     companion object {
         /** Invented identifiers, recognisable as synthetic. */
-        val SYNTHETIC_SSM_ID: ByteArray = byteArrayOf(0x00, 0x00, 0x00)
-        val SYNTHETIC_ROM_ID: ByteArray = byteArrayOf(0x00, 0x5E, 0x5E, 0x5E, 0x5E) // "^^^^" filler, not a real ROM
+        internal val SYNTHETIC_SSM_ID: ByteArray = byteArrayOf(0x00, 0x00, 0x00)
+        internal val SYNTHETIC_ROM_ID: ByteArray = byteArrayOf(0x00, 0x5E, 0x5E, 0x5E, 0x5E) // "^^^^" filler, not a real ROM
         private val CAPS: ByteArray = byteArrayOf(0x00, 0x00, 0x00)
     }
 }

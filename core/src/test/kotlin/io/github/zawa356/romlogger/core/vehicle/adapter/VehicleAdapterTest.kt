@@ -58,6 +58,9 @@ class VehicleAdapterTest {
             rawRequest(0xA0, 0x00, 0x00, 0x00, 0x08, 0x01), // block read (not allowlisted)
             rawRequest(0xA8, 0x01, 0x00, 0x00, 0x08), // continuous-response read mode
             rawRequest(0xA8, 0x00, 0x00, 0x00), // truncated address
+            rawRequest(0xBF, 0x00), // init with extra data
+            rawRequest(0xBF, 0xB8, 0x00, 0x00, 0x08, 0x01), // init carrying a write-like payload
+            rawRequest(0xA8, 0x00), // read without any address
             rawRequest(0xBF) + rawRequest(0xBF), // two frames in one write
             bytes(0x80, 0xF0, 0x10, 0x01, 0xBF, 0x40), // ECU->tester direction
             bytes(0x80, 0x10, 0xF0, 0x01, 0xBF, 0x41), // bad checksum
@@ -66,6 +69,32 @@ class VehicleAdapterTest {
         )
         for (b in refused) assertFailsWith<IOException> { t.write(b, 100) }
         assertTrue(fake.requests.isEmpty(), "nothing may reach the delegate")
+    }
+
+    @Test
+    fun allowlistAcceptsTheAddressLimitAndTheLengthByteCannotExceedIt() {
+        // The explicit address-count check in AllowlistedSsmTransport is defence in depth:
+        // a valid SSM frame (length byte <= 255) cannot carry more than the limit.
+        val fake = FakeVehicleTransport()
+        val t = AllowlistedSsmTransport(fake)
+        val max = List(SsmProtocol.MAX_ADDRESSES_PER_REQUEST) { it }
+        t.write(SsmRequests.readAddresses(max).toBytes(), 100)
+        assertEquals(1, fake.requests.size)
+        val tooMany = IntArray(2 + 3 * (SsmProtocol.MAX_ADDRESSES_PER_REQUEST + 1)).also { it[0] = 0xA8 }
+        assertTrue(tooMany.size > SsmProtocol.MAX_DATA_LENGTH, "the length byte cannot carry more addresses")
+    }
+
+    @Test
+    fun mockRpmBytesComeFromOneSample() {
+        val clock = ManualClock()
+        val reader = SsmReader(AllowlistedSsmTransport(MockSsmTransport(clock)), clock)
+        reader.init()
+        val plan = reader.plan(MockSsmCatalog.catalog().values.toList())
+        repeat(500) {
+            clock.now += 37
+            val rpm = reader.poll(plan).values.first { it.parameterId == "ecu.engine_speed" }.value
+            assertTrue(rpm in 900.0..3920.0, "rpm=$rpm")
+        }
     }
 
     @Test
@@ -82,7 +111,7 @@ class VehicleAdapterTest {
         for (k in listOf(VehicleAdapterKind.OPENPORT2, VehicleAdapterKind.KKL_FTDI, VehicleAdapterKind.UNKNOWN)) {
             val a = VehicleAdapterRegistry.forKind(k)
             assertIs<VehicleAdapter.Unsupported>(a)
-            assertEquals(Provenance.MEASURED, a.provenance)
+            assertEquals(null, a.provenance, "unsupported adapters produce no data and claim no provenance")
         }
         assertIs<VehicleAdapter.Mock>(VehicleAdapterRegistry.forKind(VehicleAdapterKind.MOCK))
     }
