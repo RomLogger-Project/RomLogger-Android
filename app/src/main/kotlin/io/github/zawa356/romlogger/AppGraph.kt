@@ -29,6 +29,7 @@ import io.github.zawa356.romlogger.core.remote.RemoteFlags
 import io.github.zawa356.romlogger.core.remote.SuspendAiChangesHandler
 import io.github.zawa356.romlogger.core.spool.Spool
 import io.github.zawa356.romlogger.core.spool.SqliteSpool
+import io.github.zawa356.romlogger.core.sync.GnssUploadGate
 import io.github.zawa356.romlogger.core.acquisition.SessionSnapshot
 import io.github.zawa356.romlogger.core.config.AppSettings
 import io.github.zawa356.romlogger.core.sync.AgentApi
@@ -124,7 +125,24 @@ class AppGraph(context: Context) {
         }
     }
 
-    val spool: Spool by lazy { SqliteSpool(sqlDriver, SystemClock) }
+    val spool: Spool by lazy {
+        SqliteSpool(sqlDriver, SystemClock).also {
+            // S3-D(1): a persisted OFF applies from the first append (and withholds leftovers).
+            if (!runtimePrefs.gnssUpload.value) it.setGnssUploadEnabled(false)
+        }
+    }
+
+    /** S3-D(1) device-local GNSS upload switch (default ON); see [setGnssUpload]. */
+    val gnssUploadGate: GnssUploadGate by lazy {
+        GnssUploadGate(runtimePrefs.gnssUpload.value, spool, runtimePrefs::commitGnssUpload)
+    }
+    private val gnssUploadCommits = Executors.newSingleThreadExecutor()
+
+    /** UI tap: shown and honored by the sender at once; applied in tap order off the main thread. */
+    fun setGnssUpload(enabled: Boolean) {
+        gnssUploadGate.request(enabled)
+        gnssUploadCommits.execute { runCatching { gnssUploadGate.commit(enabled) } }
+    }
 
     val session: MeasurementSession by lazy {
         SessionManager(spool, SystemClock, UuidGenerator, { settings.settings.value })
@@ -141,7 +159,7 @@ class AppGraph(context: Context) {
 
     /** Telemetry: pins one scope per cycle and applies results only while it is unchanged. */
     private val engine: SyncEngine by lazy {
-        SyncEngine(spool, apiFactory, ::connectionScope, SystemClock, UuidGenerator)
+        SyncEngine(spool, apiFactory, ::connectionScope, SystemClock, UuidGenerator, gnssGate = gnssUploadGate)
     }
 
     /**

@@ -1,6 +1,8 @@
 package io.github.zawa356.romlogger.ui
 
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -49,6 +51,25 @@ class RuntimeUiComposeTest {
         compose.onNodeWithText("権限を許可").assertIsEnabled().performClick()
         assertEquals(1, requested)
         compose.onNodeWithText("USB接続で記録を自動開始").assertExists()
+    }
+
+    @Test fun gnssUploadToggleExplainsMeaningAndForwardsChange() {
+        var gnss: Boolean? = null
+        compose.setContent {
+            RomLoggerTheme {
+                RuntimeSection(
+                    RuntimeUi(gnssUpload = true, gnssUploadPending = true),
+                    RuntimeCallbacks(onSetGnssUpload = { gnss = it }),
+                )
+            }
+        }
+        compose.onNodeWithText("位置情報（GNSS）をServerへ送信").assertExists()
+        compose.onNodeWithText("OFFにしても、端末内の記録（位置情報を含む）は続きます", substring = true).assertExists()
+        compose.onNodeWithText("あとでONに戻しても、それらは送信されません", substring = true).assertExists()
+        compose.onNodeWithText("切替を反映中", substring = true).assertExists()
+        // Second switch in the section (the first is USB auto-start).
+        compose.onAllNodes(isToggleable())[1].assertIsOn().performClick()
+        assertEquals(false, gnss)
     }
 
     @Test fun requestButtonDisabledWhenNothingToAsk() {
