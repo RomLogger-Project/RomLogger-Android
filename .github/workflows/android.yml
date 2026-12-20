@@ -104,6 +104,8 @@ jobs:
     env:
       API: ${{ github.event.inputs.emulator_api || '33' }}
       BOOT_TIMEOUT_S: "600"
+      # avdmanager and the emulator must agree on where AVDs live.
+      ANDROID_AVD_HOME: ${{ github.workspace }}/.avd
     steps:
       - uses: actions/checkout@v4
       - name: Download debug APK from build
@@ -118,6 +120,9 @@ jobs:
             echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
             sudo udevadm control --reload-rules
             sudo udevadm trigger --name-match=kvm
+            sudo udevadm settle --timeout=10 || true
+            # udev trigger is asynchronous; make the result deterministic.
+            [ -w /dev/kvm ] || sudo chmod a+rw /dev/kvm
           fi
           if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
             echo "available=true" >> "$GITHUB_OUTPUT"
@@ -137,7 +142,9 @@ jobs:
           "$SDKM" --install "platform-tools" "emulator" "$IMG" > sdk-install.log
           "$SDKM" --list_installed | grep -E "emulator|platform-tools|system-images" || true
           ls -l /dev/kvm
+          mkdir -p "$ANDROID_AVD_HOME"
           echo "no" | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n smoke -k "$IMG" -d pixel_6 --force
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -qx smoke
           echo "- system image: $IMG (install $((SECONDS - T0))s)" >> "$GITHUB_STEP_SUMMARY"
       - name: Boot emulator
         id: boot
@@ -148,9 +155,10 @@ jobs:
           nohup emulator -avd smoke -no-window -no-audio -no-boot-anim -no-snapshot \
             -gpu swiftshader_indirect -camera-back none -camera-front none \
             -memory 3072 -accel on > emulator.log 2>&1 &
-          timeout "$BOOT_TIMEOUT_S" adb wait-for-device || true
+          EMU_PID=$!
           booted=false
           while [ $((SECONDS - T0)) -lt "$BOOT_TIMEOUT_S" ]; do
+            if ! kill -0 "$EMU_PID" 2>/dev/null; then echo "emulator process exited"; break; fi
             if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then booted=true; break; fi
             sleep 5
           done
