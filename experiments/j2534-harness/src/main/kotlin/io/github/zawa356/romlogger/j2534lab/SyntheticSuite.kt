@@ -292,7 +292,10 @@ class SyntheticSuite(private val runtime: String = System.getProperty("java.vm.n
             if (st != S.STATUS_NOERROR) { ecu.close(); throw AssertionError("open ${S.name(st)}") }
             deviceId = dev[0]
             transport = try { PassThruObd2Transport.open(api, deviceId) } catch (e: Exception) { close0(); throw e }
-            client = Obd2Client(transport, responseTimeoutMs = 300)
+            // Generous P2 for a slow emulator / first ISO-TP exchange on ART (synthetic bus; a real
+            // CAN ECU answers within 50 ms). Run 50641946175: VIN multi-frame failed at 300 ms on
+            // the API 33 emulator while passing on the JVM.
+            client = Obd2Client(transport, responseTimeoutMs = CAN_RESPONSE_TIMEOUT_MS)
         }
 
         private fun close0() {
@@ -309,6 +312,8 @@ class SyntheticSuite(private val runtime: String = System.getProperty("java.vm.n
     private fun canCase(body: (Can) -> String): () -> String = { Can().use(body) }
 
     companion object {
+        const val CAN_RESPONSE_TIMEOUT_MS = 1_500
+
         private val RPM = SsmParameterAddress.contiguous("rpm", 0x100, 2) { b -> (((b[0].toInt() and 0xFF) shl 8) or (b[1].toInt() and 0xFF)) / 4.0 }
         private val COOLANT = SsmParameterAddress.contiguous("coolant", 0x102, 1) { b -> (b[0].toInt() and 0xFF) - 40.0 }
         private val THROTTLE = SsmParameterAddress.contiguous("throttle", 0x103, 1) { b -> (b[0].toInt() and 0xFF) / 2.55 }

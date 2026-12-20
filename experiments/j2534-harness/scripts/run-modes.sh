@@ -40,6 +40,8 @@ for mode in "${MODES[@]}"; do
     echo "--- recent crash / harness log ---"
     adb logcat -d -t 400 2>/dev/null | grep -E "AndroidRuntime|j2534lab|J2534LAB|FATAL" | tail -40 || true
   fi
+  # Failing cases go to the job log too (the step summary is not always at hand).
+  grep -F '"result":"FAIL"' "$OUT/logcat-$mode.txt" | grep -F '"type":"case"' | cut -c1-600 || true
   result=$(printf '%s' "$summary" | sed -n 's/.*"result":"\([A-Z_]*\)".*/\1/p')
   [ -z "$result" ] && result="NO_SUMMARY(timeout ${TIMEOUT_S}s)"
   echo "$mode: $result ($((SECONDS - T0))s)"
