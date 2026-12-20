@@ -23,3 +23,8 @@ private-data/
 .DS_Store
 Thumbs.db
 *.swp
+
+# S3-C Lab: the old uncommitted debug overlay (CA under src/debug/res). Use the
+# romlogger.debugExtraCa Gradle property instead; never commit a CA or this overlay.
+app/src/debug/res/raw/
+app/src/debug/res/xml/network_security_config.xml

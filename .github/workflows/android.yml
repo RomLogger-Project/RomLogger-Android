@@ -81,6 +81,31 @@ jobs:
           name: romlogger-debug-apk-${{ github.sha }}
           path: app/build/outputs/apk/debug/
           retention-days: 30
+      - name: Lab CA property wiring (debug only, release unaffected)
+        # Synthetic throwaway CA generated on the runner and discarded. Checks that without
+        # romlogger.debugExtraCa the debug manifest uses the main config, and with it only the
+        # debug variant gets raw/lab_ca + network_security_config_lab; release never does.
+        if: success()
+        run: |
+          set -euo pipefail
+          has() { grep -rqs -- "$1" "${@:2}"; }
+          MDBG=app/build/intermediates/merged_manifest/debug
+          has '@xml/network_security_config"' "$MDBG" || { echo "::error::debug manifest without property does not use main config"; exit 1; }
+          if has 'network_security_config_lab' "$MDBG"; then echo "::error::lab config referenced without property"; exit 1; fi
+          D=$(mktemp -d)
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$D/key.pem" \
+            -out "$D/ca.pem" -days 1 -subj "/CN=romlogger-ci-throwaway" 2>/dev/null
+          ./gradlew --no-daemon -Promlogger.debugExtraCa="$D/ca.pem" :app:processDebugResources :app:processReleaseResources
+          rm -rf "$D"
+          has 'network_security_config_lab' "$MDBG" || { echo "::error::debug manifest does not use lab config"; exit 1; }
+          RTXT_DBG=$(find app/build/intermediates -name R.txt -path '*/debug/*')
+          RTXT_REL=$(find app/build/intermediates -name R.txt -path '*/release/*')
+          [ -n "$RTXT_DBG" ] && [ -n "$RTXT_REL" ] || { echo "::error::R.txt not found"; exit 1; }
+          grep -q 'raw lab_ca' $RTXT_DBG || { echo "::error::debug lacks raw/lab_ca"; exit 1; }
+          if grep -q 'lab_ca\|network_security_config_lab' $RTXT_REL; then echo "::error::release contains lab CA resources"; exit 1; fi
+          if has 'network_security_config_lab' app/build/intermediates/merged_manifest/release; then echo "::error::release manifest references lab config"; exit 1; fi
+          has '@xml/network_security_config"' app/build/intermediates/merged_manifest/release || { echo "::error::release manifest lost main config"; exit 1; }
+          echo "- Lab CA property: debug-only wiring OK, release unaffected" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload reports
         if: always()
         uses: actions/upload-artifact@v4

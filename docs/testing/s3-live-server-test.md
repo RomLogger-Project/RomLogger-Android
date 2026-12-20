@@ -67,3 +67,32 @@ bash docs/testing/scripts/live-server-down.sh /tmp/romlogger-live.XXXXXX
 3. `unauthorized`/ペアリング失効など、端末画面での操作が要る場合だけユーザーに依頼する（`docs/testing/s2-local-lab.md` §3.1 の `adb pair` 手順、§5 の切り分け表）。
 4. Android 9 端末（TCP ADB）の初期接続と終了は `docs/testing/s2-local-lab.md` §3.2。
 5. ADB/実機は一度に一担当だけ（Lab の共有ロック）。`adb kill-server` は他の担当の接続も切るので、ロックを持っている時だけ行う。
+
+## 7. Lab の隔離 HTTPS Server を実機から使う（debug 専用 CA）
+
+Lab の Caddy `tls internal` などローカル CA の証明書を、**debug ビルドだけ**が追加で信頼するための仕組みです（S3-C 所見 1 の未コミット overlay を正式化したもの）。
+
+使い方（Lab のみ）:
+
+1. Lab の CA 証明書（公開鍵側の PEM。秘密鍵は不要で、含まれていればビルドを止めます）を、リポジトリの外の Lab 内パスに置く。例: `~/lab-notes/ca/lab-ca.pem`。
+2. Lab の `~/.gradle/gradle.properties` に絶対パスで書く（またはビルド時に `-P` で渡す）。
+   ```properties
+   romlogger.debugExtraCa=/home/<user>/lab-notes/ca/lab-ca.pem
+   ```
+   ```bash
+   ./gradlew :app:assembleDebug -Promlogger.debugExtraCa=/abs/path/lab-ca.pem
+   ```
+3. 端末の URL はサーバー証明書の SAN と一致するホスト名/IP で `https://` を指定する（ホスト名検証はそのまま有効）。
+
+動作:
+
+- プロパティがあると、debug variant だけに生成 res（`raw/lab_ca.pem` と `xml/network_security_config_lab.xml`）が追加され、`src/debug/AndroidManifest.xml` がその設定を指す。生成される設定は main の `network_security_config.xml` に `<debug-overrides><trust-anchors><certificates src="@raw/lab_ca"/></trust-anchors></debug-overrides>` を足しただけ。平文の許可範囲（loopback のみ）、system CA、ホスト名検証、認証は変わらない。`debug-overrides` は Android が debuggable なアプリでしか使わない。
+- プロパティが無ければ（CI と通常のビルド）debug も main と同じ設定（system CA のみ）で、`lab_ca` を参照しない。
+- PEM の検査: 絶対パス・ファイルの存在・`-----BEGIN CERTIFICATE-----` を含むこと・秘密鍵を含まないこと。満たさなければビルドが失敗する。
+- release は影響を受けない（生成 res は debug variant にだけ登録、release の manifest は `src/debug` を含まない）。CI の「Lab CA property wiring」ステップが、使い捨て CA で debug だけに入り release に入らないことを毎回確認する。
+
+守ること:
+
+- CA をリポジトリに入れない（`*.pem` と旧 overlay の `app/src/debug/res/raw/`、`app/src/debug/res/xml/network_security_config.xml` は `.gitignore` 済み）。CA の指紋やサーバーの内部 IP も GitHub に書かない。
+- 端末のトラストストア（ユーザー証明書のインストール）は変更しない。
+- プロパティ付きでビルドした APK は Lab 専用。配布や CI 成果物との取り違えに注意する（APK hash を記録して区別する）。
