@@ -40,6 +40,11 @@ data class OpenPortTimeouts(
  * Before each command the link drops replies already received (late answers of an
  * earlier, timed-out command), so an unnumbered late reply is not taken as the new one.
  *
+ * A command that gets no reply in time leaves the link [outOfSync]: its answer may still
+ * arrive after the next command is sent and, without a number, cannot be told apart. From
+ * then on only best-effort cleanup (`atc3`/`ata` from close) may be sent and its reply
+ * counts as unconfirmed; everything else is refused until a new session (reconnect).
+ *
  * Not thread-safe: every call, including [OpenPortSession.close], must come from the one
  * owner thread (the polling loop). A USB-detach handler on another thread must not call
  * close(); the owner notices the detach through failed transfers.
@@ -71,6 +76,10 @@ class OpenPortLink(
 
     private val unmatched = ArrayDeque<String>()
 
+    /** A command went unanswered; only cleanup may be sent (see class doc). */
+    var outOfSync = false
+        private set
+
     /** True once the adapter answered with a matching command number on this link. */
     var adapterNumbersReplies = false
         private set
@@ -99,14 +108,26 @@ class OpenPortLink(
         unmatched.add(clean)
     }
 
-    /** Sends [command] and waits for its reply. Returns the reply; throws on `are`/timeout. */
-    fun execute(command: OpenPortCommand, waitMs: Long = defaultWait(command)): OpenPortEvent.Reply {
+    /**
+     * Sends [command] and waits for its reply. Returns the reply; throws on `are`/timeout.
+     * After a timeout the link is [outOfSync] and refuses every command except [cleanup]
+     * ones, whose reply the caller must treat as unconfirmed.
+     */
+    fun execute(
+        command: OpenPortCommand,
+        waitMs: Long = defaultWait(command),
+        cleanup: Boolean = false,
+    ): OpenPortEvent.Reply {
+        if (outOfSync && !cleanup) throw OpenPortException(OUT_OF_SYNC)
         val n = if (command.numbered) nextSeq() else 0
         dropStaleReplies()
         send(command.toBytes(n))
         val deadline = clock.nowMs() + waitMs
         while (true) {
-            val ev = pollEvent(deadline) ?: throw OpenPortException("no reply to ${describe(command)} within ${waitMs}ms")
+            val ev = pollEvent(deadline) ?: run {
+                outOfSync = true
+                throw OpenPortException("no reply to ${describe(command)} within ${waitMs}ms; link out of sync")
+            }
             if (ev !is OpenPortEvent.Reply) {
                 if (ev is OpenPortEvent.Frame && OpenPortKLineRecords.dataOf(ev) == null) noteUnmatched(ev)
                 continue
@@ -168,6 +189,7 @@ class OpenPortLink(
 
     /** Writes newlines so a half-parsed previous line ends (adapter parser resync). */
     fun resync() {
+        if (outOfSync) throw OpenPortException(OUT_OF_SYNC)
         send("\r\n\r\n".toByteArray(Charsets.US_ASCII))
     }
 
@@ -250,6 +272,7 @@ class OpenPortLink(
         const val FIRST_SEQ = 256
         const val MAX_UNMATCHED = 16
         const val MAX_UNMATCHED_CHARS = 64
+        const val OUT_OF_SYNC = "link out of sync after an unanswered command; reconnect required"
         /** Bulk reads per pre-command drain (64 B each) and their timeout. */
         private const val MAX_DRAIN_READS = 16
         private const val DRAIN_READ_MS = 1
@@ -268,7 +291,32 @@ data class OpenPortDiagnostics(
     val adapterNumbersReplies: Boolean = false,
     /** Replies that were already waiting before a command and were dropped. */
     val staleRepliesDropped: Int = 0,
+    /** A command went unanswered; the session refuses further commands. */
+    val outOfSync: Boolean = false,
 )
+
+/** How one cleanup command at close ended. */
+enum class OpenPortCloseAck {
+    /** The adapter answered before any timeout on this link. */
+    ACKED,
+    /** The adapter answered `are`. */
+    REFUSED,
+    /** No reply in time, or the USB write failed. */
+    FAILED,
+    /** A reply came, but after an earlier timeout it may belong to another command. */
+    UNCONFIRMED,
+    /** Not sent: the adapter was already gone. */
+    NOT_SENT,
+}
+
+/** Result of [OpenPortSession.close]; [channel] is null when no channel was open. */
+data class OpenPortCloseReport(val channel: OpenPortCloseAck?, val all: OpenPortCloseAck) {
+    /** Every cleanup command was acknowledged. */
+    val confirmed: Boolean get() = (channel == null || channel == OpenPortCloseAck.ACKED) && all == OpenPortCloseAck.ACKED
+
+    /** e.g. "atc3=ACKED ata=ACKED" (atc3 only when a channel was open). */
+    fun summary(): String = listOfNotNull(channel?.let { "atc3=$it" }, "ata=$all").joinToString(" ")
+}
 
 /** What the adapter reported before any channel was opened. */
 data class OpenPortIdentity(
@@ -301,6 +349,11 @@ class OpenPortSession(
     var partialBatteryMillivolts: Int? = null
         private set
 
+    /** Filled by [close]: how `atc3`/`ata` ended (null before close). */
+    var closeReport: OpenPortCloseReport? = null
+        private set
+    private var channelAck: OpenPortCloseAck? = null
+
     /** Name of the step that failed last (e.g. "identify:ata"), or null. */
     var failedStep: String? = null
         private set
@@ -309,7 +362,7 @@ class OpenPortSession(
     fun diagnostics(): OpenPortDiagnostics =
         OpenPortDiagnostics(
             failedStep, link.recentUnmatched(), link.strayReplies, link.droppedRecords, link.discardedBytes,
-            link.adapterNumbersReplies, link.staleRepliesDropped,
+            link.adapterNumbersReplies, link.staleRepliesDropped, link.outOfSync,
         )
 
     private inline fun <T> step(name: String, block: () -> T): T =
@@ -368,7 +421,8 @@ class OpenPortSession(
         val arr = try {
             link.execute(OpenPortCommand.ReadBatteryVoltage)
         } catch (e: OpenPortException) {
-            if (link.gone) throw e
+            // Unplug or timeout: the link cannot be used further. Only `are` means "unreadable".
+            if (link.gone || link.outOfSync) throw e
             return null
         }
         val t = arr.tokens
@@ -376,19 +430,34 @@ class OpenPortSession(
         return t[1].toIntOrNull()?.takeIf { it in 0..MAX_PLAUSIBLE_MV }
     }
 
-    /** `atc3` (if open) and `ata`, best effort; then closes USB. Idempotent; owner thread only. */
+    /**
+     * `atc3` (if open) and `ata`, best effort (also after a timeout); then closes USB.
+     * The outcome is in [closeReport]. Idempotent; owner thread only.
+     */
     override fun close() {
         if (closed) return
         closed = true
         releaseChannel()
-        if (!link.gone) try { link.execute(OpenPortCommand.CloseAll) } catch (_: OpenPortException) {}
+        val all = cleanup(OpenPortCommand.CloseAll)
+        closeReport = OpenPortCloseReport(channelAck, all)
         link.close()
     }
 
     private fun releaseChannel() {
         if (!channelOpen) return
         channelOpen = false
-        if (!link.gone) try { link.execute(OpenPortCommand.CloseSsmKLine) } catch (_: OpenPortException) {}
+        channelAck = cleanup(OpenPortCommand.CloseSsmKLine)
+    }
+
+    private fun cleanup(command: OpenPortCommand): OpenPortCloseAck {
+        if (link.gone) return OpenPortCloseAck.NOT_SENT
+        val trusted = !link.outOfSync
+        return try {
+            link.execute(command, cleanup = true)
+            if (trusted && !link.outOfSync) OpenPortCloseAck.ACKED else OpenPortCloseAck.UNCONFIRMED
+        } catch (e: OpenPortException) {
+            if (e.j2534Error != null && trusted) OpenPortCloseAck.REFUSED else OpenPortCloseAck.FAILED
+        }
     }
 
     /**
@@ -405,7 +474,8 @@ class OpenPortSession(
         }
 
         override fun read(buffer: ByteArray, timeoutMs: Int): Int {
-            if (closed) return -1
+            // Out of sync after an unanswered transmit: report "gone" so the owner reconnects.
+            if (closed || link.outOfSync) return -1
             return try {
                 link.readKLine(buffer, timeoutMs)
             } catch (e: OpenPortException) {

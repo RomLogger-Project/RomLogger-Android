@@ -73,12 +73,14 @@
 - **部分書込み**（行だけ届いて payload が欠けた等）でも `gone` にし、以後一切書かない（`close()` の `atc3`/`ata` も送らない）。アダプタが次の行を payload として K-line に流すのを防ぐため。
 - スレッド: リンクは単一の所有スレッド（ポーリングループ）からだけ使う。USB 抜去の通知を受けた別スレッドから `close()` を呼ばない。
 - `AndroidUsbBulkIo`: 読取の負値が timeout の半分未満で3回続いたら、機器が残っていてもエンドポイント異常として -1。
+- **タイムアウト後は通常コマンドを送らない**（統合レビュー P1、2026-12-20）: 応答のないコマンドが1つでもあるとリンクを `outOfSync` にし、以後の `atr`/`ata`/`ato3`/`atf3`/`att3`/resync は送らずに例外（`link out of sync …; reconnect required`）。`identify` 中の `atr 16` タイムアウトも「読めない値（null）」ではなく失敗（`identify:atr16`）。transport の read は -1（抜去と同じ扱い）を返し、既存の再接続ループが新しいセッションを開く。終了処理の `atc3`/`ata` だけは best effort で送るが、その応答は遅延応答の可能性があるため `UNCONFIRMED` とする。
+- 終了結果（`closeReport`）: `atc3`（チャネルを開いた場合）と `ata` ごとに `ACKED`（タイムアウト前の応答）/`REFUSED`（`are`）/`FAILED`（無応答・USB 失敗）/`UNCONFIRMED`（タイムアウト後の応答）/`NOT_SENT`（抜去済み）。全部 `ACKED` のときだけ `confirmed`。
 - 応答照合（F4・F15）: 番号付き（語数 = 引数＋1）は番号一致が必須。番号なし（語数 = 引数）は、そのリンクでアダプタが番号を返したことがなければ受理し、返したことがあれば破棄。語数がどちらでもない・verb 違いも破棄（`strayReplies` に計数）。
-- 遅延応答の取り違え対策: 各コマンドの送信直前に、既に届いている応答を読み捨てる（bulk IN 1 ms × 最大 16 回、K-line data は従来どおり保持。`staleRepliesDropped` に計数）。番号を返さないアダプタでは、タイムアウトしたコマンドの応答が**読み捨ての後**に届くと次のコマンドの応答と区別できない（残るリスク）。安全側の要の `atr 16` は `ato3` 直前に毎回読み直し、3,000 mV 超・読めない場合は開かない点は変えていない。
+- 遅延応答の取り違え対策: 各コマンドの送信直前に、既に届いている応答を読み捨てる（bulk IN 1 ms × 最大 16 回、K-line data は従来どおり保持。`staleRepliesDropped` に計数）。番号を返さないアダプタでは、タイムアウトしたコマンドの応答が**読み捨ての後**に届くと次のコマンドの応答と区別できない。安全側の要の `atr 16` は `ato3` 直前に毎回読み直し、3,000 mV 超・読めない場合は開かない点は変えていない。
 
 ## 4. 試験（`core/src/test/.../vehicle/openport/`、合成のみ）
 
-`OpenPortTransportTest` 39 件、`FakeOpenPortDevice`（公開記述から自作した合成アダプタ。実装は参照していない）:
+`OpenPortTransportTest` 42 件、`FakeOpenPortDevice`（公開記述から自作した合成アダプタ。実装は参照していない）:
 - 符号化: 7 コマンドのバイト列、`TransmitSsm` が書込み系 SSM・ASCII・空・budget 0 を拒否、コマンド集合が閉じていること。
 - 復号: 1/3/7/64 バイト分割での応答とレコードの分離、payload 中の "ar"、ゴミ、過長行・非印字行、K-line レコードの選別（loopback / START / END / 送信通知 / 他チャネル / 空）。
 - セッション: identify はチャネルを開かない、エコー・`aro` 前のデータ・3 バイト分割レコード・START/END・5 バイト USB パケットでも SsmReader の init/read が正しい値を返す、**送信された全行が allowlist の正規表現に一致**。
@@ -86,6 +88,7 @@
 - 異常: 古い/番号違いの応答を無視、遅れて届いた番号付き `are` で `ati` を中断しない、`are 9` は TRANSPORT エラー、ECU 無応答は TIMEOUT、途中切れ応答は欠測、抜去で read -1・write 例外・以後の USB 書込み 0 回、部分書込み後は何も送らない、close 後の write は IOException、timeout 0 の read も1回は受信を確認、新しいセッションで再接続、番号が 256〜0xFFFF で循環。
 - 車両未接続判定: identify 後に電圧が上がったら開かない、3,000 mV は可・3,001 mV は拒否、`arr` の形違い（ピン番号なし・別ピン・負値・非数値）は拒否。
 - 応答番号（F15）: 番号なしアダプタ（fw 1.15.4340 相当の fixture）で identify と SSM 読取の全手順が通る、番号なしの `are 20` もエラーコード付きで停止、番号付きアダプタでは一度番号を見た後の素の `aro`・番号違い・語数違いを破棄、遅れて届いた番号なし `arr 16 130` を新しい電圧読取と取り違えず 12.4 V で開かない、タイムアウトした `att3` の遅延 `aro` を次の `att3` の応答にしない。
+- タイムアウト後: identify の `atr 16` の応答が次の送信の後に届いても、その後は `ato3` を含め何も送らない（12.4 V に変わっても旧 130 mV で開かない）、`att3` タイムアウト後は次の `att3` を送らず read は -1、close は `atc3`/`ata` を送るが `UNCONFIRMED`、新しいセッションで再び通信できる。終了結果: 正常時 ACKED、`are` は REFUSED、無応答は FAILED、抜去は書込みなしで FAILED/NOT_SENT。
 - 復号: レコードの見かけをしたノイズ（`ar3` + 長さ）が後続の `aro` を飲み込まない、チャネル 3 以外の数字はノイズ扱い。
 
 `AndroidUsbBulkIo` / `OpenPortProbe` は Android の USB クラスに依存するため単体試験なし。コンパイルは CI（android.yml）で確認する。
@@ -122,8 +125,11 @@ layout: 0403:cc4d [if0 class=02 sub=02 eps=(81/intr/16) if1 class=0a sub=00 eps=
 firmware: main code version : …
 pin16_mV: …
 open_channel: true|false
-channel_opened_and_released: true|false
-error: -|<理由>
+channel_opened_and_released: true|false（開設成功かつ atc3・ata の両方が ACKED のときだけ true）
+error: -|<理由>（close が確認できない場合は `close: not confirmed (…)`）
+close: atc3=ACKED ata=ACKED（atc3 はチャネルを開いた場合のみ。値は ACKED/REFUSED/FAILED/UNCONFIRMED/NOT_SENT）
+close_confirmed: true|false
+out_of_sync: true|false（応答のないコマンドがあり、以後のコマンドを止めたか）
 failed_step: -|identify:ati|identify:atr16|identify:ata|open:atr16|open:vbatt_unreadable|open:vbatt_too_high|open:ato3|open:atf3
 discarded_bytes: <ノイズとして読み飛ばしたバイト数>
 reply_numbers_echoed: true|false（アダプタが応答に番号を返したか。fw 1.15.4340 は false）
