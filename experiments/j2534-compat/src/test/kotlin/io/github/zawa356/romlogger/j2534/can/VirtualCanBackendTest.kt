@@ -172,7 +172,9 @@ class VirtualCanBackendTest {
         assertEquals(J2534Status.STATUS_NOERROR, fcFilter(ch, 1, 0x7E8, 0x7E0))
         ch.transmit(isoMsg(0x7E0, 0x01, 0x0C), 500)
         val ind = ch.await { it.rxStatus and J2534RxStatus.TX_INDICATION != 0 }
+        assertEquals(J2534RxStatus.TX_MSG_TYPE or J2534RxStatus.TX_INDICATION, ind.rxStatus)
         assertContentEquals(J2534CanData.build(0x7E0), ind.data)
+        assertTrue(ind.timestampUs != 0L)
         val resp = ch.await { it.rxStatus == 0 }
         assertContentEquals(J2534CanData.build(0x7E8, bytesOf(0x41, 0x0C, 0x1A, 0xF8)), resp.data)
         // request went out padded
@@ -210,7 +212,7 @@ class VirtualCanBackendTest {
         fcFilter(ch, 1, 0x7E8, 0x7E0)
         ch.applyConfig(J2534Config.LOOPBACK, 1)
         ch.transmit(isoMsg(0x7E0, 0x01, 0x05), 500)
-        val echo = ch.await { it.rxStatus and J2534RxStatus.TX_MSG_TYPE != 0 }
+        val echo = ch.await { it.rxStatus == J2534RxStatus.TX_MSG_TYPE }
         assertContentEquals(J2534CanData.build(0x7E0, bytesOf(0x01, 0x05)), echo.data)
     }
 
@@ -257,6 +259,11 @@ class VirtualCanBackendTest {
         assertEquals(J2534Status.STATUS_NOERROR, ch.applyConfig(J2534Config.STMIN_TX, 0xFFFF))
         assertNull(ch.currentConfig.txBlockSizeOverride)
         assertNull(ch.currentConfig.txStMinOverrideRaw)
+        // RomRaider's J2534ConnectionISO15765.setConfig sequence is accepted as is
+        for ((p, v) in listOf(J2534Config.LOOPBACK to 0, J2534Config.ISO15765_BS to 0, J2534Config.ISO15765_STMIN to 0,
+            J2534Config.BS_TX to 0xFFFF, J2534Config.STMIN_TX to 0xFFFF, J2534Config.ISO15765_WFT_MAX to 0)) {
+            assertEquals(J2534Status.STATUS_NOERROR, ch.applyConfig(p, v), "param 0x%X".format(p))
+        }
         assertEquals(J2534Status.ERR_INVALID_IOCTL_VALUE, ch.applyConfig(J2534Config.ISO15765_BS, 256))
         assertEquals(J2534Status.ERR_INVALID_IOCTL_VALUE, ch.applyConfig(J2534Config.ISO15765_STMIN, 0x80))
         assertEquals(J2534Status.ERR_INVALID_IOCTL_VALUE, ch.applyConfig(J2534Config.STMIN_TX, 0xFA))
@@ -417,6 +424,28 @@ class VirtualCanBackendTest {
         ch.close()
         Thread.sleep(50)
         assertTrue(Thread.getAllStackTraces().keys.none { it.name.startsWith("virtual-iso15765") && it.isAlive }, "worker thread must stop on close")
+    }
+
+    @Test
+    fun romRaiderStyleFilterWithFullMask() {
+        // RomRaider uses mask FF FF FF FF, pattern = ECU id, flowControl = tester id.
+        val (_, ch, _) = testerWithEcu()
+        assertEquals(J2534Status.STATUS_NOERROR, ch.startFlowControlFilter(
+            1, idMsg(J2534Protocol.ISO15765, -1), idMsg(J2534Protocol.ISO15765, 0x7E8),
+            idMsg(J2534Protocol.ISO15765, 0x7E0, J2534TxFlags.ISO15765_FRAME_PAD)))
+        ch.transmit(isoMsg(0x7E0, 0x09, 0x02), 500)
+        val vin = ch.await { it.rxStatus == 0 }
+        assertEquals(24, vin.data.size)
+    }
+
+    @Test
+    fun timestampIsNeverZeroEvenOnAZeroClock() {
+        val bus = VirtualCanBus()
+        val clock = FakeClock(0)
+        val a = VirtualCanBackend(bus, clock).track().also { it.open() }.connect(J2534Protocol.CAN, 0, 500_000)
+        val b = VirtualCanBackend(bus, clock).track().also { it.open() }.connect(J2534Protocol.CAN, 0, 500_000)
+        a.transmit(PassThruMsg(J2534Protocol.CAN, 0, 0, 0, J2534CanData.build(0x100, bytesOf(1))), 10)
+        assertEquals(1L, assertNotNull(b.receive(200)).timestampUs)
     }
 
     @Test

@@ -137,6 +137,12 @@ internal class RxQueue(private val capacity: Int) {
     val size: Int get() = q.size
 }
 
+/**
+ * Receive timestamp in µs, unsigned 32-bit like PASSTHRU_MSG.Timestamp, never 0
+ * (RomRaider's J2534Impl.isResponse ignores messages whose timestamp is 0).
+ */
+internal fun j2534Timestamp(clock: MonotonicClock): Long = (clock.nowMicros() and 0xFFFFFFFFL).let { if (it == 0L) 1L else it }
+
 internal fun checkMsgCommon(msg: PassThruMsg, protocolId: Int, ids: CanIdMode, maxPayload: Int): Pair<Int, Boolean> {
     if (msg.protocolId != protocolId) {
         throw J2534Exception(J2534Status.ERR_MSG_PROTOCOL_ID, "message protocol ${J2534Protocol.name(msg.protocolId)} on a ${J2534Protocol.name(protocolId)} channel")
@@ -188,7 +194,7 @@ internal class RawCanChannel(
             echoes.put(
                 PassThruMsg(
                     protocolId, J2534RxStatus.TX_MSG_TYPE or (if (ext) J2534RxStatus.CAN_29BIT_ID else 0),
-                    msg.txFlags, clock.nowMicros(), msg.data.copyOf(),
+                    msg.txFlags, j2534Timestamp(clock), msg.data.copyOf(),
                 ),
             )
         }
@@ -208,7 +214,7 @@ internal class RawCanChannel(
             if (frame != null && ids.allows(frame.extended)) {
                 return PassThruMsg(
                     protocolId, if (frame.extended) J2534RxStatus.CAN_29BIT_ID else 0, 0,
-                    clock.nowMicros(), J2534CanData.build(frame.id, frame.data),
+                    j2534Timestamp(clock), J2534CanData.build(frame.id, frame.data),
                 )
             }
             if (left <= 0) return null

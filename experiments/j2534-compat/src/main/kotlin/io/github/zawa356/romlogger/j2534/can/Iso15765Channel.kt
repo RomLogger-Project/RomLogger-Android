@@ -28,7 +28,8 @@ import java.util.concurrent.locks.ReentrantLock
  *   Exception (functional addressing, e.g. OBD 0x7DF): a single-frame payload (≤ 7 bytes)
  *   may go to an id without its own filter as long as at least one FC filter exists.
  * - Rx statuses: START_OF_MESSAGE indication (data = 4-byte id) when a FF is accepted;
- *   TX_INDICATION (data = 4-byte id) when a transmission completed; TX_MSG_TYPE echo of the
+ *   TX_MSG_TYPE|TX_INDICATION (0x09, data = 4-byte id) when a transmission completed (the
+ *   value RomRaider's J2534Impl names TX_DONE_LOOPBACK); TX_MSG_TYPE echo of the
  *   full message when LOOPBACK = 1; ISO15765_PADDING_ERROR when padding is required and a
  *   frame was short; CAN_29BIT_ID for 29-bit ids.
  * - Normal addressing only: ISO15765_ADDR_TYPE (extended addressing) → ERR_NOT_SUPPORTED.
@@ -99,12 +100,12 @@ internal class Iso15765Channel(
         private val extFlag get() = if (extended) J2534RxStatus.CAN_29BIT_ID else 0
 
         override fun onRxFirstFrame(totalLength: Int) {
-            rx.put(PassThruMsg(protocolId, J2534RxStatus.START_OF_MESSAGE or extFlag, 0, clock.nowMicros(), J2534CanData.build(lastRxId)))
+            rx.put(PassThruMsg(protocolId, J2534RxStatus.START_OF_MESSAGE or extFlag, 0, j2534Timestamp(clock), J2534CanData.build(lastRxId)))
         }
 
         override fun onRxComplete(payload: ByteArray, paddingError: Boolean) {
             val st = extFlag or (if (paddingError) J2534RxStatus.ISO15765_PADDING_ERROR else 0)
-            rx.put(PassThruMsg(protocolId, st, 0, clock.nowMicros(), J2534CanData.build(lastRxId, payload)))
+            rx.put(PassThruMsg(protocolId, st, 0, j2534Timestamp(clock), J2534CanData.build(lastRxId, payload)))
         }
 
         override fun onRxError(error: IsoTpError, detail: String) {
@@ -128,8 +129,8 @@ internal class Iso15765Channel(
 
     private fun txDone(msg: PassThruMsg, id: Int, extended: Boolean) {
         val extFlag = if (extended) J2534RxStatus.CAN_29BIT_ID else 0
-        val now = clock.nowMicros()
-        rx.put(PassThruMsg(protocolId, J2534RxStatus.TX_INDICATION or extFlag, msg.txFlags, now, J2534CanData.build(id)))
+        val now = j2534Timestamp(clock)
+        rx.put(PassThruMsg(protocolId, J2534RxStatus.TX_MSG_TYPE or J2534RxStatus.TX_INDICATION or extFlag, msg.txFlags, now, J2534CanData.build(id)))
         if (loopback) rx.put(PassThruMsg(protocolId, J2534RxStatus.TX_MSG_TYPE or extFlag, msg.txFlags, now, msg.data.copyOf()))
     }
 
