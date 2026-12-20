@@ -36,11 +36,13 @@ class MeterStateHolder(
     private val syncStatus: StateFlow<SyncStatus?> = MutableStateFlow(null),
     private val usbAttach: StateFlow<String?> = MutableStateFlow(null),
     private val notes: StateFlow<List<String>> = MutableStateFlow(emptyList()),
+    private val cautions: StateFlow<List<String>> = MutableStateFlow(emptyList()),
     private val clock: () -> Long = System::currentTimeMillis,
     periodMs: Long = DEFAULT_PERIOD_MS,
 ) {
     private fun current(): MeterUiState = MeterUiStateBuilder.build(
         snapshot.value, spoolStats.value, syncStatus.value, preset.value, usbAttach.value, notes.value, clock(),
+        cautions.value,
     )
 
     val uiState: StateFlow<MeterUiState> = flow {

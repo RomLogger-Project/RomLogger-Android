@@ -31,6 +31,8 @@ fun RomLoggerRoot(
     measurementProfileIds: List<String>,
     callbacks: RomLoggerCallbacks,
     displayPresets: List<DisplayPreset> = BuiltInDisplayPresets.all,
+    runtime: RuntimeUi = RuntimeUi(),
+    runtimeCallbacks: RuntimeCallbacks = RuntimeCallbacks(),
 ) {
     var screen by rememberSaveable { mutableStateOf(RomLoggerScreen.METER) }
     RomLoggerTheme {
@@ -49,6 +51,8 @@ fun RomLoggerRoot(
                     onStart = callbacks.onStart,
                     onStop = callbacks.onStop,
                     onBack = { screen = RomLoggerScreen.METER },
+                    runtime = runtime,
+                    runtimeCallbacks = runtimeCallbacks,
                 )
             }
         }
@@ -64,9 +68,12 @@ fun RomLoggerRoot(
     measurementProfileIds: List<String>,
     callbacks: RomLoggerCallbacks,
     displayPresets: List<DisplayPreset> = BuiltInDisplayPresets.all,
+    runtime: StateFlow<RuntimeUi>? = null,
+    runtimeCallbacks: RuntimeCallbacks = RuntimeCallbacks(),
 ) {
     val m by meter.collectAsStateWithLifecycle()
     val s by settings.collectAsStateWithLifecycle()
     val t by tokenConfigured.collectAsStateWithLifecycle()
-    RomLoggerRoot(m, s, t, measurementProfileIds, callbacks, displayPresets)
+    val r = runtime?.collectAsStateWithLifecycle()?.value ?: RuntimeUi()
+    RomLoggerRoot(m, s, t, measurementProfileIds, callbacks, displayPresets, r, runtimeCallbacks)
 }

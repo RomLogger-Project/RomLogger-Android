@@ -151,7 +151,7 @@ class AndroidGnssSource(
          * Returns null when nothing requested is present and nothing is missing.
          */
         internal fun toObservation(location: Location, requested: Set<String>): RawObservation? {
-            val values = ArrayList<ParamValue>(6)
+            val values = ArrayList<ParamValue>(9)
             val missing = ArrayList<MissingValue>(4)
             fun put(id: String, present: Boolean, v: () -> Double) {
                 if (id !in requested) return
@@ -165,6 +165,16 @@ class AndroidGnssSource(
             put(StandardParameters.GNSS_SPEED.parameterId, location.hasSpeed()) { location.speed.toDouble() }
             put(StandardParameters.GNSS_BEARING.parameterId, location.hasBearing()) { location.bearing.toDouble() }
             put(StandardParameters.GNSS_ACCURACY.parameterId, location.hasAccuracy()) { location.accuracy.toDouble() }
+            // API 26+ (minSdk 26): accuracies the fix may or may not carry; absent ones are missing.
+            put(StandardParameters.GNSS_VERTICAL_ACCURACY.parameterId, location.hasVerticalAccuracy()) {
+                location.verticalAccuracyMeters.toDouble()
+            }
+            put(StandardParameters.GNSS_SPEED_ACCURACY.parameterId, location.hasSpeedAccuracy()) {
+                location.speedAccuracyMetersPerSecond.toDouble()
+            }
+            put(StandardParameters.GNSS_BEARING_ACCURACY.parameterId, location.hasBearingAccuracy()) {
+                location.bearingAccuracyDegrees.toDouble()
+            }
             if (values.isEmpty() && missing.isEmpty()) return null
             return RawObservation(ChannelKind.GNSS, Provenance.MEASURED, location.time, values, missing)
         }

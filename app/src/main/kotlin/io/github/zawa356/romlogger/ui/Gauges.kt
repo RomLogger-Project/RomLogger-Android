@@ -107,6 +107,11 @@ fun AnalogGauge(display: WidgetDisplay, modifier: Modifier = Modifier) {
             Text(display.unit, color = MeterColors.Dim, fontSize = 12.sp)
             ValueBadges(display)
         }
+        // Scale ends in the open bottom of the 270° arc, so the needle position is readable.
+        Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth(0.72f), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(GaugeValueFormatter.format(display.min, 0), color = MeterColors.Dim, fontSize = 11.sp)
+            Text(GaugeValueFormatter.format(display.max, 0), color = MeterColors.Dim, fontSize = 11.sp)
+        }
     }
 }
 

@@ -20,7 +20,9 @@ import okhttp3.mockwebserver.SocketPolicy
 import java.util.UUID
 
 /**
- * Local MockWebServer emulation of RomRaiderServer product_v1 (b9f97cd) wire v1 semantics:
+ * Local MockWebServer emulation of RomRaiderServer product_v1 wire v1 semantics (b9f97cd,
+ * plus the §4.5 GNSS/IMU rules of main acbdbf6: profile `sensor_kind`, fixed catalog/units,
+ * source_kind per sensor kind, value ranges, INCOMPLETE_POSITION, segment->profile binding):
  * bearer auth, strict schemas (extra="forbid", key sets from agent_api_v1.openapi.json),
  * profile registry with content compare, atomic batch ingest with record-content
  * idempotency, run+sequence conflict, 413 body limit, plus fault injection.
@@ -55,6 +57,10 @@ class FakeAgentServer(
     /** record_id -> (run_id, record) as stored. */
     val records = LinkedHashMap<String, Pair<String, JsonObject>>()
     private val runSeq = HashMap<Pair<String, Long>, String>()
+    /** segment_id -> (run_id, profile_revision_id or null for event-only segments). */
+    val segments = HashMap<String, Pair<String, String?>>()
+    /** When false, behave like a pre-#68 Server (b9f97cd): sensor_kind/device_sensor are schema errors. */
+    var sensorsSupported = true
     val batchBodies = LinkedHashMap<String, String>()
     val requests = ArrayList<Pair<String, JsonObject?>>() // path -> parsed body
     /** Every Authorization header received, in order (also for rejected requests). */
@@ -125,6 +131,25 @@ class FakeAgentServer(
             val o = e as? JsonObject ?: return invalid(listOf("body", "parameters", "$i"))
             schemaIssues(o, PARAM_KEYS, PARAM_KEYS, "body.parameters.$i")?.let { return it }
         }
+        if (!sensorsSupported && "sensor_kind" in p) return invalid(listOf("body", "sensor_kind"))
+        val kind = if ("sensor_kind" in p) str(p, "sensor_kind") else "ecu"
+        if (kind !in SENSOR_CATALOG.keys + "ecu") return invalid(listOf("body", "sensor_kind"))
+        val defs = params.map { it as JsonObject }
+        val names = defs.map { str(it, "parameter_id") }
+        if (names.size != names.toSet().size) return error(422, "DUPLICATE_PARAMETER", "Repeated parameter ID")
+        for (d in defs) {
+            val pid = str(d, "parameter_id")
+            val catalog = SENSOR_CATALOG[kind]
+            if (catalog == null) {
+                if (pid.startsWith("gnss.") || pid.startsWith("imu.")) {
+                    return error(422, "RESERVED_PARAMETER_ID", "reserved", buildJsonObject { put("parameter_id", pid) })
+                }
+            } else {
+                val unit = catalog[pid] ?: return error(422, "UNKNOWN_SENSOR_PARAMETER", "unknown",
+                    buildJsonObject { put("parameter_id", pid) })
+                if (unit != str(d, "unit")) return error(422, "SENSOR_UNIT_MISMATCH", "unit", buildJsonObject { put("parameter_id", pid) })
+            }
+        }
         val id = str(p, "profile_revision_id")
         if (id != urlId) return error(422, "PROFILE_ID_MISMATCH", "URL and body profile IDs differ")
         val existing = profiles[id]
@@ -167,7 +192,8 @@ class FakeAgentServer(
             val missing = required - r.keys
             if (extra.isNotEmpty() || missing.isNotEmpty()) return invalid(loc + (extra + missing).first())
             if (kind == "observation") {
-                if (str(r, "source_kind") !in setOf("ecu", "synthetic")) return invalid(loc + "source_kind")
+                val kinds = if (sensorsSupported) setOf("ecu", "synthetic", "device_sensor") else setOf("ecu", "synthetic")
+                if (str(r, "source_kind") !in kinds) return invalid(loc + "source_kind")
                 if (r["segment_id"] is JsonNull) return invalid(loc + "segment_id")
                 val vals = r["values"] as? JsonArray ?: return invalid(loc + "values")
                 if (vals.isEmpty() || vals.size > 200) return invalid(loc + "values")
@@ -180,6 +206,9 @@ class FakeAgentServer(
                 }
                 if ((r["sequence"] as? JsonPrimitive)?.longOrNull?.let { it >= 0 } != true) return invalid(loc + "sequence")
             } else {
+                if (str(r, "source_kind") == "device_sensor" && sensorsSupported) {
+                    return error(422, "SOURCE_KIND_MISMATCH", "device_sensor is valid only for GNSS/IMU observations")
+                }
                 if (str(r, "source_kind") !in setOf("ecu", "synthetic", "agent")) return invalid(loc + "source_kind")
                 if (r["data"] !is JsonObject) return invalid(loc + "data")
                 val et = str(r, "event_type")
@@ -197,6 +226,7 @@ class FakeAgentServer(
         var dup = 0
         val toInsert = ArrayList<JsonObject>()
         val seqInBatch = HashMap<Long, String>()
+        val segInBatch = HashMap<String, Pair<String, String?>>()
         for (r in recs) {
             val id = str(r, "record_id")
             if (id in opaqueRejectIds) return error(422, "INVALID_RECORD", "opaque rejection", details = null)
@@ -214,6 +244,23 @@ class FakeAgentServer(
                 if (fields.size != fields.toSet().size || !supported.containsAll(fields)) {
                     return error(422, "PARAMETER_MISMATCH", "Invalid or duplicate parameter", recordDetails(id))
                 }
+                val sensorKind = if ("sensor_kind" in prof) str(prof, "sensor_kind") else "ecu"
+                val allowed = if (sensorKind == "ecu") setOf("ecu", "synthetic") else setOf("device_sensor", "synthetic")
+                if (str(r, "source_kind") !in allowed) {
+                    return error(422, "SOURCE_KIND_MISMATCH", "source_kind is not valid for the profile sensor kind", recordDetails(id))
+                }
+                valueProblem(sensorKind, r["values"] as JsonArray)?.let { code ->
+                    return error(422, code, "Sensor value failed validation", recordDetails(id))
+                }
+                val segId = str(r, "segment_id")
+                val profId = str(r, "profile_revision_id")
+                val seg = segInBatch[segId] ?: segments[segId]
+                if (seg != null && seg.first != runId) return error(409, "SEGMENT_CONFLICT", "Segment belongs to a different run")
+                if (seg?.second != null && seg.second != profId) {
+                    return error(409, "SEGMENT_PROFILE_CONFLICT", "Segment profile changed without a new segment")
+                }
+                segInBatch[segId] = runId to profId
+                sensorKindsSeen += sensorKind
                 val seq = (r["sequence"] as JsonPrimitive).longOrNull!!
                 val holder = runSeq[runId to seq] ?: seqInBatch[seq]
                 if (holder != null && holder != id) return error(409, "SEQUENCE_CONFLICT", "Sequence used", recordDetails(id))
@@ -222,6 +269,7 @@ class FakeAgentServer(
             toInsert += r
             inserted++
         }
+        segInBatch.forEach { (k, v) -> segments[k] = v }
         for (r in toInsert) {
             val id = str(r, "record_id")
             records[id] = runId to r
@@ -238,6 +286,25 @@ class FakeAgentServer(
     }
 
     // ------------------------------------------------------------------ helpers
+
+    /** Sensor kinds of every observation accepted so far (diagnostics). */
+    val sensorKindsSeen = HashSet<String>()
+
+    /** product_v1/sensors.py value_problem (codes only; values never echoed). */
+    private fun valueProblem(kind: String, values: JsonArray): String? {
+        if (kind == "ecu") return null
+        val ids = HashSet<String>()
+        for (v in values) {
+            val o = v as JsonObject
+            val pid = str(o, "parameter_id")
+            val x = (o["value"] as JsonPrimitive).doubleOrNull!!
+            ids += pid
+            val (lo, hi, hiInclusive) = SENSOR_RANGES[pid] ?: Triple(Double.NEGATIVE_INFINITY, Double.POSITIVE_INFINITY, true)
+            if (x < lo || x > hi || (!hiInclusive && x >= hi)) return "VALUE_OUT_OF_RANGE"
+        }
+        if (kind == "gnss" && ("gnss.latitude" in ids) != ("gnss.longitude" in ids)) return "INCOMPLETE_POSITION"
+        return null
+    }
 
     private fun batchJson(status: String, id: String, n: Int, ins: Int, dup: Int) =
         """{"status":"$status","batch_id":"$id","record_count":$n,"inserted_count":$ins,"duplicate_count":$dup,"extra_field":"ignored"}"""
@@ -282,8 +349,24 @@ class FakeAgentServer(
 
     companion object {
         // Property sets from agent_api_v1.openapi.json (Server b9f97cd).
-        val PROFILE_KEYS = setOf("protocol_version", "device_id", "vehicle_id", "profile_revision_id", "logger_definition_fingerprint", "parameters")
-        val PROFILE_REQUIRED = PROFILE_KEYS
+        val PROFILE_REQUIRED = setOf("protocol_version", "device_id", "vehicle_id", "profile_revision_id", "logger_definition_fingerprint", "parameters")
+        val PROFILE_KEYS = PROFILE_REQUIRED + "sensor_kind"
+
+        /** Independent copy of Server acbdbf6 product_v1/sensors.py CATALOG (id -> unit). */
+        val SENSOR_CATALOG: Map<String, Map<String, String>> = mapOf(
+            "gnss" to mapOf("gnss.latitude" to "deg", "gnss.longitude" to "deg", "gnss.altitude" to "m", "gnss.speed" to "m/s",
+                "gnss.bearing" to "deg", "gnss.horizontal_accuracy" to "m", "gnss.vertical_accuracy" to "m",
+                "gnss.speed_accuracy" to "m/s", "gnss.bearing_accuracy" to "deg"),
+            "imu" to mapOf("imu.accel_x" to "m/s^2", "imu.accel_y" to "m/s^2", "imu.accel_z" to "m/s^2",
+                "imu.gyro_x" to "rad/s", "imu.gyro_y" to "rad/s", "imu.gyro_z" to "rad/s"),
+        )
+        private val INF = Double.POSITIVE_INFINITY
+        val SENSOR_RANGES: Map<String, Triple<Double, Double, Boolean>> = mapOf(
+            "gnss.latitude" to Triple(-90.0, 90.0, true), "gnss.longitude" to Triple(-180.0, 180.0, true),
+            "gnss.speed" to Triple(0.0, INF, true), "gnss.bearing" to Triple(0.0, 360.0, false),
+            "gnss.horizontal_accuracy" to Triple(0.0, INF, true), "gnss.vertical_accuracy" to Triple(0.0, INF, true),
+            "gnss.speed_accuracy" to Triple(0.0, INF, true), "gnss.bearing_accuracy" to Triple(0.0, 360.0, true),
+        )
         val PARAM_KEYS = setOf("parameter_id", "name", "unit")
         val BATCH_KEYS = setOf("protocol_version", "batch_id", "device_id", "vehicle_id", "run_id", "records")
         val OBS_KEYS = setOf("kind", "record_id", "segment_id", "captured_at", "source_kind", "sequence", "profile_revision_id", "values")

@@ -26,7 +26,7 @@ class MeterUiStateTest {
     private val preset = BuiltInDisplayPresets.resolve("standard")
 
     @Test fun emptySessionShowsNotReceivedAndNoSyntheticBadge() {
-        val s = MeterUiStateBuilder.build(MeterUiStateBuilder.emptySnapshot(), null, null, preset, null, emptyList(), 0)
+        val s = MeterUiStateBuilder.build(MeterUiStateBuilder.emptySnapshot(), null, null, BuiltInDisplayPresets.resolve("standard"), null, emptyList(), 0)
         assertTrue(s.widgets.all { it.freshness == Freshness.NOT_RECEIVED && it.text == "未取得" })
         assertFalse(s.anySynthetic)
         assertNull(s.sync.phase)
@@ -69,6 +69,19 @@ class MeterUiStateTest {
         )
         assertEquals("standard", holder.uiState.first().presetId)
     }
+
+    @Test fun cautionsAndLastAckAgeAreShown() {
+        val s = MeterUiStateBuilder.build(
+            MeterUiStateBuilder.emptySnapshot(), null, SyncStatus(SyncPhase.IDLE, lastAckAtMs = 4_000), preset,
+            "USB許可待ち", emptyList(), 10_000, cautions = listOf("位置権限なし"),
+        )
+        assertEquals(listOf("位置権限なし"), s.cautions)
+        assertEquals(6_000L, s.sync.lastAckAgeMs)
+        assertEquals("USB許可待ち", s.usbAttach)
+        val never = MeterUiStateBuilder.build(MeterUiStateBuilder.emptySnapshot(), null, null, preset, null, emptyList(), 0)
+        assertNull(never.sync.lastAckAgeMs)
+        assertTrue(never.cautions.isEmpty())
+    }
 }
 
 class SettingsFormTest {
@@ -105,4 +118,5 @@ class SettingsFormTest {
         assertTrue(SettingsForm.tokenError("a b") != null)
         assertNull(SettingsForm.tokenError("dummy-token-for-tests"))
     }
+
 }

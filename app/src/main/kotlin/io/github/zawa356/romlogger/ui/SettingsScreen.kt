@@ -73,6 +73,8 @@ fun SettingsScreen(
     onStop: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    runtime: RuntimeUi = RuntimeUi(),
+    runtimeCallbacks: RuntimeCallbacks = RuntimeCallbacks(),
 ) {
     val initial = remember(settings) { SettingsForm.fromSettings(settings) }
     var url by remember(settings) { mutableStateOf(initial.serverBaseUrl) }
@@ -102,6 +104,9 @@ fun SettingsScreen(
             Button(onClick = onStart, enabled = !logging) { Text("記録開始") }
             OutlinedButton(onClick = onStop, enabled = logging) { Text("記録停止") }
         }
+
+        SectionTitle("権限・USB")
+        RuntimeSection(runtime, runtimeCallbacks)
 
         SectionTitle("Server")
         OutlinedTextField(url, { url = it }, label = { Text("Server URL (https://...)") }, singleLine = true,

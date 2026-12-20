@@ -70,7 +70,9 @@ fun StatusBar(state: MeterUiState, onOpenSettings: () -> Unit, modifier: Modifie
             Chip("未送信 ${sync.pendingRecords?.toString() ?: "?"}", MeterColors.Dim)
             if (sync.quarantined > 0) Chip("隔離 ${sync.quarantined}", MeterColors.Caution)
             sync.authError?.let { Chip("認証エラー: $it", MeterColors.Warn, bold = true) }
-            state.usbAttach?.let { Chip("USB: $it", MeterColors.Dim) }
+            sync.lastAckAgeMs?.let { Chip("最終ACK ${GaugeValueFormatter.ageText(it)}前", MeterColors.Dim) }
+            state.usbAttach?.let { Chip(it, MeterColors.Dim) }
+            for (c in state.cautions) Chip(c, MeterColors.Caution, bold = true)
             for (n in state.notes) Chip(n, MeterColors.Dim)
             Chip(state.presetName, MeterColors.Dim)
         }

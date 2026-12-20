@@ -92,7 +92,7 @@ class SsmEcuSourceTest {
     @Test
     fun noDefinedParametersIsError() = runTest {
         val src = SsmEcuSource({ FakeVehicleTransport() }, catalog, backgroundScope, ManualClock())
-        src.start(AcquisitionRequest(listOf("gnss.lat"), 1.0)) {}
+        src.start(AcquisitionRequest(listOf("gnss.latitude"), 1.0)) {}
         assertEquals(SourceStatus.ERROR, src.state.value.status)
     }
 

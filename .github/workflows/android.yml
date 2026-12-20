@@ -5,6 +5,13 @@ on:
     branches: [main, "sprint/**", "task/**", "claude/**"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      emulator_api:
+        description: "Emulator API level for the smoke job (33 = main target; 28/34 = optional light compatibility check)"
+        required: false
+        default: "33"
+        type: choice
+        options: ["33", "28", "34"]
 
 permissions:
   contents: read
@@ -49,9 +56,20 @@ jobs:
             echo "- size_bytes: $(stat -c %s "$APK")"
             echo "- sha256: $(sha256sum "$APK" | cut -d' ' -f1)"
             echo '```'
-            "$AAPT2" dump badging "$APK" | grep -E "^(package|sdkVersion|targetSdkVersion|native-code|uses-permission)" || true
-            "$APKSIGNER" verify --print-certs "$APK" | grep -E "Signer #1 certificate (DN|SHA-256)" || true
+            "$AAPT2" dump badging "$APK" | grep -E "^(package|sdkVersion|minSdkVersion|targetSdkVersion|native-code|uses-permission)" || true
+            "$APKSIGNER" verify --print-certs "$APK" 2>&1 | grep -E "certificate (DN|SHA-256)" || echo "apksigner: no certificate lines"
             echo '```'
+            if ! "$AAPT2" dump badging "$APK" | grep -q "^native-code"; then
+              echo "- abi: no native code (Kotlin/JVM only), installs on any ABI"
+            fi
+            echo "- minSdk/targetSdk: see minSdkVersion (or sdkVersion) / targetSdkVersion above"
+            echo
+            echo "**Notes (debug build, not for distribution)**"
+            echo "- Signed with this runner's throwaway debug key. Another CI run may use a different key, so"
+            echo "  \`adb install -r\` of a newer artifact can fail with INSTALL_FAILED_UPDATE_INCOMPATIBLE."
+            echo "- Then the old app must be uninstalled first, which deletes its local data, including"
+            echo "  unsent (un-ACKed) records. Sync or export anything needed before reinstalling."
+            echo "- No release signing key exists in this repository. Not a release; synthetic test build only."
           } > apk-facts.md
           cat apk-facts.md
           cat apk-facts.md >> "$GITHUB_STEP_SUMMARY"
@@ -73,4 +91,113 @@ jobs:
             app/build/reports/
             app/build/test-results/
             core/build/test-results/
+          retention-days: 14
+
+  emulator-smoke:
+    # API 33 emulator smoke test of the exact debug APK uploaded by `build`.
+    # Synthetic MOCK data only: no vehicle, ECU, server, home network, secrets or signing keys.
+    # Missing KVM or an emulator that does not boot in time is reported as NOT RUN
+    # (job stays green with a warning); a failed smoke step fails the job.
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      API: ${{ github.event.inputs.emulator_api || '33' }}
+      BOOT_TIMEOUT_S: "600"
+      # avdmanager and the emulator must agree on where AVDs live.
+      ANDROID_AVD_HOME: ${{ github.workspace }}/.avd
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download debug APK from build
+        uses: actions/download-artifact@v4
+        with:
+          name: romlogger-debug-apk-${{ github.sha }}
+          path: apk
+      - name: Check KVM
+        id: kvm
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+            sudo udevadm settle --timeout=10 || true
+            # udev trigger is asynchronous; make the result deterministic.
+            [ -w /dev/kvm ] || sudo chmod a+rw /dev/kvm
+          fi
+          if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+            echo "- KVM: available ($(nproc) vCPU, $(free -g | awk '/Mem:/{print $2}') GiB RAM)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::/dev/kvm not usable on this runner: emulator smoke NOT RUN"
+            echo "- KVM: not available -> emulator smoke **NOT RUN**" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Install emulator and system image
+        if: steps.kvm.outputs.available == 'true'
+        run: |
+          T0=$SECONDS
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          IMG="system-images;android-${API};google_apis;x86_64"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" --install "platform-tools" "emulator" "$IMG" > sdk-install.log
+          "$SDKM" --list_installed | grep -E "emulator|platform-tools|system-images" || true
+          ls -l /dev/kvm
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "no" | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n smoke -k "$IMG" -d pixel_6 --force
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -qx smoke
+          echo "- system image: $IMG (install $((SECONDS - T0))s)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Boot emulator
+        id: boot
+        if: steps.kvm.outputs.available == 'true'
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          T0=$SECONDS
+          nohup emulator -avd smoke -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect -camera-back none -camera-front none \
+            -memory 3072 -accel on > emulator.log 2>&1 &
+          EMU_PID=$!
+          booted=false
+          while [ $((SECONDS - T0)) -lt "$BOOT_TIMEOUT_S" ]; do
+            if ! kill -0 "$EMU_PID" 2>/dev/null; then echo "emulator process exited"; break; fi
+            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then booted=true; break; fi
+            sleep 5
+          done
+          BOOT_S=$((SECONDS - T0))
+          if [ "$booted" = true ]; then
+            adb shell settings put global window_animation_scale 0
+            adb shell settings put global transition_animation_scale 0
+            adb shell settings put global animator_duration_scale 0
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+            echo "- emulator boot: ${BOOT_S}s (limit ${BOOT_TIMEOUT_S}s)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "--- adb devices ---"; adb devices -l || true
+            echo "--- emulator.log (tail) ---"; tail -80 emulator.log || true
+            echo "::warning::emulator did not boot within ${BOOT_TIMEOUT_S}s: smoke NOT RUN"
+            echo "- emulator boot: timeout after ${BOOT_S}s -> smoke **NOT RUN**" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: ADB smoke (MOCK start -> meter -> rotate -> background -> permissions -> stop)
+        if: steps.boot.outputs.ok == 'true'
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          APK=$(ls apk/*.apk | head -1)
+          T0=$SECONDS
+          rc=0
+          bash docs/testing/scripts/adb-smoke.sh "$APK" smoke-out || rc=$?
+          {
+            echo "- smoke duration: $((SECONDS - T0))s, apk: $(basename "$APK"), sha256: $(sha256sum "$APK" | cut -d' ' -f1)"
+            echo
+            cat smoke-out/summary.md 2>/dev/null || echo "no summary"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+      - name: Upload smoke results (synthetic screenshots and logs)
+        if: always() && steps.kvm.outputs.available == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-smoke-api${{ env.API }}-${{ github.sha }}
+          path: |
+            smoke-out/
+            emulator.log
+            sdk-install.log
+          if-no-files-found: ignore
           retention-days: 14
