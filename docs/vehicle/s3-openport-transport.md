@@ -2,7 +2,7 @@
 
 - タスク: S3-B（指示書 `docs/instructions/2026-12-20_S3_hardware_parallel.md` §3 S3-B）
 - 作業branch: `task/s3-b-openport`、base `sprint/s3-android-hardware`（`2e5311b`、main `54a972f` = #21 統合後）。当初は #21 head `887654a` 上で暫定実装し、統合後に取り込んだ。
-- 先行設計案 `docs/research/s3-b-openport-transport-design.md`（統括作成）との差: 接続 flags は 512 ではなく **4608（NO_CHECKSUM＋K_LINE_ONLY、bisak §7.9 の実測例と同じ形）** で L 線を駆動しない。読取は `UsbRequest` ではなく `bulkTransfer`＋負値の判定（§3）。設計案の Q2（車両未接続での `att3` ループバック）は**実施しない**（probe は `att3` を送らない）、Q3（有効化フラグ）は probe を未配線のまま統括判断、Q4（CC4B/CC4C を fail closed）は採用。
+- 先行設計案 `docs/research/s3-b-openport-transport-design.md`（統括作成）との差: 接続 flags は 512 ではなく **4608（NO_CHECKSUM＋K_LINE_ONLY、bisak §7.9 の実測例と同じ形）** で L 線を駆動しない。読取は `UsbRequest` ではなく `bulkTransfer`＋負値の判定（§3）。設計案の Q2（車両未接続での `att3` ループバック）は**実施しない**（probe は `att3` を送らない）、Q3（有効化フラグ）は統括判断により probe を debug ビルド限定の Activity（adb 明示 intent）として提供（§5）、Q4（CC4B/CC4C を fail closed）は採用。
 - 前提: [S2-A 採用評価](../research/s2-openport-adoption.md)、[S1 実機手順](s1-ssm-real-hardware-test.md)
 - ユーザー決定（2026-12-20）: 逆解析由来の公開資料は、出典・利用条件を確認したうえで通信仕様の参考として利用可。第三者コード・逆アセンブル断片・メーカー DLL は転載・同梱しない。Kotlin 独自実装。新規の逆解析はしない。
 - 区別: 【実装済】本PRのコードと単体試験で確認、【V/P/U】出典側の検証度（下記）、【未検証】実機が必要、【推測】本書の判断。
@@ -62,7 +62,8 @@
 | `core/vehicle/openport/OpenPortTransport.kt` | `UsbBulkIo`（bulk pipe 抽象）、`OpenPortLink`（番号付け・応答照合・待ち時間・抜去検出、待機中に届いた K-line data を保持）、`OpenPortSession`（identify → 車両未接続確認 → open/filter → `VehicleTransport` → close で `atc3`/`ata`） |
 | `core/vehicle/adapter/VehicleAdapters.kt` | SSM allowlist を `SsmRequestAllowlist` に切り出し、`AllowlistedSsmTransport` と `TransmitSsm` が共用 |
 | `app/usb/AndroidUsbBulkIo.kt` | `UsbDeviceConnection` 上の `UsbBulkIo`。`BulkPipeSelector` が選んだ interface だけを claim、標準 CDC SET_CONTROL_LINE_STATE（DTR/RTS）だけを送る。`bulkTransfer` の負値はタイムアウトと失敗を区別できないため、機器一覧に残っていればタイムアウト扱い |
-| `app/usb/OpenPortProbe.kt` | S3-A 用ベンチ確認（§5）。アプリには未配線 |
+| `app/usb/OpenPortProbe.kt` | S3-A 用ベンチ確認（§5） |
+| `app/src/debug/.../debug/OpenPortProbeActivity.kt` | probe の debug 限定起動口（adb 明示 intent）。release には含まれない |
 
 挙動の要点:
 - write: allowlist 再検査 → `att3` を1回の bulk write → `aro` を待つ（budget 1 s ＋ 0.5 s）。`are 9` 等は `IOException` → 既存 `SsmExchanger` が TRANSPORT エラー → 欠測（0 埋めしない）。
@@ -90,13 +91,45 @@
 
 前提: Beam Pro と OpenPort 互換機のみ。**OBD コネクタは車両に接続しない**。ECU への送信は本手順に含まれない。
 
-1. USB 列挙: `UsbDescriptorMapper.toDescriptor(device).layoutSummary()`（VID:PID と endpoint 構成だけ）。期待 `0403:cc4d`、IF1 CDC data bulk 0x02/0x82 64 B【未検証】。
-2. `OpenPortProbe.run(manager, device, openChannel = false)`: `ati` → `atr 16` → `ata`。期待: `ari main code version : …`、pin 16 が数百 mV 以下。**pin 16 が 3 V を超えたら車両接続の疑いとして中止**。
-3. `OpenPortProbe.run(..., openChannel = true)`: 2 に加えて `ato3 4608 4800 0` → `atf3` → `atc3` → `ata`。`channelOpenedAndReleased=true` を確認。`are 3`（プロトコル拒否）等なら互換機差として記録し中止。
-4. 抜去・再接続: probe 実行中/後に抜き差しし、アプリがクラッシュしないこと、次回 probe が成功することを確認。
-5. 記録: firmware 文字列、pin 16 mV、成否、所要時間。シリアル番号・内部 IP は記録しない。
+起動口: **debug ビルド限定**の `OpenPortProbeActivity`（`app/src/debug/`。release の manifest・main の AppGraph には含まれない）。adb の明示 intent で起動する。`att3`（K-line への送信）は一切しない。
 
-呼び出し口: `OpenPortProbe` はアプリ UI・Manifest に未配線（共有ファイルのため統括判断）。debug ビルド限定の起動口（例: debug source set のボタンや adb からの明示 intent）を統括に依頼する。
+```bash
+PKG=io.github.zawa356.romlogger
+ACT=$PKG/.debug.OpenPortProbeActivity
+SERIAL=<adb devices の対象端末>   # -s で必ず対象を明示
+
+# 0) ログを別端末で監視（tag OpenPortProbe）
+adb -s "$SERIAL" logcat -s OpenPortProbe:I
+
+# 1) USB 列挙＋identify のみ（ati → atr 16 → ata）
+adb -s "$SERIAL" shell am start -n "$ACT"
+
+# 2) 1) に加えて K-line チャネルの開閉（atr 16 → ato3 4608 4800 0 → atf3 → atc3 → ata）
+#    pin 16 が 3,000 mV を超える・読めない場合はチャネルを開かずに STOPPED
+adb -s "$SERIAL" shell am start -n "$ACT" --ez open_channel true
+
+# 同じ Activity を再実行するときは先に終了させる
+adb -s "$SERIAL" shell am force-stop "$PKG"
+```
+
+初回は端末に USB 許可ダイアログが出る（端末側で許可を押す操作が必要）。画面と logcat には次だけを出す（シリアル番号は読まない）:
+
+```
+layout: 0403:cc4d [if0 class=02 sub=02 eps=(81/intr/16) if1 class=0a sub=00 eps=(02/bulk/64,82/bulk/64)]
+firmware: main code version : …
+pin16_mV: …
+open_channel: true|false
+channel_opened_and_released: true|false
+error: -|<理由>
+result: PASS|STOPPED
+```
+
+手順と合格基準:
+1. USB 列挙: `layout` が `0403:cc4d`、IF1 CDC data bulk 0x02/0x82 64 B か【未検証】。`no OpenPort 2.0 (0403:cc4d) attached` なら実測 VID/PID を `adb shell dumpsys usb` 等で確認して共有（CC4B=ブートローダー、CC4C=ストレージは意図的に対象外）。
+2. 上記 1): `firmware` に `ari` の文字列、`pin16_mV` が数百 mV 以下。**pin 16 が 3 V を超えたら車両接続の疑いとして中止**。
+3. 上記 2): `channel_opened_and_released: true`。`are 3`（プロトコル拒否）・無応答等は互換機差として `error` を記録し中止（深追いしない）。
+4. 抜去・再接続: probe 実行中/後に抜き差しし、アプリがクラッシュしないこと、再接続後の 1) が PASS すること。
+5. 記録: firmware 文字列、pin 16 mV、成否、所要時間。シリアル番号・内部 IP は記録しない。
 
 ## 6. 未実装・次の判断材料
 
