@@ -51,8 +51,24 @@ class AndroidGnssSourceTest {
         val obs = AndroidGnssSource.toObservation(loc, AndroidGnssSource.requestedIds(emptyList()))!!
         assertEquals(1_700_000_000_123L, obs.capturedAtMs)
         assertEquals(Provenance.MEASURED, obs.provenance)
-        assertEquals(setOf("gnss.lat", "gnss.lon", "gnss.accuracy"), obs.values.map { it.parameterId }.toSet())
-        assertEquals(setOf("gnss.alt", "gnss.speed", "gnss.bearing"), obs.missing.map { it.parameterId }.toSet())
+        assertEquals(setOf("gnss.latitude", "gnss.longitude", "gnss.horizontal_accuracy"), obs.values.map { it.parameterId }.toSet())
+        assertEquals(
+            setOf("gnss.altitude", "gnss.speed", "gnss.bearing", "gnss.vertical_accuracy", "gnss.speed_accuracy",
+                "gnss.bearing_accuracy"),
+            obs.missing.map { it.parameterId }.toSet(),
+        )
+    }
+
+    @Test fun api26AccuraciesAreEmittedWhenPresent() {
+        val loc = Location(LocationManager.GPS_PROVIDER).apply {
+            latitude = 0.001; longitude = 0.002; time = 7L // synthetic point (open sea)
+            verticalAccuracyMeters = 3.0f; speedAccuracyMetersPerSecond = 0.5f; bearingAccuracyDegrees = 12.0f
+        }
+        val obs = AndroidGnssSource.toObservation(loc, AndroidGnssSource.requestedIds(emptyList()))!!
+        val byId = obs.values.associate { it.parameterId to it.value }
+        assertEquals(3.0, byId.getValue("gnss.vertical_accuracy"), 1e-6)
+        assertEquals(0.5, byId.getValue("gnss.speed_accuracy"), 1e-6)
+        assertEquals(12.0, byId.getValue("gnss.bearing_accuracy"), 1e-6)
     }
 
     @Test fun requestFiltersParameters() {

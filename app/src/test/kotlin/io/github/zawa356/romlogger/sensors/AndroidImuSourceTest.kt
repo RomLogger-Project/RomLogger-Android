@@ -61,8 +61,8 @@ class AndroidImuSourceTest {
         assertEquals(9_750L, AndroidImuSource.toWallMs(1_750_000_000L, 10_000L, 2_000_000_000L))
         val req = AndroidImuSource.requestedIds(emptyList())
         val obs = AndroidImuSource.toObservation(AndroidImuSource.ACC_IDS, floatArrayOf(1f, Float.NaN, 9.8f), req, 42L)!!
-        assertEquals(listOf("imu.acc_x", "imu.acc_z"), obs.values.map { it.parameterId })
+        assertEquals(listOf("imu.accel_x", "imu.accel_z"), obs.values.map { it.parameterId })
         assertEquals(42L, obs.capturedAtMs)
-        assertNull(AndroidImuSource.toObservation(AndroidImuSource.GYRO_IDS, floatArrayOf(1f, 2f, 3f), setOf("imu.acc_x"), 0L))
+        assertNull(AndroidImuSource.toObservation(AndroidImuSource.GYRO_IDS, floatArrayOf(1f, 2f, 3f), setOf("imu.accel_x"), 0L))
     }
 }

@@ -57,7 +57,7 @@ class OkHttpAgentApiTest {
         val req = mock.takeRequest()
         assertEquals("PUT", req.method)
         assertEquals("/base/api/agent/v1/profile-revisions/$id", req.path)
-        assertEquals(FakeAgentServer.PROFILE_KEYS, Json.parseToJsonElement(req.body.readUtf8()).jsonObject.keys)
+        assertEquals(FakeAgentServer.PROFILE_REQUIRED, Json.parseToJsonElement(req.body.readUtf8()).jsonObject.keys) // ECU: no sensor_kind
     }
 
     @Test fun errorBodyAndRetryAfterParsed() {

@@ -67,6 +67,7 @@ class SyncTestFixture(
             listOf(ParamValue(StandardParameters.ENGINE_SPEED.parameterId, rpm), ParamValue(StandardParameters.THROTTLE.parameterId, 12.5)),
             eligibility = SyncEligibility.SENDABLE)
 
+    /** A pre-S2 GNSS record: mixed profile, LOCAL_ONLY. Must never be sent or reclassified. */
     fun gnss(run: RunHandle): StoredRecord =
         StoredRecord(uuid(), run.runId, run.segmentId, run.seq++, RecordKind.OBSERVATION, ChannelKind.GNSS, Provenance.SYNTHETIC,
             run.t++, profile.profileRevisionId, listOf(ParamValue(StandardParameters.GNSS_LAT.parameterId, 0.5)),
