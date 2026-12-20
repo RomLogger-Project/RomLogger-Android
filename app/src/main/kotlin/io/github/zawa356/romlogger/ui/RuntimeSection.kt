@@ -30,6 +30,10 @@ data class RuntimeUi(
     val gnssUploadPending: Boolean = false,
     /** The last change could not be saved. */
     val gnssUploadFailed: Boolean = false,
+    /** Debug builds only: the measured GNSS/IMU switch is shown (S3-C C-6). */
+    val deviceSensorModeAvailable: Boolean = false,
+    /** Stored choice: measured GNSS/IMU with ECU UNSUPPORTED instead of MOCK. */
+    val deviceSensorMode: Boolean = false,
 )
 
 data class RuntimeCallbacks(
@@ -37,6 +41,7 @@ data class RuntimeCallbacks(
     val onOpenAppSettings: () -> Unit = {},
     val onSetUsbAutoStart: (Boolean) -> Unit = {},
     val onSetGnssUpload: (Boolean) -> Unit = {},
+    val onSetDeviceSensorMode: (Boolean) -> Unit = {},
 )
 
 /** Settings section; used while parked only (no prompt is shown from the meter). */
@@ -84,5 +89,17 @@ fun RuntimeSection(ui: RuntimeUi, callbacks: RuntimeCallbacks, modifier: Modifie
         )
         if (ui.gnssUploadPending) Text("切替を反映中…（通信中の送信の完了を待っています）", color = MeterColors.Caution)
         if (ui.gnssUploadFailed) Text("位置情報の送信設定を保存できませんでした。もう一度切り替えてください。", color = MeterColors.Caution)
+        if (ui.deviceSensorModeAvailable) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("【debug】端末のGNSS/IMUを実測で記録", color = MeterColors.Text, modifier = Modifier.weight(1f))
+                Switch(checked = ui.deviceSensorMode, onCheckedChange = callbacks.onSetDeviceSensorMode)
+            }
+            Text(
+                "ONにすると次回の記録開始から、位置（GNSS）と加速度・ジャイロ（IMU）を端末のセンサーで実測します。" +
+                    "ECUは未対応のまま取得せず、アダプターへは何も送信しません。合成データは記録しません。" +
+                    "位置権限がない場合、GNSSは未記録になります（値を補いません）。OFFで合成データ（MOCK）に戻ります。",
+                color = MeterColors.Dim, fontSize = 13.sp,
+            )
+        }
     }
 }
