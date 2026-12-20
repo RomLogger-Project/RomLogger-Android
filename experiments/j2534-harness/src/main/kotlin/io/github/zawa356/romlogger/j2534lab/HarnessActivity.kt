@@ -27,7 +27,7 @@ import io.github.zawa356.romlogger.j2534lab.usb.toDescriptor
  *   ... --es mode grant         asks the USB permission dialog (owner present only)
  *
  * Every result is one JSON object per line on logcat tag J2534LAB and on screen; the last
- * line of a run has "type":"summary". Modes run on a worker thread, one at a time.
+ * line of a run has "type":"summary". Optional `--es run <id>` adds "run":"<id>" to each line. Modes run on a worker thread, one at a time.
  */
 class HarnessActivity : Activity() {
     private lateinit var text: TextView
@@ -36,6 +36,10 @@ class HarnessActivity : Activity() {
 
     @Volatile
     private var busy = false
+
+    /** Caller-chosen tag (--es run <id>) copied into every JSON line so a script can pick its run. */
+    @Volatile
+    private var runTag: String? = null
 
     private val permissionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -68,6 +72,7 @@ class HarnessActivity : Activity() {
 
     private fun start(intent: Intent?) {
         val mode = intent?.getStringExtra(EXTRA_MODE) ?: MODE_SYNTHETIC
+        runTag = intent?.getStringExtra(EXTRA_RUN)?.filter { it.isLetterOrDigit() || it == '-' || it == '_' }?.take(40)
         if (busy) { emit(Json.obj("type" to "summary", "mode" to mode, "result" to "BUSY")); return }
         busy = true
         emit(Json.obj("type" to "start", "mode" to mode, "sdk" to Build.VERSION.SDK_INT, "vm" to (System.getProperty("java.vm.name") ?: "?"),
@@ -139,7 +144,9 @@ class HarnessActivity : Activity() {
         m.requestPermission(device, pi)
     }
 
-    private fun emit(line: String) {
+    private fun emit(raw: String) {
+        val tag = runTag
+        val line = if (tag != null && raw.startsWith("{")) "{\"run\":\"$tag\"," + raw.substring(1) else raw
         Log.i(TAG, line)
         runOnUiThread {
             shown.append(line).append('\n')
@@ -150,6 +157,7 @@ class HarnessActivity : Activity() {
     companion object {
         const val TAG = "J2534LAB"
         const val EXTRA_MODE = "mode"
+        const val EXTRA_RUN = "run"
         const val MODE_SYNTHETIC = "synthetic"
         const val MODE_ENUMERATE = "enumerate"
         const val MODE_ADAPTER = "adapter"
