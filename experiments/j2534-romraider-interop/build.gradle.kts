@@ -147,6 +147,8 @@ val verifyLevel1NoDesktop by tasks.registering {
 
 tasks.test {
     dependsOn(prepareTestCwd, verifyLevel1NoDesktop)
+    // Evidence run: always execute, never restore from the build cache.
+    outputs.cacheIf { false }
     workingDir = layout.buildDirectory.dir("romraider/testcwd").get().asFile
     // No java.awt.headless override: with a display (e.g. xvfb-run) the level-2 tests run,
     // without one they are skipped and the HeadlessException evidence test runs instead.
