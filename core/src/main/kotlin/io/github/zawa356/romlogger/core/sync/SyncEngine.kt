@@ -6,7 +6,6 @@ import io.github.zawa356.romlogger.core.model.StoredRecord
 import io.github.zawa356.romlogger.core.spool.Spool
 import io.github.zawa356.romlogger.core.util.Clock
 import io.github.zawa356.romlogger.core.util.IdGenerator
-import io.github.zawa356.romlogger.core.util.isUuid
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.json.JsonArray
@@ -42,14 +41,31 @@ data class SyncConfig(
  */
 class SyncEngine(
     private val spool: Spool,
-    private val api: AgentApi,
-    private val settings: () -> AppSettings,
-    private val tokenStore: TokenStore,
+    private val apiFactory: AgentApiFactory,
+    /** Live connection scope (URL + bound token + assignment); pinned once per cycle. */
+    private val scope: () -> ConnectionScope?,
     private val clock: Clock,
     private val ids: IdGenerator,
     private val config: SyncConfig = SyncConfig(),
     private val random: Random = Random.Default,
 ) : SyncRunner {
+
+    /** Test/compat constructor: a fixed [api] and an unbound token. App wiring uses the primary one. */
+    constructor(
+        spool: Spool,
+        api: AgentApi,
+        settings: () -> AppSettings,
+        tokenStore: TokenStore,
+        clock: Clock,
+        ids: IdGenerator,
+        config: SyncConfig = SyncConfig(),
+        random: Random = Random.Default,
+    ) : this(spool, AgentApiFactory { api },
+        { ConnectionScopes.current(settings(), tokenStore, requireTokenBinding = false) },
+        clock, ids, config, random)
+
+    private var cachedApiScope: ConnectionScope? = null
+    private var cachedApi: AgentApi? = null
 
     private val _status = MutableStateFlow(SyncStatus(SyncPhase.NOT_CONFIGURED))
     override val status: StateFlow<SyncStatus> = _status
@@ -75,7 +91,21 @@ class SyncEngine(
     /** Bisect work after an unattributable 422: groups sent before new candidates. */
     private val bisectQueue = ArrayDeque<List<StoredRecord>>()
 
-    private data class Ctx(val baseUrl: String, val deviceId: String, val vehicleId: String, val fingerprint: String)
+    private class Ctx(val scope: ConnectionScope, val api: AgentApi, val fingerprint: String) {
+        val deviceId: String get() = scope.deviceId
+        val vehicleId: String get() = scope.vehicleId
+        val registrationKey: String get() = scope.registrationKey
+    }
+
+    /** True while the live scope is still the one this cycle pinned. */
+    private fun current(ctx: Ctx): Boolean = scope() == ctx.scope
+
+    /** Settings/credentials changed mid-cycle: apply nothing, restart with the new scope. */
+    private fun scopeChanged(): Step.Stop {
+        bisectQueue.clear()
+        publish(SyncPhase.IDLE, "connection settings changed; restarting with the new target")
+        return Step.Stop(SyncCycleResult.PROGRESS)
+    }
 
     override fun runOnce(): SyncCycleResult {
         val now = clock.nowMs()
@@ -142,7 +172,7 @@ class SyncEngine(
 
     private fun registerProfiles(ctx: Ctx): Step {
         val revisions = buildList {
-            addAll(spool.unregisteredProfileRevisionsWithPending())
+            addAll(spool.unregisteredProfileRevisionsWithPending(ctx.deviceId, ctx.vehicleId, ctx.registrationKey))
             forceRegister.forEach { id -> spool.profileRevision(id)?.let { add(it) } }
         }.distinctBy { it.profileRevisionId }.filter { it.profileRevisionId !in refusedProfiles }
 
@@ -154,13 +184,15 @@ class SyncEngine(
                 forceRegister.remove(rev.profileRevisionId)
                 continue
             }
-            when (val res = api.putProfileRevision(req)) {
+            if (!current(ctx)) return scopeChanged()
+            when (val res = ctx.api.putProfileRevision(req)) {
                 is ApiResult.Ok -> {
+                    if (!current(ctx)) return scopeChanged()
                     val okStatus = res.body.status == "registered" || res.body.status == "already_registered"
                     if ((res.httpStatus == 200 || res.httpStatus == 201) && okStatus &&
                         res.body.profileRevisionId == rev.profileRevisionId
                     ) {
-                        spool.markProfileRegistered(rev.profileRevisionId, clock.nowMs())
+                        spool.markProfileRegistered(rev.profileRevisionId, ctx.registrationKey, clock.nowMs())
                         forceRegister.remove(rev.profileRevisionId)
                         progress = true
                     } else {
@@ -194,7 +226,7 @@ class SyncEngine(
         } else {
             val newest = preferNewest
             preferNewest = !preferNewest
-            spool.nextBatchCandidates(batchLimit, newest, ctx.deviceId, ctx.vehicleId)
+            spool.nextBatchCandidates(batchLimit, newest, ctx.deviceId, ctx.vehicleId, ctx.registrationKey)
         }
         if (candidates.isEmpty()) return Step.Stop(idle(SyncCycleResult.NOTHING_TO_DO))
 
@@ -230,8 +262,12 @@ class SyncEngine(
             runId = runId, records = fitted.map { it.second })
         val sent = fitted.map { it.first }
 
-        return when (val res = api.postBatch(req)) {
+        if (!current(ctx)) return scopeChanged()
+        return when (val res = ctx.api.postBatch(req)) {
             is ApiResult.Ok -> {
+                // A commit ACK is applied only if the target did not change meanwhile; otherwise
+                // the records stay PENDING and are offered to the new target (at-least-once).
+                if (!current(ctx)) return scopeChanged()
                 val b = res.body
                 val n = req.records.size
                 if (res.httpStatus == 200 && b.status == "committed" && b.batchId == batchId &&
@@ -419,13 +455,11 @@ class SyncEngine(
     // ---------------------------------------------------------------- state helpers
 
     private fun context(): Ctx? {
-        val s = settings()
-        val url = s.serverBaseUrl?.trim()
-        val token = tokenStore.getToken()
-        val device = s.deviceId
-        val vehicle = s.vehicleId
-        if (url.isNullOrEmpty() || token.isNullOrEmpty() || !isUuid(device) || !isUuid(vehicle)) return null
-        return Ctx(url, device!!, vehicle!!, fingerprint(token, url, device, vehicle))
+        val sc = scope() ?: return null
+        val api = if (sc == cachedApiScope) cachedApi!! else apiFactory.create(sc).also {
+            cachedApiScope = sc; cachedApi = it
+        }
+        return Ctx(sc, api, fingerprint(sc.token, sc.baseUrl, sc.deviceId, sc.vehicleId))
     }
 
     private fun fingerprint(vararg parts: String): String {

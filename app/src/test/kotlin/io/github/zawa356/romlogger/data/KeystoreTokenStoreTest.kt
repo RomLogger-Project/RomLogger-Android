@@ -63,4 +63,20 @@ class KeystoreTokenStoreTest {
         assertNull(store.getToken())
         assertTrue(ctx.getSharedPreferences("t_tok3", Context.MODE_PRIVATE).all.isEmpty())
     }
+
+    @Test fun originIsBoundAndClearedWithTheToken() {
+        val store = KeystoreTokenStore(ctx, FakeCipher(), "t_tok4")
+        store.setTokenFor("dummy-a", "https://a.example")
+        assertEquals("https://a.example", store.getTokenOrigin())
+        // A plain setToken() leaves the new token unbound (never sent by the app wiring).
+        store.setToken("dummy-b")
+        assertEquals(null, store.getTokenOrigin())
+        store.setTokenFor("dummy-c", "https://c.example")
+        store.setToken(null)
+        assertEquals(null, store.getToken())
+        assertEquals(null, store.getTokenOrigin())
+        // No origin -> nothing stored.
+        store.setTokenFor("dummy-d", null)
+        assertEquals(null, store.getToken())
+    }
 }

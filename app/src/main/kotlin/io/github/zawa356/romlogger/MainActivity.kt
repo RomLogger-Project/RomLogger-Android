@@ -53,9 +53,13 @@ class MainActivity : ComponentActivity() {
                 tokenConfigured,
                 BuiltInProfiles.IDS.toList(),
                 RomLoggerCallbacks(
-                    onSaveSettings = { s -> graph.settings.update { s } },
+                    onSaveSettings = { s ->
+                        graph.saveSettings(s)
+                        tokenConfigured.value = graph.tokenStore.getToken() != null
+                    },
+                    // The token is bound to the server URL saved at this moment.
                     onSaveToken = { t ->
-                        graph.tokenStore.setToken(t.ifBlank { null })
+                        graph.saveToken(t.ifBlank { null })
                         tokenConfigured.value = graph.tokenStore.getToken() != null
                     },
                     onStart = { graph.loggingStoppedByUser = false; graph.loggerControl.requestStart() },

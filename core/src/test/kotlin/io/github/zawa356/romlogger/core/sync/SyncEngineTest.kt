@@ -28,7 +28,7 @@ class SyncEngineTest {
         val e = f.engine()
         assertEquals(SyncCycleResult.PROGRESS, e.runOnce())
         assertTrue(allAcked(recs.map { it.recordId }))
-        assertTrue(f.spool.isProfileRegistered(f.profile.profileRevisionId))
+        assertTrue(f.profile.profileRevisionId in f.spool.registered)
         val reg = f.server.profiles.getValue(f.profile.profileRevisionId)
         // Only ECU parameters are registered.
         assertEquals(listOf("ecu.engine_speed", "ecu.throttle"),

@@ -24,6 +24,14 @@ enum class AcquisitionMode { MOCK, REAL_ECU_UNSUPPORTED }
 interface TokenStore {
     fun getToken(): String?
     fun setToken(token: String?)
+
+    /**
+     * Server origin (scheme://host[:port]) the token was entered for. A token is only ever
+     * sent to this origin (see ConnectionScope); null means unbound (never sent by the app
+     * wiring). Implementations clear it together with the token.
+     */
+    fun getTokenOrigin(): String? = null
+    fun setTokenOrigin(origin: String?) {}
 }
 
 /** Settings persistence (T06 implements with SharedPreferences). Changes apply to future data only. */

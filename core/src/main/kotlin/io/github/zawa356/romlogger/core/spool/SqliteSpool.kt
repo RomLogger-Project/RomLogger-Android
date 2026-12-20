@@ -48,6 +48,14 @@ class SqliteSpool(private val driver: SqlDriver, private val clock: Clock) : Spo
                 driver.execute("PRAGMA user_version = 1")
             }
         }
+        if (version < 2L) {
+            // v2: profile registration is per (revision, server origin + device + vehicle).
+            // The v1 global registered_at_ms flag is ignored (re-registration is idempotent).
+            driver.transaction {
+                SCHEMA_V2.forEach { driver.execute(it) }
+                driver.execute("PRAGMA user_version = 2")
+            }
+        }
     }
 
     // ---------------------------------------------------------------- runs / segments / profiles
@@ -144,18 +152,20 @@ class SqliteSpool(private val driver: SqlDriver, private val clock: Clock) : Spo
     }
 
     @Synchronized
-    override fun nextBatchCandidates(maxRecords: Int, preferNewest: Boolean, deviceId: String, vehicleId: String): List<StoredRecord> {
+    override fun nextBatchCandidates(
+        maxRecords: Int, preferNewest: Boolean, deviceId: String, vehicleId: String, registrationScope: String,
+    ): List<StoredRecord> {
         if (maxRecords <= 0) return emptyList()
         val dir = if (preferNewest) "DESC" else "ASC"
         val runId = driver.query(
             "SELECT r.run_id AS run_id FROM records r JOIN runs u ON u.run_id = r.run_id WHERE $SENDABLE_FILTER " +
                 "ORDER BY r.captured_at_ms $dir, r.sequence $dir LIMIT 1",
-            listOf(deviceId, vehicleId),
+            listOf(deviceId, vehicleId, registrationScope),
         ) { it.string("run_id") }.firstOrNull() ?: return emptyList()
         val rows = driver.query(
             "SELECT r.* FROM records r JOIN runs u ON u.run_id = r.run_id WHERE $SENDABLE_FILTER AND r.run_id = ? " +
                 "ORDER BY r.sequence $dir LIMIT ?",
-            listOf(deviceId, vehicleId, runId, maxRecords.toLong()),
+            listOf(deviceId, vehicleId, registrationScope, runId, maxRecords.toLong()),
             ::mapRecord,
         )
         return if (preferNewest) rows.reversed() else rows
@@ -187,27 +197,34 @@ class SqliteSpool(private val driver: SqlDriver, private val clock: Clock) : Spo
     }
 
     @Synchronized
-    override fun markProfileRegistered(profileRevisionId: String, atMs: Long) = write("markProfileRegistered") {
-        driver.update(
-            "UPDATE profile_revisions SET registered_at_ms = ? WHERE profile_revision_id = ? AND registered_at_ms IS NULL",
-            listOf(atMs, profileRevisionId),
-        )
-        Unit
-    }
+    override fun markProfileRegistered(profileRevisionId: String, registrationScope: String, atMs: Long) =
+        write("markProfileRegistered") {
+            driver.execute(
+                "INSERT OR IGNORE INTO profile_registrations(profile_revision_id, registration_scope, registered_at_ms) VALUES (?,?,?)",
+                listOf(profileRevisionId, registrationScope, atMs),
+            )
+        }
 
     @Synchronized
-    override fun isProfileRegistered(profileRevisionId: String): Boolean =
+    override fun isProfileRegistered(profileRevisionId: String, registrationScope: String): Boolean =
         driver.query(
-            "SELECT registered_at_ms FROM profile_revisions WHERE profile_revision_id = ?", listOf(profileRevisionId),
-        ) { it.longOrNull("registered_at_ms") }.firstOrNull() != null
+            "SELECT 1 AS x FROM profile_registrations WHERE profile_revision_id = ? AND registration_scope = ?",
+            listOf(profileRevisionId, registrationScope),
+        ) { it.long("x") }.isNotEmpty()
 
     @Synchronized
-    override fun unregisteredProfileRevisionsWithPending(): List<ProfileRevision> =
+    override fun unregisteredProfileRevisionsWithPending(
+        deviceId: String, vehicleId: String, registrationScope: String,
+    ): List<ProfileRevision> =
         driver.query(
-            "SELECT p.* FROM profile_revisions p WHERE p.registered_at_ms IS NULL AND EXISTS (" +
-                "SELECT 1 FROM records r WHERE r.profile_revision_id = p.profile_revision_id " +
-                "AND r.state = 'PENDING' AND r.kind = 'OBSERVATION') ORDER BY p.created_at_ms, p.profile_revision_id",
-            emptyList(), ::mapRevision,
+            "SELECT p.* FROM profile_revisions p WHERE NOT EXISTS (" +
+                "SELECT 1 FROM profile_registrations g WHERE g.profile_revision_id = p.profile_revision_id " +
+                "AND g.registration_scope = ?) AND EXISTS (" +
+                "SELECT 1 FROM records r JOIN runs u ON u.run_id = r.run_id " +
+                "WHERE r.profile_revision_id = p.profile_revision_id AND r.state = 'PENDING' " +
+                "AND r.eligibility = 'SENDABLE' AND r.kind = 'OBSERVATION' " +
+                "AND u.device_id = ? AND u.vehicle_id = ?) ORDER BY p.created_at_ms, p.profile_revision_id",
+            listOf(registrationScope, deviceId, vehicleId), ::mapRevision,
         )
 
     @Synchronized
@@ -337,21 +354,32 @@ class SqliteSpool(private val driver: SqlDriver, private val clock: Clock) : Spo
     private fun decodeParams(s: String): List<ParameterDef> =
         JSON.decodeFromString(PARAMS_SER, s).map { ParameterDef(it.parameterId, it.name, it.unit, ChannelKind.valueOf(it.channel)) }
 
-    private companion object {
-        const val SCHEMA_VERSION = 1L
+    internal companion object {
+        const val SCHEMA_VERSION = 2L
         const val IN_CHUNK = 400
         const val RECORD_OVERHEAD_BYTES = 160
         val JSON = Json { encodeDefaults = true }
-        val VALUES_SER = ListSerializer(ValueJson.serializer())
-        val PARAMS_SER = ListSerializer(ParamJson.serializer())
+        private val VALUES_SER = ListSerializer(ValueJson.serializer())
+        private val PARAMS_SER = ListSerializer(ParamJson.serializer())
 
         fun marks(n: Int) = List(n) { "?" }.joinToString(",")
 
-        /** Pending + sendable + run assigned to (device, vehicle) + observation profile registered. Binds: deviceId, vehicleId. */
+        /**
+         * Pending + sendable + run assigned to (device, vehicle) + observation profile registered
+         * in the registration scope. Binds: deviceId, vehicleId, registrationScope.
+         */
         const val SENDABLE_FILTER =
             "r.state = 'PENDING' AND r.eligibility = 'SENDABLE' AND u.device_id = ? AND u.vehicle_id = ? AND " +
-                "(r.kind <> 'OBSERVATION' OR EXISTS (SELECT 1 FROM profile_revisions p " +
-                "WHERE p.profile_revision_id = r.profile_revision_id AND p.registered_at_ms IS NOT NULL))"
+                "(r.kind <> 'OBSERVATION' OR EXISTS (SELECT 1 FROM profile_registrations g " +
+                "WHERE g.profile_revision_id = r.profile_revision_id AND g.registration_scope = ?))"
+
+        val SCHEMA_V2 = listOf(
+            """CREATE TABLE IF NOT EXISTS profile_registrations(
+                profile_revision_id TEXT NOT NULL,
+                registration_scope TEXT NOT NULL,
+                registered_at_ms INTEGER NOT NULL,
+                PRIMARY KEY(profile_revision_id, registration_scope))""",
+        )
 
         val SCHEMA_V1 = listOf(
             """CREATE TABLE IF NOT EXISTS runs(

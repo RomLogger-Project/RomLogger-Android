@@ -35,9 +35,11 @@ interface Spool {
      * false the oldest (callers alternate: anti-starvation, wire v1 CT-09).
      * Only runs whose stored assignment equals ([deviceId],[vehicleId]) are eligible
      * (no cross-device/vehicle sends; unassigned runs are held). Observations whose
-     * profile revision is not registered are skipped.
+     * profile revision is not registered in [registrationScope] are skipped.
      */
-    fun nextBatchCandidates(maxRecords: Int, preferNewest: Boolean, deviceId: String, vehicleId: String): List<StoredRecord>
+    fun nextBatchCandidates(
+        maxRecords: Int, preferNewest: Boolean, deviceId: String, vehicleId: String, registrationScope: String,
+    ): List<StoredRecord>
 
     /** Mark exactly these IDs ACKED (after a verified committed response). */
     fun markAcked(recordIds: Collection<String>, ackedAtMs: Long)
@@ -45,10 +47,19 @@ interface Spool {
     /** Move these IDs to the protected quarantine with a diagnostic reason. Never deletes. */
     fun quarantine(recordIds: Collection<String>, reason: String, atMs: Long)
 
-    fun markProfileRegistered(profileRevisionId: String, atMs: Long)
-    fun isProfileRegistered(profileRevisionId: String): Boolean
-    /** Profile revisions referenced by PENDING observations but not registered yet. */
-    fun unregisteredProfileRevisionsWithPending(): List<ProfileRevision>
+    /**
+     * Registration is recorded per [registrationScope] (server origin + device + vehicle,
+     * see ConnectionScope.registrationKey): registering at one server/assignment says
+     * nothing about another.
+     */
+    fun markProfileRegistered(profileRevisionId: String, registrationScope: String, atMs: Long)
+    fun isProfileRegistered(profileRevisionId: String, registrationScope: String): Boolean
+    /**
+     * Profile revisions referenced by PENDING SENDABLE observations of runs assigned to
+     * ([deviceId],[vehicleId]) and not yet registered in [registrationScope]. Revisions used
+     * only by other assignments, unassigned runs or LOCAL_ONLY records are never returned.
+     */
+    fun unregisteredProfileRevisionsWithPending(deviceId: String, vehicleId: String, registrationScope: String): List<ProfileRevision>
 
     fun stats(): SpoolStats
 

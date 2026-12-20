@@ -29,6 +29,13 @@ import io.github.zawa356.romlogger.core.remote.RemoteFlags
 import io.github.zawa356.romlogger.core.remote.SuspendAiChangesHandler
 import io.github.zawa356.romlogger.core.spool.Spool
 import io.github.zawa356.romlogger.core.spool.SqliteSpool
+import io.github.zawa356.romlogger.core.acquisition.SessionSnapshot
+import io.github.zawa356.romlogger.core.config.AppSettings
+import io.github.zawa356.romlogger.core.sync.AgentApi
+import io.github.zawa356.romlogger.core.sync.AgentApiFactory
+import io.github.zawa356.romlogger.core.sync.ConnectionScope
+import io.github.zawa356.romlogger.core.sync.ConnectionScopes
+import io.github.zawa356.romlogger.core.sync.LiveScopedAgentApi
 import io.github.zawa356.romlogger.core.sync.OkHttpAgentApi
 import io.github.zawa356.romlogger.core.sync.StatusReporter
 import io.github.zawa356.romlogger.core.sync.SyncEngine
@@ -63,7 +70,25 @@ class AppGraph(context: Context) {
     }
 
     val settings: SettingsRepository by lazy { SharedPrefsSettingsRepository(appContext) }
-    val tokenStore: TokenStore by lazy { KeystoreTokenStore(appContext) }
+    private val keystoreTokens by lazy { KeystoreTokenStore(appContext) }
+    val tokenStore: TokenStore get() = keystoreTokens
+
+    /** Saves a token bound to the currently configured server origin (null URL -> cleared). */
+    fun saveToken(token: String?) {
+        keystoreTokens.setTokenFor(token, ConnectionScopes.originOf(settings.settings.value.serverBaseUrl))
+    }
+
+    /** Settings change: a token entered for another server is discarded, never forwarded. */
+    fun saveSettings(newSettings: AppSettings) {
+        settings.update { newSettings }
+        val origin = ConnectionScopes.originOf(newSettings.serverBaseUrl)
+        if (keystoreTokens.getTokenOrigin() != null && keystoreTokens.getTokenOrigin() != origin) {
+            keystoreTokens.setToken(null)
+        }
+    }
+
+    /** Live connection target: URL + token bound to it + assignment, read atomically per call. */
+    fun connectionScope(): ConnectionScope? = ConnectionScopes.current(settings.settings.value, keystoreTokens)
     val loggerControl: LoggerControl by lazy { ServiceLoggerControl(appContext) }
     val usbAttach: UsbAttachHandler by lazy { UsbAttachHandler(appContext) }
 
@@ -77,12 +102,27 @@ class AppGraph(context: Context) {
         ExecutorTicker(Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "mock-sources").apply { isDaemon = true } }, SystemClock)
     }
 
-    private val api by lazy {
-        OkHttpAgentApi({ settings.settings.value.serverBaseUrl }, { tokenStore.getToken() })
+    private val apiFactory: AgentApiFactory by lazy { OkHttpAgentApi.factory() }
+
+    /** For status and remote commands: refuses bodies for another device/vehicle than the live scope. */
+    private val api: AgentApi by lazy { LiveScopedAgentApi(::connectionScope, apiFactory) }
+
+    /** Telemetry: pins one scope per cycle and applies results only while it is unchanged. */
+    private val engine: SyncEngine by lazy {
+        SyncEngine(spool, apiFactory, ::connectionScope, SystemClock, UuidGenerator)
     }
 
-    private val engine: SyncEngine by lazy {
-        SyncEngine(spool, api, { settings.settings.value }, tokenStore, SystemClock, UuidGenerator)
+    /**
+     * Run-bound fields (run/segment/profile) are reported only when the current run was
+     * recorded under the configured assignment; otherwise they are omitted.
+     */
+    private fun snapshotForCurrentAssignment(): SessionSnapshot {
+        val snap = session.snapshot.value
+        val runId = snap.runId ?: return snap
+        val s = settings.settings.value
+        val run = spool.run(runId)
+        return if (run != null && run.deviceId == s.deviceId && run.vehicleId == s.vehicleId) snap
+        else snap.copy(runId = null, segmentId = null, profileRevisionId = null)
     }
 
     private val journal: CommandJournal by lazy { CommandJournal(sqlDriver, SystemClock) }
@@ -106,7 +146,7 @@ class AppGraph(context: Context) {
                 aiChangesSuspended = { remoteFlags.aiChangesSuspended },
             ),
             localState = {
-                val s = session.snapshot.value
+                val s = snapshotForCurrentAssignment()
                 LocalRemoteState(currentRunId = s.runId, observedProfileRevisionId = s.profileRevisionId)
             },
         )
@@ -119,7 +159,7 @@ class AppGraph(context: Context) {
     /** Single sync responsibility: telemetry + periodic status + remote command poll. */
     val sync: SyncRunner by lazy {
         BackgroundCycle(engine, SystemClock,
-            statusReport = { statusReporter.report(session.snapshot.value, spool.stats()) },
+            statusReport = { statusReporter.report(snapshotForCurrentAssignment(), spool.stats()) },
             remoteReconcile = { remote.reconcile() },
             remotePoll = { remote.pollOnce() },
             purgeAcked = {

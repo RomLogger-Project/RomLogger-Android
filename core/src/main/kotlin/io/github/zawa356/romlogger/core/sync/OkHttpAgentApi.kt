@@ -133,6 +133,13 @@ class OkHttpAgentApi(
     }
 
     companion object {
+        /**
+         * Factory for scope-pinned clients: URL and token always come from the same
+         * [ConnectionScope], so one server's token is never sent to another server.
+         */
+        fun factory(client: OkHttpClient = defaultClient()): AgentApiFactory =
+            AgentApiFactory { scope -> OkHttpAgentApi({ scope.baseUrl }, { scope.token }, client) }
+
         const val DEFAULT_MAX_RESPONSE_BYTES: Long = 256L * 1024
         private val JSON_MEDIA = "application/json".toMediaType()
 

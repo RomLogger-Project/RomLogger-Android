@@ -18,7 +18,10 @@ class FakeSpool : Spool {
     val runs = LinkedHashMap<String, RunInfo>()
     val segments = LinkedHashMap<String, SegmentInfo>()
     val profiles = LinkedHashMap<String, ProfileRevision>()
-    val registered = LinkedHashSet<String>()
+    /** (profileRevisionId, registrationScope) pairs. */
+    val registeredIn = LinkedHashSet<Pair<String, String>>()
+    /** Revision IDs registered in any scope (test convenience). */
+    val registered: Set<String> get() = registeredIn.map { it.first }.toSet()
     private val records = ArrayList<StoredRecord>() // insertion order
     val state = HashMap<String, SyncState>()
     val quarantineReasons = HashMap<String, String>()
@@ -43,16 +46,19 @@ class FakeSpool : Spool {
         }
     }
 
-    private fun sendable(r: StoredRecord, deviceId: String, vehicleId: String): Boolean {
+    private fun sendable(r: StoredRecord, deviceId: String, vehicleId: String, scope: String): Boolean {
         if (state[r.recordId] != SyncState.PENDING) return false
         val run = runs[r.runId] ?: return false
         if (run.deviceId != deviceId || run.vehicleId != vehicleId) return false
-        if (r.kind == RecordKind.OBSERVATION && r.profileRevisionId !in registered) return false
+        if (r.eligibility != SyncEligibility.SENDABLE) return false
+        if (r.kind == RecordKind.OBSERVATION && (r.profileRevisionId to scope) !in registeredIn) return false
         return true
     }
 
-    override fun nextBatchCandidates(maxRecords: Int, preferNewest: Boolean, deviceId: String, vehicleId: String): List<StoredRecord> {
-        val eligible = records.filter { sendable(it, deviceId, vehicleId) }
+    override fun nextBatchCandidates(
+        maxRecords: Int, preferNewest: Boolean, deviceId: String, vehicleId: String, registrationScope: String,
+    ): List<StoredRecord> {
+        val eligible = records.filter { sendable(it, deviceId, vehicleId, registrationScope) }
         if (eligible.isEmpty()) return emptyList()
         val pick = if (preferNewest) eligible.maxBy { it.capturedAtMs } else eligible.minBy { it.capturedAtMs }
         val ofRun = eligible.filter { it.runId == pick.runId }.sortedBy { it.sequence }
@@ -73,15 +79,22 @@ class FakeSpool : Spool {
         }
     }
 
-    override fun markProfileRegistered(profileRevisionId: String, atMs: Long) { registered += profileRevisionId }
-    override fun isProfileRegistered(profileRevisionId: String): Boolean = profileRevisionId in registered
+    override fun markProfileRegistered(profileRevisionId: String, registrationScope: String, atMs: Long) {
+        registeredIn += profileRevisionId to registrationScope
+    }
+    override fun isProfileRegistered(profileRevisionId: String, registrationScope: String): Boolean =
+        (profileRevisionId to registrationScope) in registeredIn
 
-    override fun unregisteredProfileRevisionsWithPending(): List<ProfileRevision> =
+    override fun unregisteredProfileRevisionsWithPending(
+        deviceId: String, vehicleId: String, registrationScope: String,
+    ): List<ProfileRevision> =
         records.asSequence()
             .filter { it.kind == RecordKind.OBSERVATION && state[it.recordId] == SyncState.PENDING }
+            .filter { it.eligibility == SyncEligibility.SENDABLE }
+            .filter { runs[it.runId]?.let { u -> u.deviceId == deviceId && u.vehicleId == vehicleId } == true }
             .mapNotNull { it.profileRevisionId }
             .distinct()
-            .filter { it !in registered }
+            .filter { (it to registrationScope) !in registeredIn }
             .mapNotNull { profiles[it] }
             .toList()
 

@@ -96,11 +96,35 @@ class KeystoreTokenStore(
             return
         }
         val sealed = cipher.encrypt(token.toByteArray(Charsets.UTF_8))
-        prefs.edit().putString(K_IV, b64e(sealed.iv)).putString(K_CT, b64e(sealed.ciphertext)).commit()
+        // A new token is unbound until setTokenOrigin()/setTokenFor() names its server.
+        prefs.edit().putString(K_IV, b64e(sealed.iv)).putString(K_CT, b64e(sealed.ciphertext)).remove(K_ORIGIN).commit()
+    }
+
+    /** Stores the token and the server origin it belongs to in one commit. */
+    @Synchronized
+    fun setTokenFor(token: String?, origin: String?) {
+        if (token.isNullOrEmpty() || origin.isNullOrEmpty()) {
+            clear()
+            return
+        }
+        val sealed = cipher.encrypt(token.toByteArray(Charsets.UTF_8))
+        prefs.edit().putString(K_IV, b64e(sealed.iv)).putString(K_CT, b64e(sealed.ciphertext))
+            .putString(K_ORIGIN, origin).commit()
+    }
+
+    /** The origin is not secret; it only decides where the token may be sent. */
+    @Synchronized
+    override fun getTokenOrigin(): String? =
+        if (prefs.contains(K_CT)) prefs.getString(K_ORIGIN, null) else null
+
+    @Synchronized
+    override fun setTokenOrigin(origin: String?) {
+        if (!prefs.contains(K_CT)) return
+        prefs.edit().apply { if (origin == null) remove(K_ORIGIN) else putString(K_ORIGIN, origin) }.commit()
     }
 
     private fun clear() {
-        prefs.edit().remove(K_IV).remove(K_CT).commit()
+        prefs.edit().remove(K_IV).remove(K_CT).remove(K_ORIGIN).commit()
     }
 
     companion object {
@@ -108,6 +132,7 @@ class KeystoreTokenStore(
         private const val TAG = "KeystoreTokenStore"
         private const val K_IV = "token_iv"
         private const val K_CT = "token_ct"
+        private const val K_ORIGIN = "token_origin"
         private fun b64e(b: ByteArray) = Base64.encodeToString(b, Base64.NO_WRAP)
         private fun b64d(s: String) = Base64.decode(s, Base64.NO_WRAP)
     }

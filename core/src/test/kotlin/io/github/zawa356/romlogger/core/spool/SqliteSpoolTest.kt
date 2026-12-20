@@ -27,6 +27,7 @@ class SqliteSpoolTest {
     private val clock = io.github.zawa356.romlogger.core.util.Clock { now }
     private val dev = "00000000-0000-4000-8000-0000000000d1"
     private val veh = "00000000-0000-4000-8000-0000000000e1"
+    private val SCOPE = "https://a.example|$dev|$veh"
     private val rev = ProfileRevision("00000000-0000-4000-8000-000000000a01", "standard", 1, "synthetic-fp",
         listOf(StandardParameters.ENGINE_SPEED), 1L)
     private var idCounter = 0
@@ -106,8 +107,8 @@ class SqliteSpoolTest {
         assertEquals("SCHEMA_INVALID", s.quarantineReason(r[0].recordId))
         assertEquals(2, s.records(run).size)
         assertEquals(1L, s.stats().quarantinedRecords)
-        s.markProfileRegistered(rev.profileRevisionId, 1)
-        assertEquals(listOf(r[1].recordId), s.nextBatchCandidates(10, false, dev, veh).map { it.recordId })
+        s.markProfileRegistered(rev.profileRevisionId, SCOPE, 1)
+        assertEquals(listOf(r[1].recordId), s.nextBatchCandidates(10, false, dev, veh, SCOPE).map { it.recordId })
     }
 
     @Test fun purgeDeletesOnlyAckedByAgeThenSize() {
@@ -138,12 +139,66 @@ class SqliteSpoolTest {
         val mine = s.setupRun()
         val other = s.setupRun(vehicle = "00000000-0000-4000-8000-0000000000e2")
         val unassigned = s.setupRun(device = null, vehicle = null)
-        s.markProfileRegistered(rev.profileRevisionId, 1)
+        s.markProfileRegistered(rev.profileRevisionId, SCOPE, 1)
         s.append(listOf(obs(other, 0, at = 1)))
         s.append(listOf(obs(unassigned, 0, at = 2)))
         s.append(listOf(obs(mine, 0, at = 0)))
-        assertEquals(listOf(mine), s.nextBatchCandidates(10, true, dev, veh).map { it.runId })
-        assertEquals(listOf(mine), s.nextBatchCandidates(10, false, dev, veh).map { it.runId })
+        assertEquals(listOf(mine), s.nextBatchCandidates(10, true, dev, veh, SCOPE).map { it.runId })
+        assertEquals(listOf(mine), s.nextBatchCandidates(10, false, dev, veh, SCOPE).map { it.runId })
+    }
+
+    /** Review P1: registration candidates and state are bound to the send scope. */
+    @Test fun profileRegistrationIsScopedToServerAndAssignment() {
+        val s = newSpool()
+        val vehB = "00000000-0000-4000-8000-0000000000e2"
+        val scopeB = "https://a.example|$dev|$vehB"
+        val scopeOtherServer = "https://b.example|$dev|$veh"
+        val revB = ProfileRevision("00000000-0000-4000-8000-000000000a02", "standard", 1, "synthetic-fp",
+            listOf(StandardParameters.ENGINE_SPEED), 2L)
+        val revLocal = ProfileRevision("00000000-0000-4000-8000-000000000a03", "standard", 1, "synthetic-fp",
+            listOf(StandardParameters.GNSS_LAT), 3L)
+        val runA = s.setupRun()
+        val runB = id().also { s.saveRun(RunInfo(it, 0, null, dev, vehB)); s.saveProfileRevision(revB) }
+        val runU = id().also { s.saveRun(RunInfo(it, 0, null, null, null)) }
+        val revU = ProfileRevision("00000000-0000-4000-8000-000000000a04", "standard", 1, "synthetic-fp",
+            listOf(StandardParameters.ENGINE_SPEED), 4L).also { s.saveProfileRevision(it) }
+        s.saveProfileRevision(revLocal)
+        s.append(listOf(obs(runA, 0), obs(runB, 0, revId = revB.profileRevisionId),
+            obs(runU, 0, revId = revU.profileRevisionId),
+            obs(runA, 1, channel = ChannelKind.GNSS, revId = revLocal.profileRevisionId)))
+
+        // A sees only its own revision: not B's, not the unassigned run's, not the LOCAL_ONLY one.
+        assertEquals(listOf(rev), s.unregisteredProfileRevisionsWithPending(dev, veh, SCOPE))
+        assertEquals(listOf(revB), s.unregisteredProfileRevisionsWithPending(dev, vehB, scopeB))
+
+        // Registered for A at server a.example: not registered for B nor for another server.
+        s.markProfileRegistered(rev.profileRevisionId, SCOPE, 1)
+        assertTrue(s.isProfileRegistered(rev.profileRevisionId, SCOPE))
+        assertTrue(!s.isProfileRegistered(rev.profileRevisionId, scopeOtherServer))
+        assertEquals(listOf(rev), s.unregisteredProfileRevisionsWithPending(dev, veh, scopeOtherServer))
+        assertEquals(emptyList(), s.nextBatchCandidates(10, true, dev, veh, scopeOtherServer).filter { it.kind == RecordKind.OBSERVATION })
+        assertEquals(1, s.nextBatchCandidates(10, true, dev, veh, SCOPE).size)
+
+        // A -> B -> A: B's registration does not disturb A's.
+        s.markProfileRegistered(revB.profileRevisionId, scopeB, 2)
+        assertEquals(listOf(runB), s.nextBatchCandidates(10, true, dev, vehB, scopeB).map { it.runId })
+        assertEquals(listOf(runA), s.nextBatchCandidates(10, true, dev, veh, SCOPE).map { it.runId })
+        assertEquals(emptyList(), s.unregisteredProfileRevisionsWithPending(dev, veh, SCOPE))
+    }
+
+    @Test fun v1DatabaseMigratesToScopedRegistrations() {
+        val path = tmp.newFile("v1.db").absolutePath
+        JdbcSqlDriver(path).use { d ->
+            SqliteSpool.SCHEMA_V1.forEach { d.execute(it) }
+            d.execute("PRAGMA user_version = 1")
+        }
+        JdbcSqlDriver(path).use { d ->
+            val s = newSpool(d)
+            val run = s.setupRun()
+            s.append(listOf(obs(run, 0)))
+            assertEquals(listOf(rev), s.unregisteredProfileRevisionsWithPending(dev, veh, SCOPE))
+            assertEquals(2L, d.query("PRAGMA user_version") { it.long("user_version") }.single())
+        }
     }
 
     @Test fun unregisteredProfileObservationsAreSkippedButEventsAreSendable() {
@@ -151,31 +206,31 @@ class SqliteSpoolTest {
         val run = s.setupRun()
         val r = listOf(event(run, 0), obs(run, 1), obs(run, 2, channel = ChannelKind.GNSS))
         s.append(r)
-        assertEquals(listOf(r[0].recordId), s.nextBatchCandidates(10, false, dev, veh).map { it.recordId })
-        assertEquals(listOf(rev), s.unregisteredProfileRevisionsWithPending())
-        assertTrue(!s.isProfileRegistered(rev.profileRevisionId))
-        s.markProfileRegistered(rev.profileRevisionId, 1)
-        assertTrue(s.isProfileRegistered(rev.profileRevisionId))
-        assertEquals(emptyList(), s.unregisteredProfileRevisionsWithPending())
+        assertEquals(listOf(r[0].recordId), s.nextBatchCandidates(10, false, dev, veh, SCOPE).map { it.recordId })
+        assertEquals(listOf(rev), s.unregisteredProfileRevisionsWithPending(dev, veh, SCOPE))
+        assertTrue(!s.isProfileRegistered(rev.profileRevisionId, SCOPE))
+        s.markProfileRegistered(rev.profileRevisionId, SCOPE, 1)
+        assertTrue(s.isProfileRegistered(rev.profileRevisionId, SCOPE))
+        assertEquals(emptyList(), s.unregisteredProfileRevisionsWithPending(dev, veh, SCOPE))
         // GNSS (LOCAL_ONLY) is never a candidate
-        assertEquals(listOf(0L, 1L), s.nextBatchCandidates(10, false, dev, veh).map { it.sequence })
+        assertEquals(listOf(0L, 1L), s.nextBatchCandidates(10, false, dev, veh, SCOPE).map { it.sequence })
     }
 
     @Test fun newestAndOldestSelection() {
         val s = newSpool()
         val oldRun = s.setupRun(at = 0)
         val newRun = s.setupRun(at = 1000)
-        s.markProfileRegistered(rev.profileRevisionId, 1)
+        s.markProfileRegistered(rev.profileRevisionId, SCOPE, 1)
         s.append((0L..9L).map { obs(oldRun, it, at = it) })
         s.append((0L..9L).map { obs(newRun, it, at = 1000 + it) })
-        val oldest = s.nextBatchCandidates(3, false, dev, veh)
+        val oldest = s.nextBatchCandidates(3, false, dev, veh, SCOPE)
         assertEquals(listOf(oldRun), oldest.map { it.runId }.distinct())
         assertEquals(listOf(0L, 1L, 2L), oldest.map { it.sequence })
-        val newest = s.nextBatchCandidates(3, true, dev, veh)
+        val newest = s.nextBatchCandidates(3, true, dev, veh, SCOPE)
         assertEquals(listOf(newRun), newest.map { it.runId }.distinct())
         assertEquals(listOf(7L, 8L, 9L), newest.map { it.sequence })
         s.markAcked(newest.map { it.recordId }, 5)
-        assertEquals(listOf(4L, 5L, 6L), s.nextBatchCandidates(3, true, dev, veh).map { it.sequence })
+        assertEquals(listOf(4L, 5L, 6L), s.nextBatchCandidates(3, true, dev, veh, SCOPE).map { it.sequence })
     }
 
     @Test fun profileRevisionIsImmutable() {
