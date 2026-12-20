@@ -23,6 +23,12 @@ class FakeOpenPortDevice(
     var packetSize = 64
     /** Reply verbs to swallow once (e.g. 'o' to lose one aro). */
     val dropNextReplyFor = ArrayDeque<String>()
+    /**
+     * Reply verbs to hold back once: the reply is sent only at the next host write, before
+     * that command's own reply (a late answer arriving after the next send).
+     */
+    val lateNextReplyFor = ArrayDeque<String>()
+    private val heldReplies = ArrayDeque<String>()
     /** Reply `are <code>` instead of success for the next command starting with this prefix. */
     var errorFor: Pair<String, Int>? = null
     /** Emit an ECU echo (loopback records) as the public notes show for LOOPBACK on. */
@@ -63,6 +69,7 @@ class FakeOpenPortDevice(
         if (gone) { writesAfterUnplug++; return -1 }
         shortWriteNext?.let { n -> shortWriteNext = null; writes++; return n }
         writes++
+        while (heldReplies.isNotEmpty()) emit("${heldReplies.poll()}\r\n".toByteArray(Charsets.US_ASCII))
         var i = 0
         while (i < bytes.size) {
             // Skip bare CR/LF (resync newlines).
@@ -176,6 +183,7 @@ class FakeOpenPortDevice(
         val text = if (omitSeq && !raw.startsWith("ari")) raw.substringBeforeLast(' ') else raw
         val verb = text.substring(2, 3)
         if (dropNextReplyFor.peek() == verb) { dropNextReplyFor.poll(); return }
+        if (lateNextReplyFor.peek() == verb) { lateNextReplyFor.poll(); heldReplies.add(text); return }
         garbageBeforeNextReply?.let { emit(it); garbageBeforeNextReply = null }
         emit("$text\r\n".toByteArray(Charsets.US_ASCII))
     }

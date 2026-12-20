@@ -25,6 +25,7 @@ object OpenPortProbe {
         val layout: String,
         val firmware: String?,
         val batteryMillivolts: Int?,
+        /** The channel opened AND the adapter acknowledged both `atc3` and `ata` at close. */
         val channelOpenedAndReleased: Boolean,
         val error: String?,
         /** Step that failed, e.g. "identify:ata" (null on success). */
@@ -35,6 +36,12 @@ object OpenPortProbe {
         /** The adapter echoed command numbers in its replies (false on firmware 1.15.4340). */
         val replyNumbersEchoed: Boolean = false,
         val staleRepliesDropped: Int = 0,
+        /** How close ended, e.g. "atc3=ACKED ata=ACKED"; "-" when the session never started. */
+        val close: String = "-",
+        /** True when `ata` (and `atc3` if a channel was open) was acknowledged. */
+        val closeConfirmed: Boolean = false,
+        /** A command went unanswered; later replies could not be trusted. */
+        val outOfSync: Boolean = false,
     )
 
     fun run(manager: UsbManager, device: UsbDevice, openChannel: Boolean): Result {
@@ -66,17 +73,23 @@ object OpenPortProbe {
         // Snapshot before close(): close sends atc3/ata whose replies are not diagnostic.
         val diag = session.diagnostics()
         session.close()
+        val report = session.closeReport
+        val closeConfirmed = report?.confirmed == true
+        if (err == null && !closeConfirmed) err = "close: not confirmed (${report?.summary() ?: "no report"})"
         return Result(
             layout = layout,
             firmware = session.partialFirmware,
             batteryMillivolts = session.partialBatteryMillivolts,
-            channelOpenedAndReleased = opened,
+            channelOpenedAndReleased = opened && closeConfirmed,
             error = err,
             failedStep = diag.failedStep,
             unmatchedReplies = diag.recentUnmatched,
             discardedBytes = diag.discardedBytes,
             replyNumbersEchoed = diag.adapterNumbersReplies,
             staleRepliesDropped = diag.staleRepliesDropped,
+            close = report?.summary() ?: "-",
+            closeConfirmed = closeConfirmed,
+            outOfSync = diag.outOfSync,
         ).also { log(it) }
     }
 

@@ -438,21 +438,92 @@ class OpenPortTransportTest {
         assertEquals("arr 16 130", d.recentUnmatched.last())
     }
 
+    // ---- timeout leaves the link out of sync (review P1) ----
+
     @Test
-    fun lateAroOfATimedOutTransmitIsNotTakenForTheNextOne() {
+    fun lateVoltageArrivingAfterTheNextSendIsNeverMatched() {
+        dev.omitSeq = true
+        dev.lateNextReplyFor.add("r") // "arr 16 130" arrives only after the next command is sent
+        val s = OpenPortSession(dev, clock)
+        assertFailsWith<OpenPortException> { s.identify() }
+        assertEquals("identify:atr16", s.failedStep, "a voltage timeout is a failure, not an unreadable value")
+        assertTrue(s.diagnostics().outOfSync)
+        // A vehicle is connected now; the old low reading must never be used to open K-line.
+        dev.batteryMillivolts = 12_400
+        val e = assertFailsWith<OpenPortException> { s.openSsmTransport() }
+        assertEquals(OpenPortLink.OUT_OF_SYNC, e.message)
+        assertEquals(listOf("ati", "atr"), dev.lines.map { it.split(' ').first() }, "nothing sent after the timeout")
+        s.close()
+        assertTrue(dev.lines.none { it.startsWith("ato") || it.startsWith("att") })
+        val report = s.closeReport!!
+        assertNull(report.channel)
+        assertEquals(OpenPortCloseAck.UNCONFIRMED, report.all, "a reply after a timeout may be the late arr's neighbour")
+        assertEquals(false, report.confirmed)
+        assertOnlyAllowedLines()
+    }
+
+    @Test
+    fun transmitTimeoutStopsTheSessionUntilReconnect() {
         dev.omitSeq = true
         val s = OpenPortSession(dev, clock)
         val t = s.openSsmTransport()
-        dev.dropNextReplyFor.add("o")
+        dev.lateNextReplyFor.add("o") // this transmit's aro arrives after the next send
         assertFailsWith<IOException> { t.write(SsmRequests.init().toBytes(), 300) }
-        t.read(ByteArray(64), 10) // ECU answer of the first request, if any
-        dev.inject("aro\r\n") // that transmit's aro, too late
         val before = dev.lines.size
-        t.write(SsmRequests.init().toBytes(), 300)
-        assertEquals(before + 1, dev.lines.size)
-        assertEquals(1, s.diagnostics().staleRepliesDropped)
+        assertFailsWith<IOException> { t.write(SsmRequests.init().toBytes(), 300) }
+        assertEquals(before, dev.lines.size, "no further transmit after a timeout")
+        assertEquals(-1, t.read(ByteArray(64), 10), "reported as gone so the owner reconnects")
         s.close()
+        val report = s.closeReport!!
+        assertEquals(OpenPortCloseAck.UNCONFIRMED, report.channel)
+        assertEquals(OpenPortCloseAck.UNCONFIRMED, report.all)
+        assertEquals("atc3=UNCONFIRMED ata=UNCONFIRMED", report.summary())
+        assertEquals(listOf("atc3", "ata"), dev.lines.drop(before).map { it.split(' ').first() }, "cleanup is still attempted")
+        // A new session (reconnect) works again.
+        val t2 = OpenPortSession(dev, clock).openSsmTransport()
+        t2.write(SsmRequests.init().toBytes(), 300)
         assertOnlyAllowedLines()
+    }
+
+    @Test
+    fun closeReportIsConfirmedOnlyWithAcks() {
+        val s = OpenPortSession(dev, clock)
+        s.openSsmTransport()
+        s.close()
+        assertEquals(OpenPortCloseReport(OpenPortCloseAck.ACKED, OpenPortCloseAck.ACKED), s.closeReport)
+        assertTrue(s.closeReport!!.confirmed)
+
+        val s2 = OpenPortSession(FakeOpenPortDevice(clock, ecu), clock)
+        s2.identify()
+        s2.close()
+        assertEquals("ata=ACKED", s2.closeReport!!.summary())
+        assertTrue(s2.closeReport!!.confirmed)
+    }
+
+    @Test
+    fun closeReportShowsRefusalTimeoutAndUnplug() {
+        val s = OpenPortSession(dev, clock)
+        s.openSsmTransport()
+        dev.errorFor = "atc3" to 2
+        s.close()
+        assertEquals(OpenPortCloseReport(OpenPortCloseAck.REFUSED, OpenPortCloseAck.ACKED), s.closeReport)
+        assertEquals(false, s.closeReport!!.confirmed)
+
+        val dev2 = FakeOpenPortDevice(clock, ecu)
+        val s2 = OpenPortSession(dev2, clock)
+        s2.identify()
+        dev2.dropNextReplyFor.add("o")
+        s2.close()
+        assertEquals(OpenPortCloseReport(null, OpenPortCloseAck.FAILED), s2.closeReport)
+
+        val dev3 = FakeOpenPortDevice(clock, ecu)
+        val s3 = OpenPortSession(dev3, clock)
+        s3.openSsmTransport()
+        dev3.unplug()
+        s3.close()
+        // atc3 fails in the pre-send drain (unplug noticed there); nothing is written.
+        assertEquals(OpenPortCloseReport(OpenPortCloseAck.FAILED, OpenPortCloseAck.NOT_SENT), s3.closeReport)
+        assertEquals(0, dev3.writesAfterUnplug)
     }
 
     @Test
