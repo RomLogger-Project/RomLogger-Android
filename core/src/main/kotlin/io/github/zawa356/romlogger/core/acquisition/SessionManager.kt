@@ -285,8 +285,9 @@ class SessionManager(
         activeGate = gate
         bindings = list
         val sink = ObservationSink { onObservation(it, gate) }
-        list.forEach { b -> _snapshot.update { s -> s.copy(sources = s.sources + (b.source.channel to b.source.state.value)) } }
         list.forEach { b -> b.source.start(b.request, sink) }
+        // Reflect the post-start state synchronously; the collectors below only track later changes.
+        list.forEach { b -> _snapshot.update { s -> s.copy(sources = s.sources + (b.source.channel to b.source.state.value)) } }
         collectors = list.map { b ->
             scope.launch {
                 var last: SourceState? = null
