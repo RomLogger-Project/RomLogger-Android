@@ -1,7 +1,8 @@
 # S3-B OpenPort 2.0 transport（Kotlin 独自実装）
 
 - タスク: S3-B（指示書 `docs/instructions/2026-12-20_S3_hardware_parallel.md` §3 S3-B）
-- 作業branch: `task/s3-b-openport`。**暫定基準: PR #21 head `887654a`**（#21 は作成時点で main 未統合のため。統合後に main を取り込み、基準を更新する）
+- 作業branch: `task/s3-b-openport`、base `sprint/s3-android-hardware`（`2e5311b`、main `54a972f` = #21 統合後）。当初は #21 head `887654a` 上で暫定実装し、統合後に取り込んだ。
+- 先行設計案 `docs/research/s3-b-openport-transport-design.md`（統括作成）との差: 接続 flags は 512 ではなく **4608（NO_CHECKSUM＋K_LINE_ONLY、bisak §7.9 の実測例と同じ形）** で L 線を駆動しない。読取は `UsbRequest` ではなく `bulkTransfer`＋負値の判定（§3）。設計案の Q2（車両未接続での `att3` ループバック）は**実施しない**（probe は `att3` を送らない）、Q3（有効化フラグ）は probe を未配線のまま統括判断、Q4（CC4B/CC4C を fail closed）は採用。
 - 前提: [S2-A 採用評価](../research/s2-openport-adoption.md)、[S1 実機手順](s1-ssm-real-hardware-test.md)
 - ユーザー決定（2026-12-20）: 逆解析由来の公開資料は、出典・利用条件を確認したうえで通信仕様の参考として利用可。第三者コード・逆アセンブル断片・メーカー DLL は転載・同梱しない。Kotlin 独自実装。新規の逆解析はしない。
 - 区別: 【実装済】本PRのコードと単体試験で確認、【V/P/U】出典側の検証度（下記）、【未検証】実機が必要、【推測】本書の判断。
