@@ -1,0 +1,281 @@
+package io.github.zawa356.romlogger.core.remote
+
+import io.github.zawa356.romlogger.core.db.SqlDriver
+import io.github.zawa356.romlogger.core.db.SqlRow
+import io.github.zawa356.romlogger.core.util.Clock
+
+/**
+ * Persistent local execution journal for remote commands (tables prefixed `remote_`).
+ *
+ * - One row per command_id (lease JSON, local state, terminal flag, timestamps).
+ * - One report row per (command_id, state): the report_id is generated once per state and
+ *   every field of the report body except device/vehicle IDs is stored, so a retry sends
+ *   identical content (Server hashes report bodies and answers `already_recorded`).
+ * - Meta: monotonic client_state_revision, last_command_id, current plan revision, and the
+ *   last reconcile body (re-sent verbatim while local state is unchanged, because Server
+ *   answers 409 for the same revision with different content).
+ *
+ * Not thread-safe; [RemoteCommandProcessor] serializes access.
+ */
+class CommandJournal(private val db: SqlDriver, private val clock: Clock) {
+
+    data class Entry(
+        val commandId: String,
+        val action: String,
+        val planRevisionId: String?,
+        val leaseJson: String,
+        val state: CommandState,
+        val terminal: Boolean,
+        /** Closed by an explicit local decision (e.g. user acknowledged an `unknown` outcome). */
+        val locallyClosed: Boolean,
+        val resultReason: String?,
+        val createdAtMs: Long,
+        val updatedAtMs: Long,
+    )
+
+    enum class Delivery { PENDING, SENT, UNDELIVERABLE }
+
+    data class Report(
+        val seq: Long,
+        val reportId: String,
+        val commandId: String,
+        val state: CommandState,
+        val resultReason: String?,
+        val observedProfileRevisionId: String?,
+        val reportedAt: String,
+        val delivery: Delivery,
+        val attempts: Long,
+        val lastError: String?,
+    )
+
+    /** Last reconcile body for the current client_state_revision. */
+    data class ReconcileSnapshot(
+        val revision: String,
+        val fingerprint: String,
+        val bodyJson: String,
+        val acknowledged: Boolean,
+    )
+
+    init {
+        db.execute(
+            """CREATE TABLE IF NOT EXISTS remote_commands(
+                command_id TEXT PRIMARY KEY,
+                action TEXT NOT NULL,
+                plan_revision_id TEXT,
+                lease_json TEXT NOT NULL,
+                state TEXT NOT NULL,
+                terminal INTEGER NOT NULL,
+                locally_closed INTEGER NOT NULL DEFAULT 0,
+                result_reason TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL)""")
+        db.execute(
+            """CREATE TABLE IF NOT EXISTS remote_reports(
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                report_id TEXT NOT NULL UNIQUE,
+                command_id TEXT NOT NULL,
+                state TEXT NOT NULL,
+                result_reason TEXT,
+                observed_profile_revision_id TEXT,
+                reported_at TEXT NOT NULL,
+                delivery TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT,
+                UNIQUE(command_id, state))""")
+        db.execute("CREATE TABLE IF NOT EXISTS remote_meta(key TEXT PRIMARY KEY, value TEXT)")
+    }
+
+    // ---- commands ----
+
+    fun get(commandId: String): Entry? =
+        db.query("SELECT * FROM remote_commands WHERE command_id=?", listOf(commandId), ::entry).firstOrNull()
+
+    /** Newest first, for UI / diagnostics. */
+    fun entries(limit: Int = 50): List<Entry> =
+        db.query("SELECT * FROM remote_commands ORDER BY created_at DESC, command_id LIMIT ?",
+            listOf(limit), ::entry)
+
+    /** Entries whose outcome is not final and not closed locally (reported in reconcile). */
+    fun openEntries(): List<Entry> =
+        db.query("SELECT * FROM remote_commands WHERE terminal=0 AND locally_closed=0 ORDER BY created_at, command_id",
+            emptyList(), ::entry)
+
+    /**
+     * Journals a newly claimed command together with its first local state (received,
+     * rejected or expired) in one transaction. Returns false (and changes nothing) if the
+     * command_id is already journaled.
+     */
+    fun insert(
+        commandId: String,
+        action: String,
+        planRevisionId: String?,
+        leaseJson: String,
+        initialState: CommandState,
+        reason: String?,
+        observedProfileRevisionId: String?,
+        reportedAt: String,
+        newReportId: () -> String,
+        queueReport: Boolean = true,
+    ): Boolean = db.transaction {
+        val now = clock.nowMs()
+        val inserted = db.update(
+            """INSERT OR IGNORE INTO remote_commands
+               (command_id,action,plan_revision_id,lease_json,state,terminal,locally_closed,result_reason,created_at,updated_at)
+               VALUES (?,?,?,?,?,?,0,?,?,?)""",
+            listOf(commandId, action, planRevisionId, leaseJson, initialState.wire,
+                if (initialState.terminal) 1L else 0L, reason, now, now)) == 1
+        if (inserted && queueReport) {
+            queue(newReportId(), commandId, initialState, reason, observedProfileRevisionId, reportedAt)
+        }
+        inserted
+    }
+
+    /**
+     * Persists [state] for [commandId] and queues its report (get-or-create report_id for
+     * that state). [queueReport]=false records the state locally only.
+     */
+    fun transition(
+        commandId: String,
+        state: CommandState,
+        reason: String?,
+        observedProfileRevisionId: String?,
+        reportedAt: String,
+        newReportId: () -> String,
+        queueReport: Boolean = true,
+    ) {
+        db.transaction {
+            val now = clock.nowMs()
+            val n = db.update(
+                "UPDATE remote_commands SET state=?, terminal=?, result_reason=?, updated_at=? WHERE command_id=?",
+                listOf(state.wire, if (state.terminal) 1L else 0L, reason, now, commandId))
+            check(n == 1) { "command not journaled" }
+            if (queueReport) {
+                queue(newReportId(), commandId, state, reason, observedProfileRevisionId, reportedAt)
+            }
+        }
+    }
+
+    private fun queue(reportId: String, commandId: String, state: CommandState, reason: String?,
+                      observedProfileRevisionId: String?, reportedAt: String) {
+        // UNIQUE(command_id, state): a state already queued keeps its original report_id.
+        db.update(
+            """INSERT OR IGNORE INTO remote_reports
+               (report_id,command_id,state,result_reason,observed_profile_revision_id,reported_at,delivery,attempts)
+               VALUES (?,?,?,?,?,?,?,0)""",
+            listOf(reportId, commandId, state.wire, reason, observedProfileRevisionId,
+                reportedAt, Delivery.PENDING.name))
+    }
+
+    /** Local decision to stop reporting an `unknown` entry in reconcile. Never re-executes. */
+    fun closeLocally(commandId: String): Boolean =
+        db.update("UPDATE remote_commands SET locally_closed=1, updated_at=? WHERE command_id=? AND terminal=0",
+            listOf(clock.nowMs(), commandId)) == 1
+
+    // ---- reports ----
+
+    fun pendingReports(): List<Report> =
+        db.query("SELECT * FROM remote_reports WHERE delivery=? ORDER BY seq", listOf(Delivery.PENDING.name), ::report)
+
+    fun reports(commandId: String): List<Report> =
+        db.query("SELECT * FROM remote_reports WHERE command_id=? ORDER BY seq", listOf(commandId), ::report)
+
+    fun lastReport(commandId: String): Report? = reports(commandId).lastOrNull()
+
+    fun markReportSent(reportId: String) {
+        db.update("UPDATE remote_reports SET delivery=?, attempts=attempts+1, last_error=NULL WHERE report_id=?",
+            listOf(Delivery.SENT.name, reportId))
+    }
+
+    fun markReportUndeliverable(reportId: String, error: String) {
+        db.update("UPDATE remote_reports SET delivery=?, attempts=attempts+1, last_error=? WHERE report_id=?",
+            listOf(Delivery.UNDELIVERABLE.name, error.take(512), reportId))
+    }
+
+    fun recordReportFailure(reportId: String, error: String) {
+        db.update("UPDATE remote_reports SET attempts=attempts+1, last_error=? WHERE report_id=?",
+            listOf(error.take(512), reportId))
+    }
+
+    // ---- meta ----
+
+    val clientStateRevision: Long get() = meta(K_REVISION)?.toLongOrNull() ?: 0L
+
+    /** Increments and persists the monotonic client_state_revision counter. */
+    fun bumpClientStateRevision(): Long = db.transaction {
+        val next = clientStateRevision + 1
+        setMeta(K_REVISION, next.toString())
+        next
+    }
+
+    var lastCommandId: String?
+        get() = meta(K_LAST_COMMAND)
+        set(v) = setMeta(K_LAST_COMMAND, v)
+
+    var currentPlanRevisionId: String?
+        get() = meta(K_PLAN)
+        set(v) = setMeta(K_PLAN, v)
+
+    fun reconcileSnapshot(): ReconcileSnapshot? {
+        val rev = meta(K_REC_REV) ?: return null
+        return ReconcileSnapshot(rev, meta(K_REC_FP) ?: return null, meta(K_REC_BODY) ?: return null,
+            meta(K_REC_ACK) == "1")
+    }
+
+    fun saveReconcileSnapshot(s: ReconcileSnapshot) = db.transaction {
+        setMeta(K_REC_REV, s.revision); setMeta(K_REC_FP, s.fingerprint)
+        setMeta(K_REC_BODY, s.bodyJson); setMeta(K_REC_ACK, if (s.acknowledged) "1" else "0")
+    }
+
+    /** Forces a new revision on the next reconcile (e.g. Server answered 409). */
+    fun invalidateReconcileSnapshot() = db.transaction {
+        listOf(K_REC_REV, K_REC_FP, K_REC_BODY, K_REC_ACK).forEach { setMeta(it, null) }
+    }
+
+    fun meta(key: String): String? =
+        db.query("SELECT value FROM remote_meta WHERE key=?", listOf(key)) { it.stringOrNull("value") }.firstOrNull()
+
+    fun setMeta(key: String, value: String?) {
+        if (value == null) db.update("DELETE FROM remote_meta WHERE key=?", listOf(key))
+        else db.update("INSERT INTO remote_meta(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            listOf(key, value))
+    }
+
+    private fun entry(r: SqlRow): Entry {
+        return Entry(
+            commandId = r.string("command_id"),
+            action = r.string("action"),
+            planRevisionId = r.stringOrNull("plan_revision_id"),
+            leaseJson = r.string("lease_json"),
+            state = CommandState.fromWire(r.string("state")),
+            terminal = r.long("terminal") == 1L,
+            locallyClosed = r.long("locally_closed") == 1L,
+            resultReason = r.stringOrNull("result_reason"),
+            createdAtMs = r.long("created_at"),
+            updatedAtMs = r.long("updated_at"),
+        )
+    }
+
+    private fun report(r: SqlRow) = Report(
+        seq = r.long("seq"),
+        reportId = r.string("report_id"),
+        commandId = r.string("command_id"),
+        state = CommandState.fromWire(r.string("state")),
+        resultReason = r.stringOrNull("result_reason"),
+        observedProfileRevisionId = r.stringOrNull("observed_profile_revision_id"),
+        reportedAt = r.string("reported_at"),
+        delivery = Delivery.valueOf(r.string("delivery")),
+        attempts = r.long("attempts"),
+        lastError = r.stringOrNull("last_error"),
+    )
+
+    companion object {
+        private const val K_REVISION = "client_state_revision"
+        private const val K_LAST_COMMAND = "last_command_id"
+        private const val K_PLAN = "current_plan_revision_id"
+        private const val K_REC_REV = "reconcile_revision"
+        private const val K_REC_FP = "reconcile_fingerprint"
+        private const val K_REC_BODY = "reconcile_body"
+        private const val K_REC_ACK = "reconcile_acknowledged"
+        const val K_AI_SUSPENDED = "ai_changes_suspended"
+    }
+}

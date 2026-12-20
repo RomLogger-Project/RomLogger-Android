@@ -1,0 +1,96 @@
+package io.github.zawa356.romlogger.core.definitions
+
+import io.github.zawa356.romlogger.core.model.ChannelKind
+import io.github.zawa356.romlogger.core.model.ParameterDef
+
+/**
+ * Parsed logger definition (RomRaider logger-definition style XML).
+ *
+ * Only the read-only measurement vocabulary is kept: parameter IDs, names, addresses,
+ * storage hints and conversions. Nothing here can issue ECU commands.
+ *
+ * @property fingerprint lowercase hex SHA-256 of the raw definition bytes.
+ */
+data class LoggerDefinition(
+    val fingerprint: String,
+    val version: String?,
+    val protocols: List<DefinedProtocol>,
+    val parameters: List<DefinedParameter>,
+) {
+    private val byKey = parameters.associateBy { it.protocolId to it.id }
+
+    fun parametersOf(protocolId: String): List<DefinedParameter> = parameters.filter { it.protocolId == protocolId }
+
+    fun find(protocolId: String, parameterId: String): DefinedParameter? = byKey[protocolId to parameterId]
+
+    /** Catalog view over one protocol (ECU channel parameter definitions). */
+    fun catalog(protocolId: String): ParameterCatalog = DefinitionCatalog(this, protocolId)
+}
+
+data class DefinedProtocol(val id: String, val parameterCount: Int)
+
+enum class DefinedParameterKind {
+    /** `<parameter>`: same address for every ECU of the protocol (or a calculated parameter). */
+    STANDARD,
+    /** `<ecuparam>`: address depends on the ECU ID. */
+    ECU_SPECIFIC,
+}
+
+/** One memory address read by a parameter. [length] is in bytes (default 1). */
+data class DefinedAddress(val address: Long, val length: Int = 1)
+
+/**
+ * One unit/conversion choice. [expression] is null when [expressionText] uses syntax that the
+ * safe evaluator does not support (for example references to other parameters); such a
+ * conversion is kept for display but must not be evaluated.
+ */
+data class DefinedConversion(
+    val units: String,
+    val expressionText: String,
+    val expression: ConversionExpression?,
+    val format: String?,
+    val storageType: String?,
+    val endian: String?,
+) {
+    val isEvaluable: Boolean get() = expression != null
+}
+
+data class DefinedParameter(
+    val id: String,
+    val protocolId: String,
+    val kind: DefinedParameterKind,
+    val name: String,
+    val description: String?,
+    /** Fixed addresses ([DefinedParameterKind.STANDARD]); empty for calculated parameters. */
+    val addresses: List<DefinedAddress>,
+    /** ECU ID -> addresses ([DefinedParameterKind.ECU_SPECIFIC]). */
+    val ecuAddresses: Map<String, List<DefinedAddress>>,
+    /** Parameter IDs referenced via `<depends><ref parameter=.../>`. */
+    val dependsOn: List<String>,
+    val conversions: List<DefinedConversion>,
+) {
+    val units: List<String> get() = conversions.map { it.units }
+    val primaryUnit: String get() = conversions.firstOrNull()?.units ?: ""
+    val isCalculated: Boolean get() = dependsOn.isNotEmpty()
+
+    /** Addresses for [ecuId]; fixed addresses for STANDARD parameters. */
+    fun addressesFor(ecuId: String): List<DefinedAddress> =
+        if (kind == DefinedParameterKind.STANDARD) addresses else ecuAddresses[ecuId].orEmpty()
+
+    fun toParameterDef(): ParameterDef = ParameterDef(id, name, primaryUnit, ChannelKind.ECU)
+}
+
+/** Parameter vocabulary that profiles are validated against. */
+interface ParameterCatalog {
+    fun find(parameterId: String): ParameterDef?
+}
+
+private class DefinitionCatalog(private val def: LoggerDefinition, private val protocolId: String) : ParameterCatalog {
+    override fun find(parameterId: String): ParameterDef? = def.find(protocolId, parameterId)?.toParameterDef()
+}
+
+/** Catalog of [io.github.zawa356.romlogger.core.model.StandardParameters] (mock/preset vocabulary). */
+object StandardParameterCatalog : ParameterCatalog {
+    override fun find(parameterId: String): ParameterDef? =
+        io.github.zawa356.romlogger.core.model.StandardParameters.byId(parameterId)
+}

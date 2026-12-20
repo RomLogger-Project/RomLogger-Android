@@ -1,0 +1,119 @@
+package io.github.zawa356.romlogger.core.remote
+
+import io.github.zawa356.romlogger.core.sync.WireCommandLease
+
+/**
+ * Actions this Agent may ever accept (local allowlist). An action must ALSO have an
+ * enabled [CommandHandler] to be executed. Anything else is rejected as unsupported:
+ * wire v1 §7 says unknown actions are refused, never mapped to a known meaning.
+ *
+ * Server b9f97cd only delivers [SUSPEND_AI_CHANGES]. [APPLY_MEASUREMENT_PLAN] exists
+ * in the OpenAPI enum but is not delivered and has no plan payload in wire v1; its
+ * handler is a mock that production wiring keeps disabled.
+ */
+object RemoteActions {
+    const val SUSPEND_AI_CHANGES = "suspend_ai_changes"
+    const val APPLY_MEASUREMENT_PLAN = "apply_measurement_plan"
+
+    val LOCAL_ALLOWLIST: Set<String> = setOf(SUSPEND_AI_CHANGES, APPLY_MEASUREMENT_PLAN)
+
+    /** Actions that change what or how the logger measures. Never a vehicle write. */
+    val CHANGES_MEASUREMENT: Set<String> = setOf(APPLY_MEASUREMENT_PLAN)
+}
+
+/** Command states, spelled as in wire v1 IF-006 (`state`). */
+enum class CommandState(val wire: String, val terminal: Boolean) {
+    RECEIVED("received", false),
+    REJECTED("rejected", true),
+    APPLYING("applying", false),
+    APPLIED_UNVERIFIED("applied_unverified", false),
+    VERIFIED("verified", true),
+    FAILED("failed", true),
+    EXPIRED("expired", true),
+    CANCELLED("cancelled", true),
+    UNKNOWN("unknown", false);
+
+    companion object {
+        fun fromWire(s: String): CommandState = entries.first { it.wire == s }
+    }
+}
+
+/** Local facts reported in reconcile/report and checked against leases. */
+data class LocalRemoteState(
+    val currentRunId: String? = null,
+    /** Profile revision the logger is actually using right now (observed, not desired). */
+    val observedProfileRevisionId: String? = null,
+)
+
+sealed class GateDecision {
+    object Allow : GateDecision()
+    data class Deny(val reason: String) : GateDecision()
+}
+
+/**
+ * Local safety gate consulted right before a command is accepted and again before it is
+ * applied. Local user intervention always wins: the Server cannot override it.
+ */
+fun interface LocalSafetyGate {
+    fun evaluate(action: String): GateDecision
+}
+
+/**
+ * Default gate:
+ * - the user paused remote changes -> every remote action is denied;
+ * - the user stopped logging -> actions that change measurement are denied (a remote
+ *   command must never restart or reshape logging the user stopped);
+ * - AI-driven changes are suspended -> actions that change measurement are denied.
+ */
+class DefaultLocalSafetyGate(
+    private val remoteChangesPaused: () -> Boolean,
+    private val loggingStoppedByUser: () -> Boolean,
+    private val aiChangesSuspended: () -> Boolean = { false },
+) : LocalSafetyGate {
+    override fun evaluate(action: String): GateDecision = when {
+        remoteChangesPaused() -> GateDecision.Deny("remote_changes_paused_by_user")
+        action in RemoteActions.CHANGES_MEASUREMENT && loggingStoppedByUser() ->
+            GateDecision.Deny("logging_stopped_by_user")
+        action in RemoteActions.CHANGES_MEASUREMENT && aiChangesSuspended() ->
+            GateDecision.Deny("ai_changes_suspended")
+        else -> GateDecision.Allow
+    }
+}
+
+sealed class HandlerResult {
+    object Ok : HandlerResult()
+    data class Failed(val reason: String) : HandlerResult()
+}
+
+/** Executes one allowlisted action. Implementations must not write to the vehicle/ECU. */
+interface CommandHandler {
+    /** A disabled handler makes its action "unsupported" (rejected before anything else). */
+    val enabled: Boolean get() = true
+
+    /** Extra action-specific validation before acceptance; returns a reject reason or null. */
+    fun precheck(lease: WireCommandLease): String? = null
+
+    /** Applies the action. Exceptions are treated as `failed`. */
+    fun apply(lease: WireCommandLease): HandlerResult
+
+    /** Checks the effect is actually in place (`verified` only after this succeeds). */
+    fun verify(lease: WireCommandLease): HandlerResult
+}
+
+/** Result of [RemoteCommandProcessor.pollOnce]. */
+sealed class PollOutcome {
+    data class NotConfigured(val reason: String) : PollOutcome()
+    data class ReconcileFailed(val reason: String) : PollOutcome()
+    data class ClaimFailed(val reason: String) : PollOutcome()
+    object NoCommand : PollOutcome()
+    /** Redelivered command already in the journal: not executed again, last report re-sent. */
+    data class Duplicate(val commandId: String, val state: CommandState) : PollOutcome()
+    data class Processed(val commandId: String, val state: CommandState, val reason: String?) : PollOutcome()
+}
+
+/** Result of [RemoteCommandProcessor.reconcile]. */
+sealed class ReconcileOutcome {
+    data class NotConfigured(val reason: String) : ReconcileOutcome()
+    data class Ok(val clientStateRevision: String, val status: String, val reason: String?) : ReconcileOutcome()
+    data class Failed(val reason: String) : ReconcileOutcome()
+}

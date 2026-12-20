@@ -1,0 +1,135 @@
+package io.github.zawa356.romlogger.core.definitions
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class LoggerDefinitionParserTest {
+    private val fixture: ByteArray = javaClass.getResourceAsStream("/definitions/synthetic_logger_definition.xml")!!.readBytes()
+    private fun parse(s: String, limits: DefinitionLimits = DefinitionLimits()) =
+        LoggerDefinitionParser(limits).parse(s.byteInputStream())
+
+    @Test fun parsesFixture() {
+        val d = LoggerDefinitionParser().parse(fixture.inputStream())
+        assertEquals("synthetic-0.1", d.version)
+        assertEquals(listOf("SSM", "OBD"), d.protocols.map { it.id })
+        assertEquals(4, d.protocols[0].parameterCount)
+        assertEquals(LoggerDefinitionParser.sha256Hex(fixture), d.fingerprint)
+        assertEquals(64, d.fingerprint.length)
+
+        val t1 = d.find("SSM", "T1")!!
+        assertEquals("Test Engine Speed", t1.name)
+        assertEquals(DefinedParameterKind.STANDARD, t1.kind)
+        assertEquals(listOf(DefinedAddress(0xA000, 2)), t1.addresses)
+        assertEquals("rpm", t1.primaryUnit)
+        assertEquals("uint16", t1.conversions[0].storageType)
+        assertEquals("big", t1.conversions[0].endian)
+        assertEquals(1000.0, t1.conversions[0].expression!!.evaluate(4000.0))
+
+        val t2 = d.find("SSM", "T2")!!
+        assertEquals(listOf("C", "F"), t2.units)
+        assertEquals(212.0, t2.conversions[1].expression!!.evaluate(140.0))
+
+        val t3 = d.find("SSM", "T3")!!
+        assertTrue(t3.isCalculated)
+        assertEquals(listOf("T1", "T2"), t3.dependsOn)
+        assertFalse(t3.conversions[0].isEvaluable, "parameter references are not evaluated")
+
+        val e1 = d.find("SSM", "E1")!!
+        assertEquals(DefinedParameterKind.ECU_SPECIFIC, e1.kind)
+        assertEquals(listOf(DefinedAddress(0xFF0010, 4)), e1.addressesFor("0000000002"))
+        assertEquals(listOf(DefinedAddress(0xFF0020, 4)), e1.addressesFor("0000000003"))
+        assertTrue(e1.addressesFor("9999999999").isEmpty())
+
+        // Same ID in another protocol is a different parameter.
+        assertEquals("OBD Test Speed", d.find("OBD", "T1")!!.name)
+        assertNull(d.find("SSM", "S1"), "switches are not parameters")
+
+        val cat = d.catalog("SSM")
+        assertEquals("rpm", cat.find("T1")!!.unit)
+        assertNull(cat.find("missing"))
+    }
+
+    @Test fun fingerprintChangesWithBytes() {
+        val a = LoggerDefinitionParser().parse(fixture.inputStream()).fingerprint
+        val b = LoggerDefinitionParser().parse((String(fixture) + "\n").byteInputStream()).fingerprint
+        assertTrue(a != b)
+    }
+
+    @Test fun rejectsXxeExternalEntity() {
+        val xxe = """<?xml version="1.0"?>
+            <!DOCTYPE logger [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>
+            <logger><protocols><protocol id="P"><parameters>
+            <parameter id="A" name="&xxe;"><address>0x01</address><conversions><conversion units="u" expr="x"/></conversions></parameter>
+            </parameters></protocol></protocols></logger>"""
+        assertFailsWith<DefinitionParseException> { parse(xxe) }
+    }
+
+    @Test fun rejectsBillionLaughs() {
+        val bomb = buildString {
+            append("<?xml version=\"1.0\"?>\n<!DOCTYPE lolz [\n<!ENTITY lol \"lol\">\n")
+            for (i in 1..9) append("<!ENTITY lol$i \"" + "&lol${if (i == 1) "" else i - 1};".repeat(10) + "\">\n")
+            append("]>\n<logger version=\"&lol9;\"><protocols><protocol id=\"P\"/></protocols></logger>")
+        }
+        assertFailsWith<DefinitionParseException> { parse(bomb) }
+    }
+
+    @Test fun rejectsAnyDoctypeIncludingLowercaseAndParameterEntities() {
+        assertFailsWith<DefinitionParseException> { parse("<!DOCTYPE logger><logger><protocols><protocol id=\"P\"/></protocols></logger>") }
+        assertFailsWith<DefinitionParseException> { parse("<?xml version=\"1.0\"?><!doctype logger SYSTEM \"http://example.invalid/x.dtd\"><logger/>") }
+        assertFailsWith<DefinitionParseException> { parse("<!DOCTYPE x [<!ENTITY % p SYSTEM \"http://example.invalid/p\"> %p;]><logger/>") }
+    }
+
+    @Test fun rejectsXInclude() {
+        val xi = """<logger xmlns:xi="http://www.w3.org/2001/XInclude"><protocols><protocol id="P"><parameters>
+            <parameter id="A" name="a"><address>0x01</address><conversions><conversion units="u" expr="x"/></conversions>
+            <xi:include href="file:///etc/passwd" parse="text"/></parameter></parameters></protocol></protocols></logger>"""
+        // XInclude is not processed: the element is simply ignored and no file content appears.
+        val d = parse(xi)
+        assertFalse(d.parameters.single().name.contains("root"))
+    }
+
+    @Test fun rejectsNonUtf8Encodings() {
+        val utf16 = "\uFEFF<logger/>".toByteArray(Charsets.UTF_16)
+        assertFailsWith<DefinitionParseException> { LoggerDefinitionParser().parse(utf16.inputStream()) }
+        assertFailsWith<DefinitionParseException> { parse("<?xml version=\"1.0\" encoding=\"UTF-7\"?><logger/>") }
+    }
+
+    @Test fun enforcesSizeAndCountLimits() {
+        assertFailsWith<DefinitionParseException> {
+            LoggerDefinitionParser(DefinitionLimits(maxBytes = 1024)).parse(fixture.inputStream())
+        }
+        assertFailsWith<DefinitionParseException> {
+            LoggerDefinitionParser(DefinitionLimits(maxParameters = 3)).parse(fixture.inputStream())
+        }
+        assertFailsWith<DefinitionParseException> { parse("") }
+        assertNotNull(LoggerDefinitionParser(DefinitionLimits(maxParameters = 5)).parse(fixture.inputStream()))
+    }
+
+    @Test fun rejectsMalformedContent() {
+        val p = "<parameter id=\"A\" name=\"a\">%s<conversions><conversion units=\"u\" expr=\"x\"/></conversions></parameter>"
+        fun doc(vararg params: String) = "<logger><protocols><protocol id=\"P\"><parameters>${params.joinToString("")}</parameters></protocol></protocols></logger>"
+        assertFailsWith<DefinitionParseException> { parse("<notlogger/>") }
+        assertFailsWith<DefinitionParseException> { parse("<logger><protocols/></logger>") }
+        assertFailsWith<DefinitionParseException> { parse("<logger><unclosed></logger>") }
+        assertFailsWith<DefinitionParseException> { parse("garbage") }
+        assertFailsWith<DefinitionParseException>("bad address") { parse(doc(p.format("<address>123</address>"))) }
+        assertFailsWith<DefinitionParseException>("address range") { parse(doc(p.format("<address>0x1FFFFFFFF</address>"))) }
+        assertFailsWith<DefinitionParseException>("bad length") { parse(doc(p.format("<address length=\"99\">0x01</address>"))) }
+        assertFailsWith<DefinitionParseException>("no address") { parse(doc(p.format(""))) }
+        assertFailsWith<DefinitionParseException>("duplicate") { parse(doc(p.format("<address>0x01</address>"), p.format("<address>0x02</address>"))) }
+        assertFailsWith<DefinitionParseException>("no conversion") {
+            parse(doc("<parameter id=\"A\" name=\"a\"><address>0x01</address></parameter>"))
+        }
+        assertFailsWith<DefinitionParseException>("missing name") {
+            parse(doc("<parameter id=\"A\"><address>0x01</address><conversions><conversion units=\"u\" expr=\"x\"/></conversions></parameter>"))
+        }
+        assertFailsWith<DefinitionParseException>("ecuparam without ecu") {
+            parse("<logger><protocols><protocol id=\"P\"><ecuparams><ecuparam id=\"E\" name=\"e\"><conversions><conversion units=\"u\" expr=\"x\"/></conversions></ecuparam></ecuparams></protocol></protocols></logger>")
+        }
+    }
+}

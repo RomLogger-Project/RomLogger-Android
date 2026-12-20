@@ -1,0 +1,35 @@
+package io.github.zawa356.romlogger.sync
+
+import io.github.zawa356.romlogger.core.sync.SyncCycleResult
+import io.github.zawa356.romlogger.core.sync.SyncPhase
+import io.github.zawa356.romlogger.core.sync.SyncRunner
+import io.github.zawa356.romlogger.core.sync.SyncStatus
+import io.github.zawa356.romlogger.core.util.Clock
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class BackgroundCycleTest {
+    private var now = 1_000_000L
+    private val clock = Clock { now }
+    private var telemetryRuns = 0
+    private val telemetry = object : SyncRunner {
+        override val status: StateFlow<SyncStatus> = MutableStateFlow(SyncStatus(SyncPhase.IDLE))
+        override fun runOnce(): SyncCycleResult { telemetryRuns++; return SyncCycleResult.NOTHING_TO_DO }
+    }
+
+    @Test fun sideTasksRunOnTheirIntervalsAndFailuresDoNotLeak() {
+        var status = 0; var reconcile = 0; var poll = 0; var purge = 0
+        val c = BackgroundCycle(telemetry, clock,
+            statusReport = { status++; error("server down") },
+            remoteReconcile = { reconcile++ },
+            remotePoll = { poll++ },
+            purgeAcked = { purge++ })
+        assertEquals(SyncCycleResult.NOTHING_TO_DO, c.runOnce())
+        now += 2_000; c.runOnce()
+        assertEquals(listOf(2, 1, 1, 1, 1), listOf(telemetryRuns, status, reconcile, poll, purge))
+        now += 31_000; c.runOnce()
+        assertEquals(listOf(3, 2, 1, 2, 1), listOf(telemetryRuns, status, reconcile, poll, purge))
+    }
+}
