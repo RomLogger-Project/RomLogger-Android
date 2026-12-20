@@ -6,9 +6,7 @@ import android.util.Log
 import io.github.zawa356.romlogger.core.util.SystemClock
 import io.github.zawa356.romlogger.core.vehicle.adapter.UsbAdapterCatalog
 import io.github.zawa356.romlogger.core.vehicle.adapter.VehicleAdapterKind
-import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortChannelPolicy
 import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortSession
-import java.io.IOException
 
 /**
  * Bench probe for S3-A (adapter NOT connected to a vehicle). Blocking: call off the main
@@ -37,7 +35,7 @@ object OpenPortProbe {
         }
         val io = try {
             AndroidUsbBulkIo.open(manager, device)
-        } catch (e: IOException) {
+        } catch (e: Exception) {
             return Result(layout, null, null, false, "open: ${e.message}").also { log(it) }
         }
         val session = OpenPortSession(io, SystemClock)
@@ -47,14 +45,14 @@ object OpenPortProbe {
             var err: String? = null
             if (openChannel) {
                 try {
-                    session.openSsmTransport(OpenPortChannelPolicy.ADAPTER_ONLY)
+                    session.openSsmTransport()
                     opened = true
-                } catch (e: IOException) {
+                } catch (e: Exception) {
                     err = "channel: ${e.message}"
                 }
             }
             Result(layout, id.firmware, id.batteryMillivolts, opened, err)
-        } catch (e: IOException) {
+        } catch (e: Exception) {
             Result(layout, session.identity?.firmware, session.identity?.batteryMillivolts, false, "identify: ${e.message}")
         } finally {
             session.close()

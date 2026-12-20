@@ -102,6 +102,16 @@ class OpenPortTransportTest {
     }
 
     @Test
+    fun recordLookalikeNoiseDoesNotSwallowAReply() {
+        val d = OpenPortStreamDecoder()
+        d.feed(byteArrayOf(0x61, 0x72, 0x33, 0xFF.toByte()) + ascii("aro 300\r\n"))
+        assertEquals(300, (d.next() as OpenPortEvent.Reply).trailingNumber)
+        val d2 = OpenPortStreamDecoder()
+        d2.feed(rec(5, 0x00, 1, 2, 3) + ascii("aro 301\r\n"))
+        assertEquals(301, (d2.next() as OpenPortEvent.Reply).trailingNumber, "other channels are noise")
+    }
+
+    @Test
     fun decoderDropsOverlongOrNonPrintableLines() {
         val d = OpenPortStreamDecoder()
         d.feed(ascii("arx") + ByteArray(300) { 'z'.code.toByte() })
@@ -119,7 +129,8 @@ class OpenPortTransportTest {
         assertNull(OpenPortKLineRecords.dataOf(f(0x80, 1, 2, 3, 4)), "start timestamp")
         assertNull(OpenPortKLineRecords.dataOf(f(0x40, 1, 2, 3, 4)), "end timestamp")
         assertNull(OpenPortKLineRecords.dataOf(f(0x10, 1, 2, 3, 4)), "tx indication")
-        assertContentEquals(byteArrayOf(1, 2, 3, 4, 5, 6), OpenPortKLineRecords.dataOf(f(0x40, 1, 2, 3, 4, 5, 6)), "END with data")
+        assertNull(OpenPortKLineRecords.dataOf(f(0x40, 1, 2, 3, 4, 5, 6)), "END with body: layout unconfirmed, dropped")
+        assertNull(OpenPortKLineRecords.dataOf(f(0x01, 1, 2, 3, 4, 5)), "unknown status bit")
         assertNull(OpenPortKLineRecords.dataOf(OpenPortEvent.Frame(5, 0, byteArrayOf(1, 2, 3, 4, 5))), "other channel")
         assertNull(OpenPortKLineRecords.dataOf(f(0x00)), "empty")
     }
@@ -154,7 +165,7 @@ class OpenPortTransportTest {
         assertEquals(mapOf("ecu.engine_speed" to 2000.0, "ecu.coolant_temp" to 82.0), r.values.associate { it.parameterId to it.value })
         s.close()
         val heads = dev.lines.map { it.split(' ').first() }
-        assertEquals(listOf("ati", "atr", "ata", "ato3", "atf3", "att3", "att3", "atc3", "ata"), heads)
+        assertEquals(listOf("ati", "atr", "ata", "atr", "ato3", "atf3", "att3", "att3", "atc3", "ata"), heads)
         assertOnlyAllowedLines()
         assertEquals(2, ecu.requests.size)
         assertTrue(ecu.rejected.isEmpty())
@@ -241,7 +252,68 @@ class OpenPortTransportTest {
         dev.unplug()
         assertEquals(-1, t.read(ByteArray(16), 50))
         assertFailsWith<IOException> { t.write(SsmRequests.init().toBytes(), 300) }
-        s.close() // no exception, no further USB writes attempted
+        s.close() // no exception
+        assertEquals(0, dev.writesAfterUnplug, "nothing may be written once the link is gone")
+    }
+
+    @Test
+    fun shortWriteKillsTheLinkSoNoLineBecomesPayload() {
+        val s = OpenPortSession(dev, clock)
+        val t = s.openSsmTransport()
+        val linesBefore = dev.lines.size
+        dev.shortWriteNext = 10 // header of att3 accepted, payload cut
+        assertFailsWith<IOException> { t.write(SsmRequests.init().toBytes(), 300) }
+        assertFailsWith<IOException> { t.write(SsmRequests.init().toBytes(), 300) }
+        assertEquals(-1, t.read(ByteArray(8), 10))
+        s.close()
+        assertEquals(linesBefore, dev.lines.size, "no atc3/ata after a short write")
+    }
+
+    @Test
+    fun batteryIsReadAgainRightBeforeOpening() {
+        val s = OpenPortSession(dev, clock)
+        assertEquals(130, s.identify().batteryMillivolts)
+        dev.batteryMillivolts = 12_600 // plugged into a car after identify
+        assertFailsWith<OpenPortException> { s.openSsmTransport() }
+        assertTrue(dev.lines.none { it.startsWith("ato") })
+    }
+
+    @Test
+    fun batteryThresholdAndReplyShape() {
+        fun opens(mv: Int?, reply: ((Int?) -> String)? = null): Boolean {
+            val d = FakeOpenPortDevice(clock, ecu).also { it.batteryMillivolts = mv; it.arrReply = reply }
+            return try { OpenPortSession(d, clock).openSsmTransport(); true } catch (e: OpenPortException) { false }
+        }
+        assertTrue(opens(3_000))
+        assertTrue(!opens(3_001))
+        assertTrue(!opens(null, { seq -> "arr 130 $seq" }), "no pin echo: seq must not be read as mV")
+        assertTrue(!opens(null, { seq -> "arr 12 100 $seq" }), "other pin")
+        assertTrue(!opens(null, { seq -> "arr 16 -5 $seq" }), "implausible")
+        assertTrue(!opens(null, { seq -> "arr 16 abc $seq" }), "not a number")
+    }
+
+    @Test
+    fun lateNumberedErrorDoesNotAbortIdentify() {
+        dev.garbageBeforeNextReply = ascii("are 9 300\r\n")
+        assertEquals("main code version : 1.17.4877", OpenPortSession(dev, clock).identify().firmware)
+    }
+
+    @Test
+    fun writeAfterCloseIsAnIOException() {
+        val s = OpenPortSession(dev, clock)
+        val t = s.openSsmTransport()
+        s.close()
+        assertFailsWith<IOException> { t.write(SsmRequests.init().toBytes(), 300) }
+        assertEquals(-1, t.read(ByteArray(4), 10))
+    }
+
+    @Test
+    fun zeroTimeoutReadStillPollsOnce() {
+        val s = OpenPortSession(dev, clock)
+        val t = s.openSsmTransport()
+        dev.dataBeforeAro = false
+        t.write(SsmRequests.init().toBytes(), 300)
+        assertTrue(t.read(ByteArray(64), 0) > 0)
     }
 
     @Test

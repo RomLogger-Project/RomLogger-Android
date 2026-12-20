@@ -169,10 +169,16 @@ class OpenPortStreamDecoder(private val maxBuffer: Int = 8192) {
             val kind = buf[2].toInt() and 0xFF
             when {
                 kind in '0'.code..'9'.code -> {
+                    // Only the K-line channel is ever opened; any other digit is noise.
+                    if (kind - '0'.code != OpenPortCommand.CHANNEL_ISO9141) { drop(2); continue }
                     if (len < 4) return null
                     val recLen = buf[3].toInt() and 0xFF
                     if (recLen < 1) { drop(2); continue }
-                    if (len < 4 + recLen) return null
+                    if (len < 4 + recLen) {
+                        // Noise that looks like a record header must not swallow a real reply.
+                        if (containsAsciiReply(4)) { drop(2); continue }
+                        return null
+                    }
                     val status = buf[4].toInt() and 0xFF
                     val body = buf.copyOfRange(5, 4 + recLen)
                     val ev = OpenPortEvent.Frame(kind - '0'.code, status, body)
@@ -197,6 +203,21 @@ class OpenPortStreamDecoder(private val maxBuffer: Int = 8192) {
 
     fun clear() { discardedBytes += len; len = 0 }
 
+    /** True when a complete `ar<letter>...\r\n` reply starts at or after [from]. */
+    private fun containsAsciiReply(from: Int): Boolean {
+        var i = from
+        while (i < len - 2) {
+            if (buf[i] == 'a'.code.toByte() && buf[i + 1] == 'r'.code.toByte() &&
+                (buf[i + 2].toInt() and 0xFF) in 'a'.code..'z'.code
+            ) {
+                val crlf = indexOfCrLf(i + 3)
+                if (crlf >= 0 && crlf - i <= MAX_REPLY_LINE) return true
+            }
+            i++
+        }
+        return false
+    }
+
     private fun indexOfAr(): Int {
         for (i in 0 until len - 1) if (buf[i] == 'a'.code.toByte() && buf[i + 1] == 'r'.code.toByte()) return i
         return -1
@@ -220,24 +241,18 @@ class OpenPortStreamDecoder(private val maxBuffer: Int = 8192) {
 }
 
 /**
- * Status byte of a K-line record. Only plain received data is passed on: loopback echoes,
- * transmit indications and START/END markers that carry just a 4-byte timestamp are
- * dropped. See the transport document §2 for the evidence level of this layout.
+ * Status byte of a K-line record. Until the receive layout is confirmed on hardware
+ * (public notes mark it [P]), only records with status exactly 0x00 are treated as ECU
+ * data. Loopback echoes, transmit indications, START/END markers and any unknown bit are
+ * dropped (and counted by the caller), never passed into the SSM byte stream.
  */
 object OpenPortKLineRecords {
-    const val STATUS_START = 0x80
-    const val STATUS_END = 0x40
-    const val STATUS_LOOPBACK = 0x20
-    const val STATUS_TX_INDICATION = 0x10
-    const val TIMESTAMP_LENGTH = 4
+    const val STATUS_DATA = 0x00
 
     /** Received ECU bytes carried by [frame], or null when it carries none. */
     fun dataOf(frame: OpenPortEvent.Frame): ByteArray? {
         if (frame.channel != OpenPortCommand.CHANNEL_ISO9141) return null
-        val s = frame.status
-        if (s and STATUS_LOOPBACK != 0) return null
-        if (s and STATUS_TX_INDICATION != 0) return null
-        if (s and (STATUS_START or STATUS_END) != 0 && frame.body.size == TIMESTAMP_LENGTH) return null
+        if (frame.status != STATUS_DATA) return null
         return frame.body.takeIf { it.isNotEmpty() }
     }
 }

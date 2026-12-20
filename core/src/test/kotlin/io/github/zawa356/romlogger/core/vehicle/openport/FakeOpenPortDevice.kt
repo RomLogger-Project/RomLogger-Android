@@ -37,6 +37,13 @@ class FakeOpenPortDevice(
     var garbageBeforeNextReply: ByteArray? = null
     /** Disconnect after this many host writes (null = never). */
     var disconnectAfterWrites: Int? = null
+    /** Accept only this many bytes of the next host write (short write). */
+    var shortWriteNext: Int? = null
+    /** Replace the `arr` reply text (without seq handling) for shape tests. */
+    var arrReply: ((seq: Int?) -> String)? = null
+    /** bulkOut calls made after [unplug]. */
+    var writesAfterUnplug = 0
+        private set
     var closed = false
         private set
 
@@ -48,7 +55,8 @@ class FakeOpenPortDevice(
     private var filterInstalled = false
 
     override fun bulkOut(bytes: ByteArray, timeoutMs: Int): Int {
-        if (gone) return -1
+        if (gone) { writesAfterUnplug++; return -1 }
+        shortWriteNext?.let { n -> shortWriteNext = null; writes++; return n }
         writes++
         var i = 0
         while (i < bytes.size) {
@@ -92,7 +100,12 @@ class FakeOpenPortDevice(
             head == "ati" -> reply("ari $firmware")
             head == "atr" -> {
                 val mv = batteryMillivolts
-                if (tokens.getOrNull(1) == "16" && mv != null) reply("arr 16 $mv $seq") else reply("are 19 $seq")
+                val custom = arrReply
+                when {
+                    custom != null -> reply(custom(seq))
+                    tokens.getOrNull(1) == "16" && mv != null -> reply("arr 16 $mv $seq")
+                    else -> reply("are 19 $seq")
+                }
             }
             head == "ata" -> { openChannels.clear(); filterInstalled = false; reply("aro $seq") }
             head.startsWith("ato") -> {

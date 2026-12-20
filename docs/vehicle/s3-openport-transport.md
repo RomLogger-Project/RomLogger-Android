@@ -10,13 +10,14 @@
 
 - `core/vehicle/openport/` に OpenPort 2.0 の**ホスト側プロトコルを Kotlin で独自実装**した【実装済】。送れるアダプタコマンドは 7 種（`ati` / `atr 16` / `ata` / `ato3 4608 4800 0` / `atf3 1 0 1`＋pass-all / `atc3` / `att3`＋読取専用 SSM 要求）に**構造的に限定**し、ファームウェア更新・電圧設定・K-line init・定期送信・設定書込みは組み立てる手段がない。
 - `att3` の中身は既存の SSM allowlist（`0xBF` 追加データなし / `0xA8` 単発応答・1〜84 アドレス）を**コマンド生成時と transport の write 時の二重に**再検査する。
-- **車両未接続を確認できないと K-line チャネルを開かない**（`atr 16` が 3,000 mV 超、または読めなければ拒否）。S3 の承認範囲（車両未接続の OpenPort のみ）を transport 側でも強制する。
+- **車両未接続を確認できないと K-line チャネルを開かない**。`ato3` の直前に毎回 `atr 16` を読み直し、応答が `arr 16 <mV> <seq>` の形でない・値が不自然・3,000 mV 超のいずれかなら拒否する。車両接続用のモードは実装しておらず（S4 の許可後に追加）、S3 の承認範囲を transport 側で強制する。
+- USB `0403:CC4D` だけを OpenPort として扱う。`CC4B`（ブートローダー）と `CC4C`（SD カード時のストレージ）は公開資料上別モードのため UNKNOWN（fail closed）にした（S2 で OPENPORT2 扱いだったのを変更）。
 - adapter registry は **OpenPort を引き続き UNSUPPORTED** とし、アプリの ECU 取得には配線していない（既定 MOCK を維持、実車通信は S4 の別許可待ち）。S3-A のベンチ確認用に `app/usb/OpenPortProbe` を用意した（§5）。
 - 試験は自作の合成アダプタ（`FakeOpenPortDevice`）と合成 SSM ECU で、入出力・境界・タイムアウト・抜去・短い応答・エコー・再接続を確認【実装済】。**実機・互換機での動作は未検証**。
 
 ## 2. 参照した公開資料と利用条件
 
-コードは一切読み込み・転載していない。下表の**事実（コマンド名・引数の並び・応答形式・バイト配置）だけ**を参照した。
+コードは一切読み込み・転載していない。下表の**事実（コマンド名・引数の並び・応答形式・バイト配置）だけ**を参照した。**主根拠は bisak `PROTOCOL.md` の実機測定項目**とし、roffe / Mackanized（DLL 逆アセンブル由来）は一致確認にとどめ、それだけを根拠にした実装はしていない。
 
 | 資料 | 固定commit | ライセンス（リポジトリ） | 出典の性質 |
 | --- | --- | --- | --- |
@@ -39,9 +40,9 @@
 | F7 | flags 0x200 = ISO9141_NO_CHECKSUM（アダプタがチェックサムを付けない）、0x1000 = K_LINE_ONLY | bisak §5・§7.9（`ato3 4608 …`、`ato3 4096 …` の実例）[V]。0x200 の意味は J2534 規格値 | `CONNECT_FLAGS = 4608` |
 | F8 | **フィルタ設定前は受信が届かない**。pass-all は mask 0 / pattern 0、`atf3 1 0 1` + `00 00` | roffe §4、bisak §7.9 の実例 [V] | `PassAllFilter` |
 | F9 | `att<ch> <len> <txflags> <budget_us> <seq>` + payload。budget 0 は即タイムアウト、DLL 既定は 1 s | bisak §4 [V/P]、roffe §4 | `TransmitSsm`（1,000,000 µs） |
-| F10 | K-line 受信レコード: status 0x00 はデータ（timestamp なし）、0x80/0x40 は 4 B timestamp のみ、0x20 はループバック、0x10 は送信通知 | bisak §7.9 **[P]（エコーは実測、受信フレームは未実測）** | `OpenPortKLineRecords.dataOf` |
+| F10 | K-line 受信レコード: status 0x00 はデータ（timestamp なし）、0x80/0x40 は 4 B timestamp のみ、0x20 はループバック、0x10 は送信通知 | bisak §7.9 **[P]（エコーは実測、受信フレームは未実測）** | `OpenPortKLineRecords.dataOf`: 実機で確認できるまで **status がちょうど 0x00 のレコードだけ**をデータとし、それ以外（未知ビット・本体付き END を含む）は破棄して計数 |
 | F11 | LOOPBACK 既定 off ではエコーなし | bisak §7.9 [V] | `ats` を送らない（エコーが来ても破棄、`SsmExchanger` もエコー除去可） |
-| F12 | `atr 16` は OBD 16 番ピン電圧 mV。USB 給電のみで 130–152 mV | bisak §8.2 [V] | 車両未接続判定（3,000 mV 以下） |
+| F12 | `atr 16` → `arr 16 <mV> <seq>`（bisak §3 の実例 `atr 16 3 -> arr 16 108 3`）。USB 給電のみで 130–152 mV | bisak §3・§8.2 [V] | 車両未接続判定（3,000 mV 以下）。形が違えば読めない扱い |
 | F13 | `ata` は全チャネルを閉じ出力を off にする | bisak §4 [V] | 開始時・終了時 |
 | F14 | `atx` はブートローダー（フラッシュ消去につながる）、`atv`/`atp` は電圧・アプリサービス | bisak §4・§12、roffe §4 | **生成不能**（`commandSetIsClosed` 試験で固定） |
 
@@ -66,16 +67,21 @@
 - write: allowlist 再検査 → `att3` を1回の bulk write → `aro` を待つ（budget 1 s ＋ 0.5 s）。`are 9` 等は `IOException` → 既存 `SsmExchanger` が TRANSPORT エラー → 欠測（0 埋めしない）。
 - read: 受信済み K-line data を返す。なければ指定時間 bulk IN を待つ。0 = タイムアウト、-1 = 抜去後。
 - 抜去: bulk IN/OUT の失敗で `gone`。以後の write は例外、read は -1。`SsmEcuSource` が既存の再接続ループで新しいセッションを開く。
+- **部分書込み**（行だけ届いて payload が欠けた等）でも `gone` にし、以後一切書かない（`close()` の `atc3`/`ata` も送らない）。アダプタが次の行を payload として K-line に流すのを防ぐため。
+- スレッド: リンクは単一の所有スレッド（ポーリングループ）からだけ使う。USB 抜去の通知を受けた別スレッドから `close()` を呼ばない。
+- `AndroidUsbBulkIo`: 読取の負値が timeout の半分未満で3回続いたら、機器が残っていてもエンドポイント異常として -1。
 - 古い応答・番号違い・番号なしの `aro` は破棄（`strayReplies` に計数）。
 
 ## 4. 試験（`core/src/test/.../vehicle/openport/`、合成のみ）
 
-`OpenPortTransportTest` 21 件、`FakeOpenPortDevice`（公開記述から自作した合成アダプタ。実装は参照していない）:
+`OpenPortTransportTest` 29 件、`FakeOpenPortDevice`（公開記述から自作した合成アダプタ。実装は参照していない）:
 - 符号化: 7 コマンドのバイト列、`TransmitSsm` が書込み系 SSM・ASCII・空・budget 0 を拒否、コマンド集合が閉じていること。
 - 復号: 1/3/7/64 バイト分割での応答とレコードの分離、payload 中の "ar"、ゴミ、過長行・非印字行、K-line レコードの選別（loopback / START / END / 送信通知 / 他チャネル / 空）。
 - セッション: identify はチャネルを開かない、エコー・`aro` 前のデータ・3 バイト分割レコード・START/END・5 バイト USB パケットでも SsmReader の init/read が正しい値を返す、**送信された全行が allowlist の正規表現に一致**。
 - 安全: VBATT 12.4 V や読取不可でチャネルを開かない、`ati` 無応答で停止、`ato3` 失敗で送信しない、`atf3` 失敗でチャネル解放。
-- 異常: 古い/番号違いの応答を無視、`are 9` は TRANSPORT エラー、ECU 無応答は TIMEOUT、途中切れ応答は欠測、抜去で read -1・write 例外、新しいセッションで再接続、番号が 256〜0xFFFF で循環。
+- 異常: 古い/番号違いの応答を無視、遅れて届いた番号付き `are` で `ati` を中断しない、`are 9` は TRANSPORT エラー、ECU 無応答は TIMEOUT、途中切れ応答は欠測、抜去で read -1・write 例外・以後の USB 書込み 0 回、部分書込み後は何も送らない、close 後の write は IOException、timeout 0 の read も1回は受信を確認、新しいセッションで再接続、番号が 256〜0xFFFF で循環。
+- 車両未接続判定: identify 後に電圧が上がったら開かない、3,000 mV は可・3,001 mV は拒否、`arr` の形違い（ピン番号なし・別ピン・負値・非数値）は拒否。
+- 復号: レコードの見かけをしたノイズ（`ar3` + 長さ）が後続の `aro` を飲み込まない、チャネル 3 以外の数字はノイズ扱い。
 
 `AndroidUsbBulkIo` / `OpenPortProbe` は Android の USB クラスに依存するため単体試験なし。コンパイルは CI（android.yml）で確認する。
 
