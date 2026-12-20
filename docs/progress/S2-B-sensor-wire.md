@@ -33,7 +33,12 @@
   - `VerticalSliceE2ETest`: mock ECU+GNSS+IMU → SQLite（ファイル）→ 通信断 → プロセス再起動 → 再送・ACK 喪失 → 全件 ACK、Server 側で 3 sensor_kind・別 segment・ECU は S1 の revision のまま
   - `SensorWireE2ETest`: 実測扱い GNSS/IMU が device_sensor、欠測の省略、S1 の LOCAL_ONLY 非送信、旧 Server で GNSS 保持・ERROR 表示、別車両設定へ送らない（scope 保護）
 - `LiveServerSensorContractTest`: 環境変数がある時だけ、隔離した実 Server（acbdbf6、ローカル PostgreSQL 16、loopback）に対して、オフライン→再起動→再送→ACK と `GET telemetry/recent` の sensor_kind/source_kind を確認。手順は下記。
-- 結果は PR 本文に記載（PASS/FAIL/NOT RUN）。
+- 結果（2026-12-20、HEAD 9e4e284 の実装）:
+  - CI android.yml: PASS（run 50572091167、core test / Robolectric / lint / assembleDebug）
+  - ローカル `:core:test`: 206件 PASS（skip 0）。`LiveServerSensorContractTest` を隔離 Server acbdbf6 に対して実行し PASS。
+    Server 保存結果の sensor_kind/source_kind 組: (ecu,synthetic)(gnss,synthetic)(imu,synthetic)(gnss,device_sensor)(imu,device_sensor)。
+    オフライン3回試行で ACK 0 → 再起動後に全117件 ACK
+  - Server acbdbf6 `tests/test_product_v1_sensors.py`: 32件 PASS（同じ隔離 PostgreSQL 16）
 
 ### 隔離 Server での確認手順（本番・秘密なし、合成値のみ）
 
