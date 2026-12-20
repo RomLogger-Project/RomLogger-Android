@@ -13,9 +13,19 @@ coreKtx = "1.16.0"
 lifecycle = "2.9.2"
 work = "2.10.1"
 robolectric = "4.16"
+# android-all-instrumented jars that Robolectric 4.16 needs for the SDKs our tests use
+# (robolectric.properties sdk=34, @Config sdk 33 and 28). Values are DefaultSdkProvider's
+# "<android>-robolectric-<build>-i7" of 4.16; they MUST be updated together with `robolectric`
+# (a mismatch fails loudly with "Path is not a file"). See app/build.gradle.kts.
+robolectricSdk28 = "9-robolectric-4913185-2-i7"
+robolectricSdk33 = "13-robolectric-9030017-i7"
+robolectricSdk34 = "14-robolectric-10818077-i7"
 androidxTestCore = "1.6.1"
 
 [libraries]
+robolectric-android-all-sdk28 = { module = "org.robolectric:android-all-instrumented", version.ref = "robolectricSdk28" }
+robolectric-android-all-sdk33 = { module = "org.robolectric:android-all-instrumented", version.ref = "robolectricSdk33" }
+robolectric-android-all-sdk34 = { module = "org.robolectric:android-all-instrumented", version.ref = "robolectricSdk34" }
 agp = { module = "com.android.tools.build:gradle", version.ref = "agp" }
 kotlin-gradle = { module = "org.jetbrains.kotlin:kotlin-gradle-plugin", version.ref = "kotlin" }
 kotlin-serialization-gradle = { module = "org.jetbrains.kotlin:kotlin-serialization", version.ref = "kotlin" }

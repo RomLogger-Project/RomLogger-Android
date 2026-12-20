@@ -52,6 +52,35 @@ android {
     }
 }
 
+// Robolectric SDK jars are resolved by Gradle (cached by setup-gradle, Gradle's own transient
+// retry) instead of Robolectric's MavenArtifactFetcher downloading them inside the test JVM,
+// which failed CI with IOException at HttpURLConnection (runs 50584288381, 50593014229).
+// With robolectric.dependency.dir set, Robolectric never touches the network.
+// One configuration per SDK: the jars are versions of the same module, so a single
+// configuration would let Gradle's conflict resolution keep only the newest one.
+val robolectricSdkConfigs = listOf(
+    libs.robolectric.android.all.sdk28,
+    libs.robolectric.android.all.sdk33,
+    libs.robolectric.android.all.sdk34,
+).mapIndexed { i, dep ->
+    configurations.create("robolectricSdkJars$i") {
+        isCanBeConsumed = false
+        isCanBeResolved = true
+        isTransitive = false
+    }.also { dependencies.addProvider(it.name, dep) }
+}
+
+val syncRobolectricSdkJars = tasks.register<Sync>("syncRobolectricSdkJars") {
+    from(robolectricSdkConfigs)
+    into(layout.buildDirectory.dir("robolectric-sdk-jars"))
+}
+
+tasks.withType<Test>().configureEach {
+    dependsOn(syncRobolectricSdkJars)
+    inputs.files(syncRobolectricSdkJars).withPropertyName("robolectricSdkJars").withNormalizer(ClasspathNormalizer::class)
+    systemProperty("robolectric.dependency.dir", layout.buildDirectory.dir("robolectric-sdk-jars").get().asFile.absolutePath)
+}
+
 kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
