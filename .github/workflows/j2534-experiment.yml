@@ -1,0 +1,40 @@
+name: j2534-experiment
+
+# Issue #50 research branch only. Synthetic inputs; no vehicle, adapter, secrets or signing keys.
+on:
+  push:
+    branches: ["experiment/**"]
+  pull_request:
+    branches: ["experiment/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: j2534-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  jvm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Core unit tests (product code must stay unchanged and green)
+        run: ./gradlew --no-daemon :core:test
+      - name: J2534 compat tests (synthetic)
+        run: ./gradlew --no-daemon :j2534-compat:test
+      - name: Test summary
+        if: always()
+        run: |
+          for d in core experiments/j2534-compat; do
+            f=$(ls $d/build/test-results/test/*.xml 2>/dev/null | wc -l)
+            t=$(cat $d/build/test-results/test/*.xml 2>/dev/null | grep -o 'tests="[0-9]*"' | head -n 1000 | sed 's/[^0-9]//g' | paste -sd+ | bc 2>/dev/null || echo 0)
+            echo "- $d: $f files, tests=$t" >> "$GITHUB_STEP_SUMMARY"
+          done

@@ -38,3 +38,7 @@ val androidSdkAvailable = System.getenv("ANDROID_HOME") != null ||
 if (androidSdkAvailable || providers.gradleProperty("romlogger.forceApp").isPresent) {
     include(":app")
 }
+
+// Experimental J2534 compatibility research (Issue #50). Pure JVM; not used by :app.
+include(":j2534-compat")
+project(":j2534-compat").projectDir = file("experiments/j2534-compat")
