@@ -27,6 +27,11 @@ object OpenPortProbe {
         val batteryMillivolts: Int?,
         val channelOpenedAndReleased: Boolean,
         val error: String?,
+        /** Step that failed, e.g. "identify:ata" (null on success). */
+        val failedStep: String? = null,
+        /** Last unmatched adapter replies (ASCII, <= 64 chars each, <= 16 entries). */
+        val unmatchedReplies: List<String> = emptyList(),
+        val discardedBytes: Long = 0,
     )
 
     fun run(manager: UsbManager, device: UsbDevice, openChannel: Boolean): Result {
@@ -40,10 +45,10 @@ object OpenPortProbe {
             return Result(layout, null, null, false, "open: ${e.message}").also { log(it) }
         }
         val session = OpenPortSession(io, SystemClock)
-        return try {
-            val id = session.identify()
-            var opened = false
-            var err: String? = null
+        var opened = false
+        var err: String? = null
+        try {
+            session.identify()
             if (openChannel) {
                 try {
                     session.openSsmTransport()
@@ -52,12 +57,22 @@ object OpenPortProbe {
                     err = "channel: ${e.message}"
                 }
             }
-            Result(layout, id.firmware, id.batteryMillivolts, opened, err)
         } catch (e: Exception) {
-            Result(layout, session.identity?.firmware, session.identity?.batteryMillivolts, false, "identify: ${e.message}")
-        } finally {
-            session.close()
-        }.also { log(it) }
+            err = "identify: ${e.message}"
+        }
+        // Snapshot before close(): close sends atc3/ata whose replies are not diagnostic.
+        val diag = session.diagnostics()
+        session.close()
+        return Result(
+            layout = layout,
+            firmware = session.partialFirmware,
+            batteryMillivolts = session.partialBatteryMillivolts,
+            channelOpenedAndReleased = opened,
+            error = err,
+            failedStep = diag.failedStep,
+            unmatchedReplies = diag.recentUnmatched,
+            discardedBytes = diag.discardedBytes,
+        ).also { log(it) }
     }
 
     private fun log(r: Result) = Log.i(TAG, r.toString())

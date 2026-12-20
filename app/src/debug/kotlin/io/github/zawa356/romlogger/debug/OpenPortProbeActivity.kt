@@ -96,6 +96,10 @@ class OpenPortProbeActivity : Activity() {
                 appendLine("open_channel: $openChannel")
                 appendLine("channel_opened_and_released: ${r.channelOpenedAndReleased}")
                 appendLine("error: ${r.error ?: "-"}")
+                appendLine("failed_step: ${r.failedStep ?: "-"}")
+                appendLine("discarded_bytes: ${r.discardedBytes}")
+                appendLine("unmatched_replies (${r.unmatchedReplies.size}):")
+                r.unmatchedReplies.forEachIndexed { i, u -> appendLine("  [$i] $u") }
                 append("result: ${if (r.error == null) "PASS" else "STOPPED"}")
             }
             runOnUiThread { show(lines) }

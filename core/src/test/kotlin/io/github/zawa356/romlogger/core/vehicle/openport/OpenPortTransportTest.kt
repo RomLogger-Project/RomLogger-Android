@@ -347,4 +347,49 @@ class OpenPortTransportTest {
         assertTrue(numbers.all { it in 256..0xFFFF })
         assertEquals(256, numbers[0xFFFF - 256 + 1])
     }
+
+    // ---- bench diagnostics ----
+
+    @Test
+    fun repliesWithoutNumbersAreReportedWithStepAndPartialIdentity() {
+        dev.omitSeq = true
+        val s = OpenPortSession(dev, clock)
+        assertFailsWith<OpenPortException> { s.identify() }
+        assertEquals("identify:ata", s.failedStep)
+        assertEquals("main code version : 1.17.4877", s.partialFirmware, "ari was received before the failure")
+        assertNull(s.partialBatteryMillivolts, "arr without number is not trusted")
+        val d = s.diagnostics()
+        assertEquals(listOf("arr 16 130", "aro"), d.recentUnmatched)
+        assertTrue(dev.lines.none { it.startsWith("ato") || it.startsWith("att") })
+    }
+
+    @Test
+    fun unmatchedListIsBoundedAndSanitised() {
+        val link = OpenPortLink(dev, clock)
+        val junk = StringBuilder()
+        repeat(20) { i -> junk.append("aro ${i + 1}\r\n") }
+        junk.append("ari " + "x".repeat(100) + "\r\n")
+        dev.garbageBeforeNextReply = ascii(junk.toString())
+        link.execute(OpenPortCommand.CloseAll)
+        val u = link.recentUnmatched()
+        assertEquals(OpenPortLink.MAX_UNMATCHED, u.size)
+        assertTrue(u.all { it.length <= OpenPortLink.MAX_UNMATCHED_CHARS && it.all { c -> c.code in 0x20..0x7E } })
+        assertTrue(u.last().startsWith("ari xxx"))
+    }
+
+    @Test
+    fun successfulIdentifyLeavesNoFailedStep() {
+        val s = OpenPortSession(dev, clock)
+        s.openSsmTransport()
+        assertNull(s.failedStep)
+        assertTrue(s.diagnostics().recentUnmatched.isEmpty())
+    }
+
+    @Test
+    fun vehicleVoltageIsReportedAsTheFailedStep() {
+        dev.batteryMillivolts = 12_000
+        val s = OpenPortSession(dev, clock)
+        assertFailsWith<OpenPortException> { s.openSsmTransport() }
+        assertEquals("open:vbatt_too_high", s.failedStep)
+    }
 }

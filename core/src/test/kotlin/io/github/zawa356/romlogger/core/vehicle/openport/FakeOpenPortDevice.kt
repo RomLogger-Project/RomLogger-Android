@@ -41,6 +41,8 @@ class FakeOpenPortDevice(
     var shortWriteNext: Int? = null
     /** Replace the `arr` reply text (without seq handling) for shape tests. */
     var arrReply: ((seq: Int?) -> String)? = null
+    /** Simulate an adapter that does not echo command numbers in its replies. */
+    var omitSeq = false
     /** bulkOut calls made after [unplug]. */
     var writesAfterUnplug = 0
         private set
@@ -164,7 +166,8 @@ class FakeOpenPortDevice(
         emit(byteArrayOf('a'.code.toByte(), 'r'.code.toByte(), ('0'.code + ch).toByte(), (1 + body.size).toByte(), status.toByte()) + body)
     }
 
-    private fun reply(text: String) {
+    private fun reply(raw: String) {
+        val text = if (omitSeq && !raw.startsWith("ari")) raw.substringBeforeLast(' ') else raw
         val verb = text.substring(2, 3)
         if (dropNextReplyFor.peek() == verb) { dropNextReplyFor.poll(); return }
         garbageBeforeNextReply?.let { emit(it); garbageBeforeNextReply = null }
