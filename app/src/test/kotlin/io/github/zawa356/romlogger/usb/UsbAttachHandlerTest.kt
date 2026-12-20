@@ -41,6 +41,19 @@ class UsbAttachHandlerTest {
         assertEquals(UsbAttachState.ATTACHED_UNSUPPORTED, h.state.value)
     }
 
+    @Test fun grantedCurrentOnlyForTheTrackedPermittedDevice() {
+        val h = UsbAttachHandler(ctx)
+        val other = UsbDeviceKey(0x0403, 0x6001)
+        h.onDeviceAttached(key, hasPermission = false) {}
+        org.junit.Assert.assertFalse(h.isGrantedCurrent(key)) // pending: wait for the grant
+        h.onPermissionResult(key, granted = true)
+        assertTrue(h.isGrantedCurrent(key))
+        // A second device attached while the adapter is in use is ignored, not an attach event.
+        h.onDeviceAttached(other, hasPermission = true) {}
+        org.junit.Assert.assertFalse(h.isGrantedCurrent(other))
+        assertTrue(h.isGrantedCurrent(key))
+    }
+
     @Test fun staleAnswerForOtherDeviceIgnored() {
         val h = UsbAttachHandler(ctx)
         h.onDeviceAttached(key, false) {}

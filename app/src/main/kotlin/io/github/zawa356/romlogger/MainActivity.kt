@@ -47,7 +47,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         graph.usbAutoStart // bind attach -> auto start before the first attach intent is handled
-        graph.usbAttach.handleIntent(intent)
+        val attachedGranted = graph.usbAttach.handleIntent(intent)
+        // Cold start by the attach of an already permitted adapter: the scan made "granted" the
+        // baseline, so start explicitly (once). A recreated activity (savedInstanceState) gets
+        // the same launch intent again and must not repeat it; a launcher start never gets here.
+        if (attachedGranted && savedInstanceState == null) graph.usbAutoStart.onAttachIntent(graph.usbAttach.state.value)
         refreshPermissions()
         startElapsedTick()
         if (savedInstanceState == null) maybeAutoPromptPermissions(launchedByUsbAttach = isUsbAttach(intent))
@@ -166,6 +170,6 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        graph.usbAttach.handleIntent(intent)
+        if (graph.usbAttach.handleIntent(intent)) graph.usbAutoStart.onAttachIntent(graph.usbAttach.state.value)
     }
 }

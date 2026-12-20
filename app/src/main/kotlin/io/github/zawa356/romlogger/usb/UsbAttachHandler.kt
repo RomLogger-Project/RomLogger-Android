@@ -70,23 +70,29 @@ class UsbAttachHandler(context: Context) {
         }
     }
 
-    /** Entry point for MainActivity.onCreate/onNewIntent and a detach receiver. */
-    fun handleIntent(intent: Intent?) {
+    /**
+     * Entry point for MainActivity.onCreate/onNewIntent and a detach receiver. Returns true
+     * only for a USB_DEVICE_ATTACHED intent whose device is now the tracked adapter and holds
+     * permission (the caller may then treat it as an explicit attach event).
+     */
+    fun handleIntent(intent: Intent?): Boolean {
         when (intent?.action) {
             UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
                 val dev = IntentCompat.getParcelableExtra(intent, UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
                 if (dev == null) {
                     onNoDevice()
-                    return
+                    return false
                 }
                 val mgr = usbManager
                 if (mgr == null) {
                     onNoDevice()
-                    return
+                    return false
                 }
-                onDeviceAttached(UsbDeviceKey(dev.vendorId, dev.productId), mgr.hasPermission(dev)) {
+                val key = UsbDeviceKey(dev.vendorId, dev.productId)
+                onDeviceAttached(key, mgr.hasPermission(dev)) {
                     requestPermission(mgr, dev)
                 }
+                return isGrantedCurrent(key)
             }
             UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                 val dev = IntentCompat.getParcelableExtra(intent, UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
@@ -94,7 +100,11 @@ class UsbAttachHandler(context: Context) {
             }
             else -> Unit
         }
+        return false
     }
+
+    /** True when [key] is the tracked device and it holds permission. */
+    internal fun isGrantedCurrent(key: UsbDeviceKey): Boolean = _device.value == key && _state.value.isPermissionGranted()
 
     /**
      * Process start (e.g. sticky service restart): adopt an adapter that is already

@@ -173,6 +173,104 @@ class UsbAutoStartControllerTest {
         assertEquals(0, h.starts)
     }
 
+    // --- PR #21 review P1: cold start by the attach intent of an already permitted adapter ---
+
+    @Test fun coldStartByAttachIntentOfPermittedAdapterStartsOnce() = runTest {
+        // AppGraph's scan adopted the permitted adapter, so "granted" is the bind baseline;
+        // MainActivity then passes the explicit attach intent.
+        val h = Harness(this, initialUsb = UsbAttachState.ATTACHED_UNSUPPORTED)
+        runCurrent()
+        assertEquals(0, h.starts)
+        h.c.onAttachIntent(h.usb.value); runCurrent()
+        assertEquals(1, h.starts)
+        assertEquals(listOf(true), h.persistedValues)
+        assertEquals(UsbAutoStartStatus.RunningByUsb, h.c.status.value)
+        h.logger.value = LoggerState.STARTING; runCurrent()
+        h.logger.value = LoggerState.LOGGING; runCurrent()
+        // It is a USB-started run: a detach stops it after the grace time.
+        h.usb.value = UsbAttachState.NONE; runCurrent()
+        h.t.advance(grace)
+        assertEquals(1, h.stops)
+    }
+
+    @Test fun duplicateAttachIntentsStartOnlyOnce() = runTest {
+        val h = Harness(this, initialUsb = UsbAttachState.ATTACHED_UNSUPPORTED)
+        runCurrent()
+        h.c.onAttachIntent(h.usb.value); runCurrent()
+        h.c.onAttachIntent(h.usb.value); runCurrent() // e.g. onNewIntent before the session reports STARTING
+        assertEquals(1, h.starts)
+        h.logger.value = LoggerState.STARTING; runCurrent()
+        h.c.onAttachIntent(h.usb.value); runCurrent()
+        h.logger.value = LoggerState.LOGGING; runCurrent()
+        h.c.onAttachIntent(h.usb.value); runCurrent()
+        assertEquals(1, h.starts)
+    }
+
+    @Test fun warmAttachWithPermissionThenIntentStartsOnce() = runTest {
+        // Process alive: the attach handler goes NONE -> granted (transition) and MainActivity
+        // also passes the intent; only one start may result.
+        val h = Harness(this)
+        runCurrent()
+        h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
+        h.c.onAttachIntent(h.usb.value); runCurrent()
+        assertEquals(1, h.starts)
+    }
+
+    @Test fun unpermittedAttachIntentWaitsForGrantThenStartsOnce() = runTest {
+        val h = Harness(this)
+        runCurrent()
+        h.usb.value = UsbAttachState.PERMISSION_PENDING; runCurrent()
+        h.c.onAttachIntent(h.usb.value); runCurrent()
+        assertEquals(0, h.starts)
+        h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
+        assertEquals(1, h.starts)
+        h.c.onAttachIntent(h.usb.value); runCurrent() // duplicate intent after the grant
+        assertEquals(1, h.starts)
+    }
+
+    @Test fun deniedAttachIntentNeverStarts() = runTest {
+        val h = Harness(this)
+        runCurrent()
+        h.usb.value = UsbAttachState.PERMISSION_DENIED; runCurrent()
+        h.c.onAttachIntent(h.usb.value); runCurrent()
+        assertEquals(0, h.starts)
+    }
+
+    @Test fun attachIntentDoesNotTouchManualRunOrUserStop() = runTest {
+        // Manual run active: the attach intent neither restarts nor takes ownership of it.
+        val m = Harness(this, initialUsb = UsbAttachState.ATTACHED_UNSUPPORTED, initialLogger = LoggerState.LOGGING)
+        runCurrent()
+        m.c.onAttachIntent(m.usb.value); runCurrent()
+        assertEquals(0, m.starts)
+        m.usb.value = UsbAttachState.NONE; runCurrent()
+        m.t.advance(grace * 2)
+        assertEquals(0, m.stops)
+        // After a user stop no attach intent starts a run; a manual start clears that.
+        val u = Harness(this, initialUsb = UsbAttachState.ATTACHED_UNSUPPORTED)
+        u.userStopped = true
+        runCurrent()
+        u.c.onAttachIntent(u.usb.value); runCurrent()
+        assertEquals(0, u.starts)
+        // Disabled auto-start also ignores the intent.
+        val d = Harness(this, enabled = false, initialUsb = UsbAttachState.ATTACHED_UNSUPPORTED)
+        runCurrent()
+        d.c.onAttachIntent(d.usb.value); runCurrent()
+        assertEquals(0, d.starts)
+    }
+
+    @Test fun unreportedStartDoesNotBlockLaterAttach() = runTest {
+        val h = Harness(this, initialUsb = UsbAttachState.ATTACHED_UNSUPPORTED)
+        runCurrent()
+        h.c.onAttachIntent(h.usb.value); runCurrent()
+        assertEquals(1, h.starts)
+        // The service never reported STARTING (e.g. it failed). After the detach grace the
+        // controller has given up the run, and the next attach may try again.
+        h.usb.value = UsbAttachState.NONE; runCurrent()
+        h.t.advance(grace)
+        h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
+        assertEquals(2, h.starts)
+    }
+
     @Test fun stickyRestartWithoutAdapterStopsAfterGrace() = runTest {
         // Process died during a USB-started run; the service restarts it with no adapter.
         val h = Harness(this, persisted = true)

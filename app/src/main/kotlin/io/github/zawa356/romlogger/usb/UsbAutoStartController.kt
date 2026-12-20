@@ -32,8 +32,10 @@ interface StopTimer {
  * USB attach -> measurement start, detach -> delayed stop.
  *
  * Rules (no unconditional boot start, no always-on screen):
- * - Start only on a transition to "permission granted" for an attached device, only when
- *   enabled, only when no run is active and never after a user stop ([userStopped]: the
+ * - Start on a transition to "permission granted" for an attached device, or on an
+ *   explicit USB_DEVICE_ATTACHED intent for an adapter that already holds permission
+ *   ([onAttachIntent]: the cold-start path, where the attached-device scan makes the
+ *   granted state the baseline so no transition follows). Only when enabled, only when no run is active and never after a user stop ([userStopped]: the
  *   remote safety gate relies on that flag, so auto-start does not reset it; only a manual
  *   start does). An already running (manual) run is untouched.
  * - A detach stops the run after [detachGraceMs] only if this controller started it. A
@@ -70,6 +72,12 @@ class UsbAutoStartController(
     private var stopDeadline: Long? = null
     /** Invalidates timer callbacks that belong to a cancelled schedule. */
     private var generation = 0
+    /**
+     * A start was requested in this process and the session has not reported it yet:
+     * duplicate attach events must not request a second start. Cleared when the run
+     * becomes active, on detach (a re-plug may retry) and when the start is refused.
+     */
+    private var startPending = false
 
     /** Collects both inputs. Call once (owner: AppGraph), after the attached-device scan. */
     fun bind(usbState: StateFlow<UsbAttachState>, loggerState: StateFlow<LoggerState>) {
@@ -97,6 +105,7 @@ class UsbAutoStartController(
         val wasActive = loggerActive
         loggerActive = active
         if (active && !wasActive) {
+            startPending = false
             if (_status.value is UsbAutoStartStatus.StartFailed) _status.value = UsbAutoStartStatus.Idle
             // Sticky restart of a USB-started run while the adapter is absent.
             if (startedByUsb && !usbGranted && stopDeadline == null) {
@@ -121,6 +130,20 @@ class UsbAutoStartController(
         _status.value = UsbAutoStartStatus.Idle
     }
 
+    /**
+     * An explicit USB_DEVICE_ATTACHED intent reached the app for the adapter now tracked by
+     * the attach handler ([state] is its state after handling the intent). This is an event,
+     * unlike the baseline taken in [bind]: when the process was cold-started by the attach of
+     * an adapter that already holds permission, the scan in AppGraph has made "granted" the
+     * baseline and no granted transition follows, so this starts the run (once). A plain
+     * launcher start never calls this. A pending permission is handled by [onUsbState].
+     */
+    fun onAttachIntent(state: UsbAttachState) {
+        if (!state.isPermissionGranted()) return
+        usbGranted = true
+        onGranted()
+    }
+
     private fun onGranted() {
         if (stopDeadline != null) {
             cancelPendingStop()
@@ -130,8 +153,9 @@ class UsbAutoStartController(
                 return
             }
         }
-        if (loggerActive || !enabled() || userStopped()) return
+        if (loggerActive || startPending || !enabled() || userStopped()) return
         try {
+            startPending = true
             start()
             // loggerActive is left to the session: if the service fails to start, a later
             // attach can try again. A detach before STARTING still schedules the stop
@@ -141,12 +165,14 @@ class UsbAutoStartController(
             Log.i(TAG, "measurement started by USB attach")
         } catch (e: RuntimeException) {
             // ForegroundServiceStartNotAllowedException (IllegalStateException) etc.
+            startPending = false
             Log.w(TAG, "auto start refused: ${e.javaClass.simpleName}")
             _status.value = UsbAutoStartStatus.StartFailed(e.javaClass.simpleName)
         }
     }
 
     private fun onDetached() {
+        startPending = false
         if (_status.value is UsbAutoStartStatus.StartFailed) _status.value = UsbAutoStartStatus.Idle
         if (!startedByUsb) return
         scheduleStop()
