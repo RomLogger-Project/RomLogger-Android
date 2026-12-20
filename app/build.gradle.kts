@@ -127,14 +127,22 @@ abstract class GenerateLabCaResTask : DefaultTask() {
 // retry) instead of Robolectric's MavenArtifactFetcher downloading them inside the test JVM,
 // which failed CI with IOException at HttpURLConnection (runs 50584288381, 50593014229).
 // With robolectric.dependency.dir set, Robolectric never touches the network.
-val robolectricSdkJars: Configuration by configurations.creating {
-    isCanBeConsumed = false
-    isCanBeResolved = true
-    isTransitive = false
+// One configuration per SDK: the jars are versions of the same module, so a single
+// configuration would let Gradle's conflict resolution keep only the newest one.
+val robolectricSdkConfigs = listOf(
+    libs.robolectric.android.all.sdk28,
+    libs.robolectric.android.all.sdk33,
+    libs.robolectric.android.all.sdk34,
+).mapIndexed { i, dep ->
+    configurations.create("robolectricSdkJars$i") {
+        isCanBeConsumed = false
+        isCanBeResolved = true
+        isTransitive = false
+    }.also { dependencies.addProvider(it.name, dep) }
 }
 
 val syncRobolectricSdkJars = tasks.register<Sync>("syncRobolectricSdkJars") {
-    from(robolectricSdkJars)
+    from(robolectricSdkConfigs)
     into(layout.buildDirectory.dir("robolectric-sdk-jars"))
 }
 
@@ -173,9 +181,6 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.kotlin.test)
     testImplementation(libs.robolectric)
-    robolectricSdkJars(libs.robolectric.android.all.sdk28)
-    robolectricSdkJars(libs.robolectric.android.all.sdk33)
-    robolectricSdkJars(libs.robolectric.android.all.sdk34)
     testImplementation(libs.androidx.test.core)
     testImplementation(libs.coroutines.test)
     testImplementation(libs.work.testing)
