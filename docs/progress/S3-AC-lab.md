@@ -153,7 +153,7 @@ CA は Lab の Caddy `tls internal` ルート（公開鍵側）。SHA-256 指紋
 | 位置権限の拒否（`pm revoke`） | PASS（UI「GNSS:権限なし」と「位置権限なし: GNSS未記録（ECU/IMUは継続）」、`source_state` PERMISSION_DENIED、IMU は継続して全件 ACK）。試験後に `pm grant` で権限を戻した |
 | 位置権限の許可 | PASS（許可していれば GNSS は provider がないことによる UNAVAILABLE になり、権限エラーにはならない） |
 
-所見（要判断）: **Beam Pro は GNSS を持たない**。実車で位置を記録するには、別の手段が必要（GPS 付きの端末、外付け GNSS、fused/network provider の採用など）。network/fused provider は粗い位置しか出さず、現状の実装（GPS_PROVIDER のみ）では使っていない。製品方針として S4 前に判断が必要。
+所見: **Beam Pro は GNSS を持たない**。現状の実装は GPS_PROVIDER のみを使うため、Beam Pro では GNSS が常に UNAVAILABLE になる。利用者の方針で、GNSS 実測は実運用の GPS 付き端末で検証する（下記「次の判断」）。
 
 ## 5. GNSS 送信 OFF / #38
 MOCK（合成 GNSS）で実施。
@@ -170,7 +170,7 @@ MOCK（合成 GNSS）で実施。
 
 ## 2回目の未完了・次の判断
 - A-3: 互換機が `ata` に応答しない。S3-B 側で初期化手順や line state の違いを机上で切り分けるか、KKL 案に切り替えるかを判断する（実機での深追いはしていない）。
-- GNSS: Beam Pro は GPS ハードウェアを持たない。実車で位置を取る手段を S4 の前に決める。
+- GNSS: Beam Pro は GPS ハードウェアを持たない。利用者の方針（2026-12-20 JST）: 実運用で使う GPS 付き端末（利用者呼称「XG」）で GNSS 実測（C-6 の GNSS 部分）を検証する。端末の準備・ADB 接続・試験の許可を得てから実施する（未着手）。
 - N-5: 公開 CA の試験用 Server を用意するまで NOT RUN。
 - P3 候補: #38 の即時 drain が同期エンジンのバックオフに引きずられる（最大で数分）。
 
