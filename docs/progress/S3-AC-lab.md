@@ -152,7 +152,7 @@ CA は Lab の Caddy `tls internal` ルート（公開鍵側）。SHA-256 指紋
 | 位置権限の拒否（`pm revoke`） | PASS（UI「GNSS:権限なし」と「位置権限なし: GNSS未記録（ECU/IMUは継続）」、`source_state` PERMISSION_DENIED、IMU は継続して全件 ACK）。試験後に `pm grant` で権限を戻した |
 | 位置権限の許可 | PASS（許可していれば GNSS は provider がないことによる UNAVAILABLE になり、権限エラーにはならない） |
 
-所見: **Beam Pro は GNSS を持たない**。現状の実装は GPS_PROVIDER のみを使うため、Beam Pro では GNSS が常に UNAVAILABLE になる。利用者の方針で、GNSS 実測は実運用の GPS 付き端末 X10 で S4 に検証する（下記「次の判断」）。
+所見: **Beam Pro は GNSS を持たない**。利用者の指摘（Google マップでは位置が出る）を受けて再調査した結果、権限の問題ではないことを確認した: 端末に GNSS の HAL・システムサービスがなく、LocationManager の provider は passive/network/fused だけ（gps なし）。Google マップの位置は network provider（Wi-Fi 測位、精度 十数 m）から来ている。アプリは位置権限ありのとき UNAVAILABLE「no GPS provider」、権限を外したときは PERMISSION_DENIED と区別して記録しており、権限の判定は正しく動いている。Wi-Fi 測位は車内（Wi-Fi なし）では使えない見込み。現状の実装は GPS_PROVIDER のみを使うため、Beam Pro では GNSS が常に UNAVAILABLE になる。利用者の方針で、GNSS 実測は実運用の GPS 付き端末 X10 で S4 に検証する（下記「次の判断」）。
 
 ## 5. GNSS 送信 OFF / #38
 MOCK（合成 GNSS）で実施。
