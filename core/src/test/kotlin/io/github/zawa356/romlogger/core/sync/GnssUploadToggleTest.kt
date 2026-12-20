@@ -232,6 +232,55 @@ class GnssUploadToggleTest {
         recs.filter { it.channel != ChannelKind.GNSS }.forEach { assertEquals(SyncState.ACKED, state(it)) }
     }
 
+    @Test fun offTappedDuringPendingRecheckIsHonored() {
+        // The tap lands while the send check reads the stored state under the permit.
+        lateinit var g: GnssUploadGate
+        val tapOnce = AtomicBoolean(true)
+        val hooked = object : Spool by sqlite {
+            override fun pendingSubset(recordIds: Collection<String>): Set<String> {
+                val r = sqlite.pendingSubset(recordIds)
+                if (tapOnce.getAndSet(false)) g.request(false)
+                return r
+            }
+        }
+        g = gate(spool = hooked)
+        val api = HookApi(realApi)
+        val recs = listOf(gnss(), ecu(), gnss(), imu())
+        sqlite.append(recs)
+        val e = engine(hooked, g, api)
+        e.runOnce()
+        val gnssIds = recs.filter { it.channel == ChannelKind.GNSS }.map { it.recordId }.toSet()
+        assertTrue(api.posts.isNotEmpty())
+        api.posts.forEach { (_, ids) -> assertTrue(ids.none { it in gnssIds }, "GNSS posted after OFF tap: $ids") }
+        g.commit(false)
+        drain(e)
+        api.posts.forEach { (_, ids) -> assertTrue(ids.none { it in gnssIds }) }
+        recs.filter { it.channel == ChannelKind.GNSS }.forEach { assertEquals(SyncState.LOCAL_ONLY, state(it)) }
+        recs.filter { it.channel != ChannelKind.GNSS }.forEach { assertEquals(SyncState.ACKED, state(it)) }
+    }
+
+    @Test fun scopeChangedDuringPendingRecheckStartsNoPostWithOldTarget() {
+        // Settings change while the send check reads the stored state: no POST with the old scope.
+        var live = settings
+        val changeOnce = AtomicBoolean(true)
+        val hooked = object : Spool by sqlite {
+            override fun pendingSubset(recordIds: Collection<String>): Set<String> {
+                val r = sqlite.pendingSubset(recordIds)
+                if (changeOnce.getAndSet(false)) live = live.copy(vehicleId = uuid())
+                return r
+            }
+        }
+        val g = gate(spool = hooked)
+        val api = HookApi(realApi)
+        val recs = listOf(ecu(), imu())
+        sqlite.append(recs)
+        val e = SyncEngine(hooked, api, { live }, tokens, clock, UuidGenerator, SyncConfig(jitterRatio = 0.0), Random(7), gnssGate = g)
+        assertEquals(SyncCycleResult.PROGRESS, e.runOnce())
+        assertFalse(changeOnce.get(), "hook not reached")
+        assertTrue(api.posts.isEmpty(), "POST started with the old scope: ${api.posts}")
+        recs.forEach { assertEquals(SyncState.PENDING, state(it)) }
+    }
+
     @Test fun offCommitWaitsForInFlightBatch() {
         val g = gate()
         val postStarted = CountDownLatch(1)

@@ -277,6 +277,11 @@ class SyncEngine(
      * Re-check the stored state right before sending: a batch built earlier or an in-memory bisect
      * copy must not (re)send records that meanwhile became ACKED/QUARANTINED/LOCAL_ONLY (e.g. GNSS
      * withheld by an OFF, which must not reappear after ON), nor GNSS while upload is OFF.
+     *
+     * The connection scope and the latest GNSS request are checked again after the DB read and
+     * immediately before the POST, because either may change while waiting for the permit or the
+     * DB. Boundary: once [AgentApi.postBatch] has started, that request is in flight and is not
+     * recalled; a later OFF commit waits for it (the permit) and its ACK is applied as usual.
      */
     private fun postChecked(
         ctx: Ctx,
@@ -286,7 +291,9 @@ class SyncEngine(
         gnssAllowed: Boolean,
     ): Step {
         val stillPending = spool.pendingSubset(fitted.map { it.first.recordId })
-        val ready = fitted.filter { (r, _) -> r.recordId in stillPending && (gnssAllowed || !isGnssObservation(r)) }
+        if (!current(ctx)) return scopeChanged()
+        val gnssNow = gnssAllowed && gnssGate.allowsGnss() // an OFF tapped during the DB read wins
+        val ready = fitted.filter { (r, _) -> r.recordId in stillPending && (gnssNow || !isGnssObservation(r)) }
         if (ready.isEmpty()) return Step.Continue(true)
         val batchId = ids.newId() // new ID for every send; never reused with another body
         val req = WireBatchRequest(batchId = batchId, deviceId = ctx.deviceId, vehicleId = ctx.vehicleId,
