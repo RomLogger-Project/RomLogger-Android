@@ -15,6 +15,8 @@ import java.util.concurrent.TimeUnit
 object SyncScheduler {
     const val PERIODIC_WORK = "romlogger-sync-periodic"
     const val ONE_TIME_WORK = "romlogger-sync-now"
+    /** Marks the one-time drain so [SyncWorker] may retry it while the engine backs off. */
+    const val ONE_TIME_TAG = "romlogger-sync-now-tag"
 
     private val connected: Constraints
         get() = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
@@ -30,9 +32,15 @@ object SyncScheduler {
         requestNow(context)
     }
 
-    /** One-time drain as soon as a network is available (KEEP: no duplicate queueing). */
+    /**
+     * One-time drain as soon as a network is available (KEEP: no duplicate queueing; a
+     * drain already queued or running covers the request). Also called when recording
+     * stops (S3-C finding 3) so leftovers do not wait for the 15 min periodic job; when
+     * offline the network constraint holds it until connectivity returns.
+     */
     fun requestNow(context: Context) {
         val req = OneTimeWorkRequestBuilder<SyncWorker>()
+            .addTag(ONE_TIME_TAG)
             .setConstraints(connected)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .build()
