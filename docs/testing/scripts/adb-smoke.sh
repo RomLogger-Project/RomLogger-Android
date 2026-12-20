@@ -119,6 +119,30 @@ if echo "$LAUNCH" | grep -q "Status: ok" && wait_for exact "設定" 30 >/dev/nul
   record launch PASS "TotalTime=${TOTAL:-?}ms, meter screen shown"
 else
   record launch FAIL "meter screen not found: $(echo "$LAUNCH" | tail -2 | tr '\n' ' ')"
+  # #39: print what was on screen instead, so the intermittent failure can be diagnosed from the job log.
+  {
+    echo "--- launch diagnostics (#39) ---"
+    echo "am start: $(echo "$LAUNCH" | grep -E '^(Status|Activity|LaunchState|TotalTime|WaitTime):' | tr '\n' ' ')"
+    echo "resumed: $(sh_adb dumpsys activity activities | grep -m1 -E 'mResumedActivity|topResumedActivity')"
+    echo "focus: $(sh_adb dumpsys window | grep -m1 mCurrentFocus)"
+    echo "pid: $(app_pid)  crashes: $(crash_count)"
+    if dump_ui; then
+      python3 - "$OUT/ui-last.xml" <<'PY'
+import sys, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception as e:
+    print("ui: unparsable", e); sys.exit(0)
+pk = sorted({n.get("package") or "" for n in root.iter("node")})
+txt = [t for n in root.iter("node") for t in (n.get("text"), n.get("content-desc")) if t][:25]
+print("ui packages:", pk)
+print("ui texts:", txt)
+PY
+    else
+      echo "ui: uiautomator dump failed"
+    fi
+    adb logcat -d -t 80 2>/dev/null | tr -d '\r' | grep -E "AndroidRuntime|ActivityManager|ANR|$PKG" | tail -20
+  } | tee "$OUT/launch-diagnostics.txt"
   screenshot launch-failed
   adb logcat -d > "$OUT/logcat-full.txt" 2>/dev/null
   exit 1
