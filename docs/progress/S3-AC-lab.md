@@ -162,6 +162,22 @@ Server 側 DB の内訳（MOCK のため全て synthetic）: observation ecu/gns
 - 抜き差し: attach でアプリが起動し、USB 自動開始で記録が始まった（OS の確認ダイアログあり）。記録を手動で止め、`force-stop` してから probe を実行した。
 - fw 1.15.4340 は、番号付きコマンドの応答に番号を付けない（reply_numbers_echoed=false）。番号なしの応答を受け入れる #42 の対応で、識別・開閉とも成功した。
 
+### A-3 互換機
+- 目的: 利用者は普段のロギングに互換機を使う予定（純正は別用途）。純正と同じ確認を互換機で行った。
+- 基準: 端末の APK は 8c91965 のまま（sha256 `0053c3925fcba134e03c8c40af4f4877396d7005c696a4e6a504c5892cfbde35`）。OBD 側に何もつながっていないことは利用者が確認済み。
+- USB 列挙（読み取りのみ）: 純正と同じ `0403:CC4D`、manufacturer/product の表示も「Tactrix / OpenPort 2.0」。IF0 CDC Comm（81 intr 16）/ IF1 CDC Data（02/82 bulk 64）。シリアル番号は読んでいない。
+
+| 実行 | failed_step | firmware | pin16_mV | reply_numbers_echoed | stale_replies_dropped | unmatched_replies | channel_opened_and_released | result | 所要時間 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| identify（open_channel=false） | - | main code version : 1.17.4877 | 326 | true | 0 | なし（0件） | false（開閉は要求していない） | PASS | 約0.1秒 |
+| open_channel=true | - | 同上 | 326 | true | 0 | なし（0件） | true | PASS | 約0.1秒 |
+| 抜き差し後の open_channel=true | - | 同上 | 326 | true | 0 | なし（0件） | true | PASS | 約0.1秒 |
+
+- 判定: **PASS**（車両未接続のアダプター単体での識別と、K-line チャネルの開閉・解放）。`att3` は送っておらず、ECU との通信は未検証。
+- クラッシュ: なし（dropbox の data_app_crash/anr 0 件）。discarded_bytes は3回とも 0。
+- 互換機は fw 1.17.4877 を名乗り、応答に番号を付ける（reply_numbers_echoed=true、bisak の実測と同じ形）。純正（fw 1.15.4340、番号なし）とは応答の形が違うが、#42 の transport はどちらでも動いた。
+- 抜き差し: attach で USB 自動開始が働き記録が始まった。記録を手動で止め、`force-stop` してから probe を実行した。
+
 ## 3. N-1〜N-5（debug 限定の利用者導入 CA）
 CA は Lab の Caddy `tls internal` ルート（公開鍵側）。SHA-256 指紋は ~/lab-notes に記録。端末への導入・削除は利用者が手動で行った。
 
@@ -203,7 +219,7 @@ MOCK（合成 GNSS）で実施。
 所見（P3 候補）: #38 の即時 drain は、同期エンジン内部のバックオフが残っていると WorkManager の再試行（1分・2分）まで送信しない。15分待ちは解消しているので、リリースを阻害しない。
 
 ## 2回目の未完了・次の判断
-- A-3: #42（番号なし応答の受け入れ）で、純正と思われる OpenPort 2.0（fw 1.15.4340）の識別と K-line チャネルの開閉が PASS（抜き差し後も PASS）。ECU との通信（`att3`）は S4 の許可待ち。
+- A-3: #42（番号なし応答の受け入れ）で、純正と思われる OpenPort 2.0（fw 1.15.4340）の識別と K-line チャネルの開閉が PASS（抜き差し後も PASS）。互換機（fw 1.17.4877、番号付き応答）でも同じく PASS。ECU との通信（`att3`）は S4 の許可待ち。
 - GNSS: Beam Pro は GPS ハードウェアを持たない。利用者の方針（2026-12-20 JST）: GNSS 実測（C-6 の GNSS 部分）は実運用の GPS 付き端末 X10 で検証する。S3 では X10 接続が対象外のため、S4 の許可後に実施する（未着手）。
 - N-5: 公開 CA の試験用 Server を用意するまで NOT RUN。
 - P3 候補: #38 の即時 drain が同期エンジンのバックオフに引きずられる（最大で数分）。
