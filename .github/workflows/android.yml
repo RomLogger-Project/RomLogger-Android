@@ -56,13 +56,13 @@ jobs:
             echo "- size_bytes: $(stat -c %s "$APK")"
             echo "- sha256: $(sha256sum "$APK" | cut -d' ' -f1)"
             echo '```'
-            "$AAPT2" dump badging "$APK" | grep -E "^(package|sdkVersion|targetSdkVersion|native-code|uses-permission)" || true
-            "$APKSIGNER" verify --print-certs "$APK" | grep -E "Signer #1 certificate (DN|SHA-256)" || true
+            "$AAPT2" dump badging "$APK" | grep -E "^(package|sdkVersion|minSdkVersion|targetSdkVersion|native-code|uses-permission)" || true
+            "$APKSIGNER" verify --print-certs "$APK" 2>&1 | grep -E "certificate (DN|SHA-256)" || echo "apksigner: no certificate lines"
             echo '```'
             if ! "$AAPT2" dump badging "$APK" | grep -q "^native-code"; then
               echo "- abi: no native code (Kotlin/JVM only), installs on any ABI"
             fi
-            echo "- minSdk/targetSdk: see sdkVersion/targetSdkVersion above"
+            echo "- minSdk/targetSdk: see minSdkVersion (or sdkVersion) / targetSdkVersion above"
             echo
             echo "**Notes (debug build, not for distribution)**"
             echo "- Signed with this runner's throwaway debug key. Another CI run may use a different key, so"
