@@ -121,8 +121,14 @@ pin16_mV: …
 open_channel: true|false
 channel_opened_and_released: true|false
 error: -|<理由>
+failed_step: -|identify:ati|identify:atr16|identify:ata|open:atr16|open:vbatt_unreadable|open:vbatt_too_high|open:ato3|open:atf3
+discarded_bytes: <ノイズとして読み飛ばしたバイト数>
+unmatched_replies (<n>):
+  [0] <照合できなかった応答。ASCII のみ・64 文字まで・直近 16 件。バイナリレコードは ch/status/len のみ>
 result: PASS|STOPPED
 ```
+
+`firmware` / `pin16_mV` は途中のステップで失敗しても、受け取れた分を表示する。`unmatched_replies` は番号付きコマンドの応答の形（番号を返さない・別の位置にある等）を確かめるための診断で、プロトコル解釈（番号なし応答の受理など）は Lab で実際の形を見てから変更する（2026-12-20 Lab 2回目で `ata` 応答待ちが失敗したため追加）。
 
 手順と合格基準:
 1. USB 列挙: `layout` が `0403:cc4d`、IF1 CDC data bulk 0x02/0x82 64 B か【未検証】。`no OpenPort 2.0 (0403:cc4d) attached` なら実測 VID/PID を `adb shell dumpsys usb` 等で確認して共有（CC4B=ブートローダー、CC4C=ストレージは意図的に対象外）。

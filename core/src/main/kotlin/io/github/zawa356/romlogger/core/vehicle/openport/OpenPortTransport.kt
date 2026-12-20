@@ -60,6 +60,28 @@ class OpenPortLink(
     var droppedRecords = 0
         private set
 
+    private val unmatched = ArrayDeque<String>()
+
+    /**
+     * The most recent [MAX_UNMATCHED] replies that matched no pending command, as
+     * "verb tokens" (printable ASCII only, each at most [MAX_UNMATCHED_CHARS] chars).
+     * Binary records are summarised as channel/status/length only (no payload).
+     */
+    fun recentUnmatched(): List<String> = unmatched.toList()
+
+    /** Bytes the decoder skipped as noise. */
+    val discardedBytes: Long get() = decoder.discardedBytes
+
+    private fun noteUnmatched(ev: OpenPortEvent) {
+        val text = when (ev) {
+            is OpenPortEvent.Reply -> "ar${ev.verb}${ev.rest}"
+            is OpenPortEvent.Frame -> "record ch=${ev.channel} status=0x%02X len=${ev.body.size}".format(ev.status)
+        }
+        val clean = text.filter { it.code in 0x20..0x7E }.take(MAX_UNMATCHED_CHARS)
+        if (unmatched.size >= MAX_UNMATCHED) unmatched.poll()
+        unmatched.add(clean)
+    }
+
     /** Sends [command] and waits for its reply. Returns the reply; throws on `are`/timeout. */
     fun execute(command: OpenPortCommand, waitMs: Long = defaultWait(command)): OpenPortEvent.Reply {
         val n = if (command.numbered) nextSeq() else 0
@@ -67,15 +89,18 @@ class OpenPortLink(
         val deadline = clock.nowMs() + waitMs
         while (true) {
             val ev = pollEvent(deadline) ?: throw OpenPortException("no reply to ${describe(command)} within ${waitMs}ms")
-            if (ev !is OpenPortEvent.Reply) continue
-            if (command.numbered && ev.trailingNumber != n) { strayReplies++; continue }
+            if (ev !is OpenPortEvent.Reply) {
+                if (ev is OpenPortEvent.Frame && OpenPortKLineRecords.dataOf(ev) == null) noteUnmatched(ev)
+                continue
+            }
+            if (command.numbered && ev.trailingNumber != n) { strayReplies++; noteUnmatched(ev); continue }
             // A late numbered reply of an earlier, timed-out command is not ours.
-            if (!command.numbered && ev.verb == 'e' && ev.tokens.size >= 2) { strayReplies++; continue }
+            if (!command.numbered && ev.verb == 'e' && ev.tokens.size >= 2) { strayReplies++; noteUnmatched(ev); continue }
             if (ev.verb == 'e') {
                 val code = ev.tokens.firstOrNull()?.toIntOrNull()
                 throw OpenPortException("${describe(command)} refused by adapter (J2534 error $code)", code)
             }
-            if (ev.verb != command.replyVerb) { strayReplies++; continue }
+            if (ev.verb != command.replyVerb) { strayReplies++; noteUnmatched(ev); continue }
             return ev
         }
     }
@@ -158,9 +183,20 @@ class OpenPortLink(
     companion object {
         /** Numbers start above 255 so a stray K-line byte never looks like one. */
         const val FIRST_SEQ = 256
+        const val MAX_UNMATCHED = 16
+        const val MAX_UNMATCHED_CHARS = 64
         private const val IN_BUFFER = 4096
     }
 }
+
+/** Bench diagnostics; contains reply text and counters only, never ECU payloads. */
+data class OpenPortDiagnostics(
+    val failedStep: String?,
+    val recentUnmatched: List<String>,
+    val strayReplies: Int,
+    val droppedRecords: Int,
+    val discardedBytes: Long,
+)
 
 /** What the adapter reported before any channel was opened. */
 data class OpenPortIdentity(
@@ -187,13 +223,32 @@ class OpenPortSession(
     var identity: OpenPortIdentity? = null
         private set
 
+    /** Filled step by step during [identify], also when a later step fails. */
+    var partialFirmware: String? = null
+        private set
+    var partialBatteryMillivolts: Int? = null
+        private set
+
+    /** Name of the step that failed last (e.g. "identify:ata"), or null. */
+    var failedStep: String? = null
+        private set
+
+    /** Unmatched replies and noise counters for bench diagnostics (no ECU data). */
+    fun diagnostics(): OpenPortDiagnostics =
+        OpenPortDiagnostics(failedStep, link.recentUnmatched(), link.strayReplies, link.droppedRecords, link.discardedBytes)
+
+    private inline fun <T> step(name: String, block: () -> T): T =
+        try { block() } catch (e: OpenPortException) { failedStep = name; throw e }
+
     /** `\r\n\r\n`, `ati`, `atr 16`, `ata`. Sends nothing towards the vehicle. */
     fun identify(): OpenPortIdentity {
         if (closed) throw OpenPortException("session closed")
-        link.resync()
-        val ari = link.execute(OpenPortCommand.Identify)
-        val mv = readBatteryMillivolts()
-        link.execute(OpenPortCommand.CloseAll)
+        step("identify:resync") { link.resync() }
+        val ari = step("identify:ati") { link.execute(OpenPortCommand.Identify) }
+        partialFirmware = ari.rest.trim()
+        val mv = step("identify:atr16") { readBatteryMillivolts() }
+        partialBatteryMillivolts = mv
+        step("identify:ata") { link.execute(OpenPortCommand.CloseAll) }
         return OpenPortIdentity(ari.rest.trim(), mv).also { identity = it }
     }
 
@@ -208,15 +263,19 @@ class OpenPortSession(
     fun openSsmTransport(): VehicleTransport {
         if (closed) throw OpenPortException("session closed")
         if (identity == null) identify()
-        val mv = readBatteryMillivolts()
-            ?: throw OpenPortException("pin 16 voltage unreadable; refusing to open K-line (adapter-only)")
+        val mv = step("open:atr16") { readBatteryMillivolts() }
+        if (mv == null) {
+            failedStep = "open:vbatt_unreadable"
+            throw OpenPortException("pin 16 voltage unreadable; refusing to open K-line (adapter-only)")
+        }
         if (mv > VEHICLE_ABSENT_MAX_MV) {
+            failedStep = "open:vbatt_too_high"
             throw OpenPortException("pin 16 reads $mv mV: a vehicle may be connected; refusing (adapter-only)")
         }
-        link.execute(OpenPortCommand.OpenSsmKLine)
+        step("open:ato3") { link.execute(OpenPortCommand.OpenSsmKLine) }
         channelOpen = true
         try {
-            link.execute(OpenPortCommand.PassAllFilter)
+            step("open:atf3") { link.execute(OpenPortCommand.PassAllFilter) }
         } catch (e: OpenPortException) {
             releaseChannel()
             throw e
