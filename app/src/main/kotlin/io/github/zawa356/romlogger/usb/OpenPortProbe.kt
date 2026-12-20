@@ -16,6 +16,7 @@ import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortSession
  *    pass-all filter, then release it (`atc3`, `ata`). No SSM request is ever sent.
  *
  * The result holds firmware text, pin 16 mV and the USB layout only (no serial number).
+ * Launched only from the debug-build OpenPortProbeActivity (app/src/debug).
  */
 object OpenPortProbe {
     private const val TAG = "OpenPortProbe"
