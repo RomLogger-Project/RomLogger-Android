@@ -115,8 +115,27 @@ fi
 LAUNCH=$(adb shell am start -W -n $ACT 2>&1 | tr -d '\r')
 echo "$LAUNCH" > "$OUT/launch.txt"
 TOTAL=$(echo "$LAUNCH" | sed -n 's/^TotalTime: //p')
-if echo "$LAUNCH" | grep -q "Status: ok" && wait_for exact "設定" 30 >/dev/null; then
-  record launch PASS "TotalTime=${TOTAL:-?}ms, meter screen shown"
+# The first user launch shows the runtime permission prompt (S2-C) over the meter, one dialog per
+# group (location, then notifications). Deny each one so step 2 runs without permissions as
+# intended; step 5 grants them with `pm grant`. Whether the prompt appears before the first UI
+# dump is timing-dependent, which made launch fail intermittently (#39).
+PROMPTS_DENIED=0
+wait_meter() { # wait_meter <timeout_s>: 0 when the meter is shown
+  local end=$((SECONDS + $1)) pos
+  while [ $SECONDS -lt $end ]; do
+    if dump_ui; then
+      find_node exact "設定" >/dev/null && return 0
+      if pos=$(find_node regex "^Don.t allow$"); then
+        adb shell input tap $pos
+        PROMPTS_DENIED=$((PROMPTS_DENIED + 1))
+      fi
+    fi
+    sleep 1
+  done
+  return 1
+}
+if echo "$LAUNCH" | grep -q "Status: ok" && wait_meter 30; then
+  record launch PASS "TotalTime=${TOTAL:-?}ms, meter screen shown (permission prompts denied: $PROMPTS_DENIED)"
 else
   record launch FAIL "meter screen not found: $(echo "$LAUNCH" | tail -2 | tr '\n' ' ')"
   # #39: print what was on screen instead, so the intermittent failure can be diagnosed from the job log.
