@@ -93,6 +93,21 @@ class AppGraph(context: Context) {
 
     /** Live connection target: URL + token bound to it + assignment, one consistent snapshot. */
     fun connectionScope(): ConnectionScope? = credentials.current()
+
+    /** Pairing enrollment (Issue #27): one exchange, then an atomic switch; refused while recording. */
+    val enrollment: io.github.zawa356.romlogger.core.enrollment.EnrollmentController by lazy {
+        io.github.zawa356.romlogger.core.enrollment.EnrollmentController(
+            io.github.zawa356.romlogger.core.enrollment.OkHttpEnrollmentApi(),
+            { c -> credentials.applyEnrollment(c.baseUrl, c.deviceId, c.vehicleId, c.vehicleDisplayName, c.deviceToken) },
+            isRecording = {
+                session.snapshot.value.loggerState.let {
+                    it == io.github.zawa356.romlogger.core.acquisition.LoggerState.LOGGING ||
+                        it == io.github.zawa356.romlogger.core.acquisition.LoggerState.STARTING
+                }
+            },
+            clock = SystemClock,
+        )
+    }
     val loggerControl: LoggerControl by lazy { ServiceLoggerControl(appContext) }
     val usbAttach: UsbAttachHandler by lazy { UsbAttachHandler(appContext) }
 

@@ -36,6 +36,7 @@ class SharedPrefsSettingsRepository(
         private const val K_SERVER = "server_base_url"
         private const val K_DEVICE = "device_id"
         private const val K_VEHICLE = "vehicle_id"
+        private const val K_VEHICLE_NAME = "vehicle_display_name"
         private const val K_RETENTION = "acked_retention_days"
         private const val K_MAX_ACKED = "max_acked_bytes"
         private const val K_MIN_FREE = "min_free_bytes_warning"
@@ -51,6 +52,7 @@ class SharedPrefsSettingsRepository(
                 serverBaseUrl = p.getString(K_SERVER, d.serverBaseUrl),
                 deviceId = p.getString(K_DEVICE, d.deviceId),
                 vehicleId = p.getString(K_VEHICLE, d.vehicleId),
+                vehicleDisplayName = p.getString(K_VEHICLE_NAME, d.vehicleDisplayName),
                 ackedRetentionDays = p.safeInt(K_RETENTION, d.ackedRetentionDays),
                 maxAckedBytes = p.safeLong(K_MAX_ACKED, d.maxAckedBytes),
                 minFreeBytesWarning = p.safeLong(K_MIN_FREE, d.minFreeBytesWarning),
@@ -70,6 +72,7 @@ class SharedPrefsSettingsRepository(
                 .putString(K_SERVER, s.serverBaseUrl)
                 .putString(K_DEVICE, s.deviceId)
                 .putString(K_VEHICLE, s.vehicleId)
+                .putString(K_VEHICLE_NAME, s.vehicleDisplayName)
                 .putInt(K_RETENTION, s.ackedRetentionDays)
                 .putLong(K_MAX_ACKED, s.maxAckedBytes)
                 .putLong(K_MIN_FREE, s.minFreeBytesWarning)

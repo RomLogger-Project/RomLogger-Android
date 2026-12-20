@@ -7,6 +7,8 @@ data class AppSettings(
     /** Server-issued UUIDs; null until provisioned. */
     val deviceId: String? = null,
     val vehicleId: String? = null,
+    /** Vehicle name returned by pairing enrollment (display only; null for manual setup). */
+    val vehicleDisplayName: String? = null,
     val ackedRetentionDays: Int = 7,
     val maxAckedBytes: Long = 512L * 1024 * 1024,
     val minFreeBytesWarning: Long = 200L * 1024 * 1024,

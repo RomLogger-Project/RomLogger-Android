@@ -28,7 +28,38 @@ class ScopedCredentials(
         val origin = ConnectionScopes.originOf(newSettings.serverBaseUrl)
         val boundOrigin = tokens.getBoundToken()?.origin
         if (boundOrigin != null && boundOrigin != origin) tokens.setToken(null)
-        settings.update { newSettings }
+        val cur = settings.settings.value
+        // A vehicle name only describes the enrolled assignment: drop it when the assignment
+        // is changed by hand (developer settings), unless the caller set a new one itself.
+        val assignmentChanged = ConnectionScopes.originOf(cur.serverBaseUrl) != origin ||
+            cur.deviceId != newSettings.deviceId || cur.vehicleId != newSettings.vehicleId
+        val next = if (assignmentChanged && newSettings.vehicleDisplayName == cur.vehicleDisplayName) {
+            newSettings.copy(vehicleDisplayName = null)
+        } else newSettings
+        settings.update { next }
+    }
+
+    /**
+     * Switches to credentials obtained by pairing enrollment as one step under the same lock
+     * as [current]. Order: old token cleared -> new URL/IDs/name published -> new token bound
+     * to the new origin. A process kill in between leaves "not configured" (nothing is sent),
+     * never the new IDs with the old token or the old IDs with the new token.
+     * Existing runs keep their stored assignment (nothing is re-attributed).
+     */
+    fun applyEnrollment(
+        baseUrl: String,
+        deviceId: String,
+        vehicleId: String,
+        vehicleDisplayName: String,
+        token: String,
+    ) = synchronized(lock) {
+        val origin = requireNotNull(ConnectionScopes.originOf(baseUrl)) { "unparseable base URL" }
+        require(token.isNotEmpty()) { "empty token" }
+        tokens.setTokenFor(null, null)
+        settings.update {
+            it.copy(serverBaseUrl = baseUrl, deviceId = deviceId, vehicleId = vehicleId, vehicleDisplayName = vehicleDisplayName)
+        }
+        tokens.setTokenFor(token, origin)
     }
 
     fun current(): ConnectionScope? = synchronized(lock) {

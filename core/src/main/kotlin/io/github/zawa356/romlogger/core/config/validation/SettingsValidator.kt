@@ -16,6 +16,7 @@ data class SettingsLimits(
     val gnssHz: ClosedFloatingPointRange<Double> = 0.2..10.0,
     val imuHz: ClosedFloatingPointRange<Double> = 1.0..100.0,
     val maxUrlLength: Int = 2048,
+    val maxVehicleNameLength: Int = 100,
 )
 
 /**
@@ -29,6 +30,11 @@ class SettingsValidator(private val limits: SettingsLimits = SettingsLimits()) {
         s.serverBaseUrl?.let { url -> serverUrlProblem(url)?.let { out += ValidationIssue(INVALID_SERVER_URL, "serverBaseUrl", it) } }
         if (s.deviceId != null && !isUuid(s.deviceId)) out += ValidationIssue(INVALID_UUID, "deviceId", "deviceId must be a lowercase UUID")
         if (s.vehicleId != null && !isUuid(s.vehicleId)) out += ValidationIssue(INVALID_UUID, "vehicleId", "vehicleId must be a lowercase UUID")
+        s.vehicleDisplayName?.let { n ->
+            if (n.isBlank() || n.length > limits.maxVehicleNameLength || n.any { it.isISOControl() }) {
+                out += ValidationIssue(INVALID_NAME, "vehicleDisplayName", "vehicle name must be 1..${limits.maxVehicleNameLength} printable characters")
+            }
+        }
         if (s.ackedRetentionDays !in limits.retentionDays) {
             out += ValidationIssue(OUT_OF_RANGE, "ackedRetentionDays", "retention must be ${limits.retentionDays.first}..${limits.retentionDays.last} days")
         }
@@ -86,5 +92,6 @@ class SettingsValidator(private val limits: SettingsLimits = SettingsLimits()) {
         const val OUT_OF_RANGE = "OUT_OF_RANGE"
         const val INVALID_ID = "INVALID_ID"
         const val UNSUPPORTED_MODE = "UNSUPPORTED_MODE"
+        const val INVALID_NAME = "INVALID_NAME"
     }
 }

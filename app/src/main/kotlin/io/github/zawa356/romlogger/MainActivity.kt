@@ -85,6 +85,11 @@ class MainActivity : ComponentActivity() {
         )
         // Only "configured or not" reaches the UI, never the token itself.
         val tokenConfigured = MutableStateFlow(graph.tokenStore.getToken() != null)
+        // Issue #27: enrollment state for settings (never the code or token).
+        val enrollmentUi: StateFlow<io.github.zawa356.romlogger.ui.EnrollmentUi> =
+            combine(graph.enrollment.state, settingsFlow, tokenConfigured) { st, s, _ ->
+                io.github.zawa356.romlogger.ui.EnrollmentUi(st, s.vehicleDisplayName, graph.connectionScope() != null)
+            }.stateIn(lifecycleScope, SharingStarted.Eagerly, io.github.zawa356.romlogger.ui.EnrollmentUi())
 
         setContent {
             RomLoggerRoot(
@@ -108,6 +113,12 @@ class MainActivity : ComponentActivity() {
                         graph.loggerControl.requestStart()
                     },
                     onStop = { graph.loggingStoppedByUser = true; graph.loggerControl.requestStop() },
+                    onEnroll = { url, code ->
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            graph.enrollment.submit(url, code)
+                            tokenConfigured.value = graph.tokenStore.getToken() != null
+                        }
+                    },
                 ),
                 runtime = runtimeUi,
                 runtimeCallbacks = RuntimeCallbacks(
@@ -115,6 +126,7 @@ class MainActivity : ComponentActivity() {
                     onOpenAppSettings = { startActivity(PermissionSnapshot.appSettingsIntent(this)) },
                     onSetUsbAutoStart = { graph.runtimePrefs.setUsbAutoStart(it) },
                 ),
+                enrollment = enrollmentUi,
             )
         }
     }

@@ -75,6 +75,8 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
     runtime: RuntimeUi = RuntimeUi(),
     runtimeCallbacks: RuntimeCallbacks = RuntimeCallbacks(),
+    enrollment: EnrollmentUi = EnrollmentUi(),
+    enrollmentCallbacks: EnrollmentCallbacks = EnrollmentCallbacks(),
 ) {
     val initial = remember(settings) { SettingsForm.fromSettings(settings) }
     var url by remember(settings) { mutableStateOf(initial.serverBaseUrl) }
@@ -87,6 +89,8 @@ fun SettingsScreen(
     var message by remember { mutableStateOf<String?>(null) }
     var token by remember { mutableStateOf("") }
     var tokenMessage by remember { mutableStateOf<String?>(null) }
+    var showAdvanced by remember { mutableStateOf(false) }
+    val logging = loggerState == LoggerState.LOGGING || loggerState == LoggerState.STARTING
 
     Column(
         modifier.fillMaxSize().background(MeterColors.Background).verticalScroll(rememberScrollState()).padding(16.dp),
@@ -100,7 +104,6 @@ fun SettingsScreen(
         SectionTitle("記録")
         Text("状態: ${loggerLabel(loggerState)}", color = loggerColor(loggerState))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            val logging = loggerState == LoggerState.LOGGING || loggerState == LoggerState.STARTING
             Button(onClick = onStart, enabled = !logging) { Text("記録開始") }
             OutlinedButton(onClick = onStop, enabled = logging) { Text("記録停止") }
         }
@@ -108,11 +111,10 @@ fun SettingsScreen(
         SectionTitle("権限・USB")
         RuntimeSection(runtime, runtimeCallbacks)
 
-        SectionTitle("Server")
-        OutlinedTextField(url, { url = it }, label = { Text("Server URL (https://...)") }, singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(device, { device = it }, label = { Text("端末ID (UUID)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(vehicle, { vehicle = it }, label = { Text("車両ID (UUID)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        SectionTitle("端末登録")
+        EnrollmentSection(enrollment, settings.serverBaseUrl, logging, enrollmentCallbacks)
+
+        SectionTitle("データ保持")
         OutlinedTextField(days, { days = it }, label = { Text("ACK済みデータ保持日数") }, singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
 
@@ -138,23 +140,41 @@ fun SettingsScreen(
         for (e in errors) Text("・$e", color = MeterColors.Warn)
         message?.let { Text(it, color = MeterColors.Ok) }
 
-        SectionTitle("端末トークン")
-        Text(if (tokenConfigured) "トークン: 設定済み（表示しません）" else "トークン: 未設定",
-            color = if (tokenConfigured) MeterColors.Ok else MeterColors.Caution)
-        OutlinedTextField(token, { token = it }, label = { Text("新しいトークン（上書き）") }, singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-            modifier = Modifier.fillMaxWidth())
-        Button(onClick = {
-            val err = SettingsForm.tokenError(token)
-            if (err == null) {
-                onSaveToken(token)
-                token = ""
-                tokenMessage = "トークンを保存しました"
-            } else {
-                tokenMessage = err
-            }
-        }) { Text("トークンを保存") }
-        tokenMessage?.let { Text(it, color = MeterColors.Dim) }
+        TextButton(onClick = { showAdvanced = !showAdvanced }) {
+            Text(if (showAdvanced) "▼ 開発者向け詳細設定（手動接続）" else "▶ 開発者向け詳細設定（手動接続）", fontSize = 16.sp)
+        }
+        if (showAdvanced) {
+            Text("通常はペアリングコードで登録してください。手動の値は下の「手動接続設定を保存」で保存されます（検証エラーは上に表示）。", color = MeterColors.Dim, fontSize = 13.sp)
+            OutlinedTextField(url, { url = it }, label = { Text("Server URL（手動）") }, singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(device, { device = it }, label = { Text("端末ID (UUID)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(vehicle, { vehicle = it }, label = { Text("車両ID (UUID)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            Button(onClick = {
+                val input = SettingsFormInput(url, device, vehicle, days, presetId, profileId)
+                when (val r = SettingsForm.validate(input, settings)) {
+                    is SettingsFormResult.Valid -> { errors = emptyList(); message = "保存しました"; onSaveSettings(r.settings) }
+                    is SettingsFormResult.Invalid -> { errors = r.errors; message = null }
+                }
+            }) { Text("手動接続設定を保存") }
+
+            SectionTitle("端末トークン")
+            Text(if (tokenConfigured) "トークン: 設定済み（表示しません）" else "トークン: 未設定",
+                color = if (tokenConfigured) MeterColors.Ok else MeterColors.Caution)
+            OutlinedTextField(token, { token = it }, label = { Text("新しいトークン（上書き）") }, singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                modifier = Modifier.fillMaxWidth())
+            Button(onClick = {
+                val err = SettingsForm.tokenError(token)
+                if (err == null) {
+                    onSaveToken(token)
+                    token = ""
+                    tokenMessage = "トークンを保存しました"
+                } else {
+                    tokenMessage = err
+                }
+            }) { Text("トークンを保存") }
+            tokenMessage?.let { Text(it, color = MeterColors.Dim) }
+        }
     }
 }
