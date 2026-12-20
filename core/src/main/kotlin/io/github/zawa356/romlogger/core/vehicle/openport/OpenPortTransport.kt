@@ -31,6 +31,15 @@ data class OpenPortTimeouts(
  * Command/reply engine over [UsbBulkIo]: numbers commands, matches replies by number,
  * keeps K-line data records that arrive in between.
  *
+ * Reply numbering: firmware 1.17 (public notes) echoes the command number at the end of a
+ * numbered reply; a compatible adapter on firmware 1.15 (Lab, 2026-12-20) does not
+ * (`arr 16 283`, `aro`). The token count tells the two apart ([OpenPortCommand.replyArgs]).
+ * A numbered reply must carry the number just sent. An unnumbered reply is accepted for
+ * the single outstanding command only while the adapter has never numbered a reply on
+ * this link; after one matching numbered reply, unnumbered replies are stray.
+ * Before each command the link drops replies already received (late answers of an
+ * earlier, timed-out command), so an unnumbered late reply is not taken as the new one.
+ *
  * Not thread-safe: every call, including [OpenPortSession.close], must come from the one
  * owner thread (the polling loop). A USB-detach handler on another thread must not call
  * close(); the owner notices the detach through failed transfers.
@@ -62,6 +71,14 @@ class OpenPortLink(
 
     private val unmatched = ArrayDeque<String>()
 
+    /** True once the adapter answered with a matching command number on this link. */
+    var adapterNumbersReplies = false
+        private set
+
+    /** Replies dropped before sending a command because nothing was waiting for them. */
+    var staleRepliesDropped = 0
+        private set
+
     /**
      * The most recent [MAX_UNMATCHED] replies that matched no pending command, as
      * "verb tokens" (printable ASCII only, each at most [MAX_UNMATCHED_CHARS] chars).
@@ -85,6 +102,7 @@ class OpenPortLink(
     /** Sends [command] and waits for its reply. Returns the reply; throws on `are`/timeout. */
     fun execute(command: OpenPortCommand, waitMs: Long = defaultWait(command)): OpenPortEvent.Reply {
         val n = if (command.numbered) nextSeq() else 0
+        dropStaleReplies()
         send(command.toBytes(n))
         val deadline = clock.nowMs() + waitMs
         while (true) {
@@ -93,7 +111,7 @@ class OpenPortLink(
                 if (ev is OpenPortEvent.Frame && OpenPortKLineRecords.dataOf(ev) == null) noteUnmatched(ev)
                 continue
             }
-            if (command.numbered && ev.trailingNumber != n) { strayReplies++; noteUnmatched(ev); continue }
+            if (command.numbered && !isReplyTo(command, n, ev)) { strayReplies++; noteUnmatched(ev); continue }
             // A late numbered reply of an earlier, timed-out command is not ours.
             if (!command.numbered && ev.verb == 'e' && ev.tokens.size >= 2) { strayReplies++; noteUnmatched(ev); continue }
             if (ev.verb == 'e') {
@@ -102,6 +120,49 @@ class OpenPortLink(
             }
             if (ev.verb != command.replyVerb) { strayReplies++; noteUnmatched(ev); continue }
             return ev
+        }
+    }
+
+    /**
+     * Whether [ev] answers numbered [command] sent as [n]: the expected verb (or `are`) with
+     * either exactly its arguments plus `n`, or exactly its arguments and no number while
+     * the adapter has not shown that it numbers replies.
+     */
+    private fun isReplyTo(command: OpenPortCommand, n: Int, ev: OpenPortEvent.Reply): Boolean {
+        val args = when (ev.verb) {
+            'e' -> 1
+            command.replyVerb -> command.replyArgs
+            else -> return false
+        }
+        return when (ev.tokens.size) {
+            args + 1 -> (ev.tokens.last().toIntOrNull() == n).also { if (it) adapterNumbersReplies = true }
+            args -> !adapterNumbersReplies
+            else -> false
+        }
+    }
+
+    /**
+     * Reads whatever already arrived (bounded) and drops its replies; K-line data records
+     * are kept as usual. Called right before each command is sent.
+     */
+    private fun dropStaleReplies() {
+        var reads = 0
+        while (true) {
+            while (true) {
+                val ev = takeDecoded() ?: break
+                when (ev) {
+                    is OpenPortEvent.Reply -> { staleRepliesDropped++; strayReplies++; noteUnmatched(ev) }
+                    is OpenPortEvent.Frame -> if (OpenPortKLineRecords.dataOf(ev) == null) noteUnmatched(ev)
+                }
+            }
+            if (gone) throw OpenPortException("adapter disconnected")
+            if (reads++ >= MAX_DRAIN_READS) return
+            val got = io.bulkIn(inBuf, DRAIN_READ_MS)
+            when {
+                got < 0 -> { gone = true; throw OpenPortException("adapter disconnected") }
+                got == 0 -> return
+                else -> decoder.feed(inBuf, 0, got)
+            }
         }
     }
 
@@ -137,13 +198,7 @@ class OpenPortLink(
     private fun pollEvent(deadline: Long, atLeastOnce: Boolean = false): OpenPortEvent? {
         var polled = false
         while (true) {
-            decoder.next()?.let { ev ->
-                if (ev is OpenPortEvent.Frame) {
-                    val data = OpenPortKLineRecords.dataOf(ev)
-                    if (data == null) droppedRecords++ else data.forEach { kLineData.add(it) }
-                }
-                return ev
-            }
+            takeDecoded()?.let { return it }
             if (gone) throw OpenPortException("adapter disconnected")
             val remaining = deadline - clock.nowMs()
             if (remaining <= 0 && (polled || !atLeastOnce)) return null
@@ -154,6 +209,16 @@ class OpenPortLink(
                 n > 0 -> decoder.feed(inBuf, 0, n)
             }
         }
+    }
+
+    /** Next decoded event; K-line data records are buffered, others counted. */
+    private fun takeDecoded(): OpenPortEvent? {
+        val ev = decoder.next() ?: return null
+        if (ev is OpenPortEvent.Frame) {
+            val data = OpenPortKLineRecords.dataOf(ev)
+            if (data == null) droppedRecords++ else data.forEach { kLineData.add(it) }
+        }
+        return ev
     }
 
     private fun send(bytes: ByteArray) {
@@ -185,6 +250,9 @@ class OpenPortLink(
         const val FIRST_SEQ = 256
         const val MAX_UNMATCHED = 16
         const val MAX_UNMATCHED_CHARS = 64
+        /** Bulk reads per pre-command drain (64 B each) and their timeout. */
+        private const val MAX_DRAIN_READS = 16
+        private const val DRAIN_READ_MS = 1
         private const val IN_BUFFER = 4096
     }
 }
@@ -196,6 +264,10 @@ data class OpenPortDiagnostics(
     val strayReplies: Int,
     val droppedRecords: Int,
     val discardedBytes: Long,
+    /** The adapter echoed a command number at least once (false: none seen yet, e.g. fw 1.15). */
+    val adapterNumbersReplies: Boolean = false,
+    /** Replies that were already waiting before a command and were dropped. */
+    val staleRepliesDropped: Int = 0,
 )
 
 /** What the adapter reported before any channel was opened. */
@@ -235,7 +307,10 @@ class OpenPortSession(
 
     /** Unmatched replies and noise counters for bench diagnostics (no ECU data). */
     fun diagnostics(): OpenPortDiagnostics =
-        OpenPortDiagnostics(failedStep, link.recentUnmatched(), link.strayReplies, link.droppedRecords, link.discardedBytes)
+        OpenPortDiagnostics(
+            failedStep, link.recentUnmatched(), link.strayReplies, link.droppedRecords, link.discardedBytes,
+            link.adapterNumbersReplies, link.staleRepliesDropped,
+        )
 
     private inline fun <T> step(name: String, block: () -> T): T =
         try { block() } catch (e: OpenPortException) { failedStep = name; throw e }
@@ -285,8 +360,9 @@ class OpenPortSession(
     }
 
     /**
-     * Pin 16 voltage from `arr 16 <mV> <seq>`, or null if the reply has any other shape or
-     * an implausible value (the caller then refuses to open the channel).
+     * Pin 16 voltage from `arr 16 <mV> [<seq>]`, or null if the reply has any other shape or
+     * an implausible value (the caller then refuses to open the channel). The link has
+     * already checked the token count and the number, if any.
      */
     private fun readBatteryMillivolts(): Int? {
         val arr = try {
@@ -296,7 +372,7 @@ class OpenPortSession(
             return null
         }
         val t = arr.tokens
-        if (t.size != 3 || t[0] != OpenPortCommand.PIN_VBATT.toString()) return null
+        if (t.size !in 2..3 || t[0] != OpenPortCommand.PIN_VBATT.toString()) return null
         return t[1].toIntOrNull()?.takeIf { it in 0..MAX_PLAUSIBLE_MV }
     }
 

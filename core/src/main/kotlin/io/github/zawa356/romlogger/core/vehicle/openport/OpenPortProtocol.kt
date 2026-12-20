@@ -26,6 +26,12 @@ sealed class OpenPortCommand {
     /** Expected reply verb letter ('o' = aro, 'i' = ari, 'r' = arr). */
     internal abstract val replyVerb: Char
     internal abstract val numbered: Boolean
+
+    /**
+     * Tokens of the success reply before the optional trailing command number
+     * (`aro [n]` = 0, `arr 16 <mV> [n]` = 2, `arf3 0 [n]` = 2). Unused when not [numbered].
+     */
+    internal open val replyArgs: Int = 0
     internal abstract fun line(seq: Int): String
     internal open fun payload(): ByteArray = EMPTY
 
@@ -46,6 +52,7 @@ sealed class OpenPortCommand {
     data object ReadBatteryVoltage : OpenPortCommand() {
         override val replyVerb = 'r'
         override val numbered = true
+        override val replyArgs = 2
         override fun line(seq: Int) = "atr $PIN_VBATT $seq"
     }
 
@@ -67,6 +74,7 @@ sealed class OpenPortCommand {
     data object PassAllFilter : OpenPortCommand() {
         override val replyVerb = 'f'
         override val numbered = true
+        override val replyArgs = 2
         override fun line(seq: Int) = "atf$CHANNEL_ISO9141 $FILTER_PASS 0 1 $seq"
         override fun payload() = byteArrayOf(0x00, 0x00)
     }
@@ -120,7 +128,7 @@ sealed interface OpenPortEvent {
     data class Reply(val verb: Char, val rest: String) : OpenPortEvent {
         val tokens: List<String> get() = rest.trim().split(' ').filter { it.isNotEmpty() }
 
-        /** Trailing sequence number, when the last token is a plain decimal. */
+        /** Last token as a decimal, if it is one (it is only the command number when the token count says so). */
         val trailingNumber: Int? get() = tokens.lastOrNull()?.toIntOrNull()
     }
 

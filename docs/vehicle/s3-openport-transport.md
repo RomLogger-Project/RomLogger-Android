@@ -11,7 +11,7 @@
 
 - `core/vehicle/openport/` に OpenPort 2.0 の**ホスト側プロトコルを Kotlin で独自実装**した【実装済】。送れるアダプタコマンドは 7 種（`ati` / `atr 16` / `ata` / `ato3 4608 4800 0` / `atf3 1 0 1`＋pass-all / `atc3` / `att3`＋読取専用 SSM 要求）に**構造的に限定**し、ファームウェア更新・電圧設定・K-line init・定期送信・設定書込みは組み立てる手段がない。
 - `att3` の中身は既存の SSM allowlist（`0xBF` 追加データなし / `0xA8` 単発応答・1〜84 アドレス）を**コマンド生成時と transport の write 時の二重に**再検査する。
-- **車両未接続を確認できないと K-line チャネルを開かない**。`ato3` の直前に毎回 `atr 16` を読み直し、応答が `arr 16 <mV> <seq>` の形でない・値が不自然・3,000 mV 超のいずれかなら拒否する。車両接続用のモードは実装しておらず（S4 の許可後に追加）、S3 の承認範囲を transport 側で強制する。
+- **車両未接続を確認できないと K-line チャネルを開かない**。`ato3` の直前に毎回 `atr 16` を読み直し、応答が `arr 16 <mV> [<seq>]` の形でない・値が不自然・3,000 mV 超のいずれかなら拒否する。車両接続用のモードは実装しておらず（S4 の許可後に追加）、S3 の承認範囲を transport 側で強制する。
 - USB `0403:CC4D` だけを OpenPort として扱う。`CC4B`（ブートローダー）と `CC4C`（SD カード時のストレージ）は公開資料上別モードのため UNKNOWN（fail closed）にした（S2 で OPENPORT2 扱いだったのを変更）。
 - adapter registry は **OpenPort を引き続き UNSUPPORTED** とし、アプリの ECU 取得には配線していない（既定 MOCK を維持、実車通信は S4 の別許可待ち）。S3-A のベンチ確認用に `app/usb/OpenPortProbe` を用意した（§5）。
 - 試験は自作の合成アダプタ（`FakeOpenPortDevice`）と合成 SSM ECU で、入出力・境界・タイムアウト・抜去・短い応答・エコー・再接続を確認【実装済】。**実機・互換機での動作は未検証**。
@@ -35,7 +35,7 @@
 | F1 | USB: CDC-ACM、IF1 = CDC data、bulk OUT 0x02 / IN 0x82、64 B | bisak §1 [V]、roffe §1 | `BulkPipeSelector`、`AndroidUsbBulkIo` |
 | F2 | ホスト→アダプタは `at<verb>[<ch>] <args> <seq>\r\n`、payload は**同じ write** に続ける | bisak §2 [V] | `OpenPortCommand.toBytes`、`OpenPortLink.send` |
 | F3 | 応答 `ar<letter> ...\r\n` とバイナリ `'a''r'<digit><len><status><body>` が混在、byte2 が数字ならバイナリ | bisak §2 [V]、roffe §4 | `OpenPortStreamDecoder` |
-| F4 | 番号付きコマンドの応答は末尾に同じ番号。`ati` は番号なし。未知コマンドは無応答 | bisak §3 [V] | `OpenPortLink.execute`（番号 256〜0xFFFF で一致確認、不一致は破棄） |
+| F4 | 番号付きコマンドの応答は末尾に同じ番号。`ati` は番号なし。未知コマンドは無応答 | bisak §3 [V] | `OpenPortLink.execute`（番号 256〜0xFFFF で一致確認、不一致は破棄）。番号なし応答は F15 |
 | F5 | `are <J2534 code>` は失敗（9 = ERR_TIMEOUT、20 = 使用中 等） | bisak §6 [V] | `OpenPortException.j2534Error` |
 | F6 | ISO 9141 は channel 3（K, pin 7）。`ato3 <flags> <baud> 0`、第4引数は無視 | bisak §4–5 [V] | `OpenSsmKLine` |
 | F7 | flags 0x200 = ISO9141_NO_CHECKSUM（アダプタがチェックサムを付けない）、0x1000 = K_LINE_ONLY | bisak §5・§7.9（`ato3 4608 …`、`ato3 4096 …` の実例）[V]。0x200 の意味は J2534 規格値 | `CONNECT_FLAGS = 4608` |
@@ -43,9 +43,10 @@
 | F9 | `att<ch> <len> <txflags> <budget_us> <seq>` + payload。budget 0 は即タイムアウト、DLL 既定は 1 s | bisak §4 [V/P]、roffe §4 | `TransmitSsm`（1,000,000 µs） |
 | F10 | K-line 受信レコード: status 0x00 はデータ（timestamp なし）、0x80/0x40 は 4 B timestamp のみ、0x20 はループバック、0x10 は送信通知 | bisak §7.9 **[P]（エコーは実測、受信フレームは未実測）** | `OpenPortKLineRecords.dataOf`: 実機で確認できるまで **status がちょうど 0x00 のレコードだけ**をデータとし、それ以外（未知ビット・本体付き END を含む）は破棄して計数 |
 | F11 | LOOPBACK 既定 off ではエコーなし | bisak §7.9 [V] | `ats` を送らない（エコーが来ても破棄、`SsmExchanger` もエコー除去可） |
-| F12 | `atr 16` → `arr 16 <mV> <seq>`（bisak §3 の実例 `atr 16 3 -> arr 16 108 3`）。USB 給電のみで 130–152 mV | bisak §3・§8.2 [V] | 車両未接続判定（3,000 mV 以下）。形が違えば読めない扱い |
+| F12 | `atr 16` → `arr 16 <mV> <seq>`（fw 1.15 互換機は `<seq>` なし、F15）（bisak §3 の実例 `atr 16 3 -> arr 16 108 3`）。USB 給電のみで 130–152 mV | bisak §3・§8.2 [V] | 車両未接続判定（3,000 mV 以下）。形が違えば読めない扱い |
 | F13 | `ata` は全チャネルを閉じ出力を off にする | bisak §4 [V] | 開始時・終了時 |
 | F14 | `atx` はブートローダー（フラッシュ消去につながる）、`atv`/`atp` は電圧・アプリサービス | bisak §4・§12、roffe §4 | **生成不能**（`commandSetIsClosed` 試験で固定） |
+| F15 | 互換機 fw `main code version : 1.15.4340` は `atr`/`ata` の応答に番号を付けない（`arr 16 283`、`aro`）。`ari` は同じ形 | Lab A-3 再実行（診断版、2026-12-20、`docs/progress/S3-AC-lab.md`）[実測] | 番号の有無は語数で判定（`OpenPortCommand.replyArgs`）。番号なし応答は「未完了コマンドは常に1つ」を前提に verb と語数が合えば受理。ただし同じリンクで一度でも番号付きの一致応答を受けたら以後は番号必須。送信直前に受信済みの応答を捨てる |
 
 ### 2.2 確証がなく、送らない／決め打ちしないもの
 - **4800 bps が実際に設定されるか**: bisak §5「baud は検査されない」、`ato3 512 5 0` が DATA_RATE 10400 を返した例がある【P】。所有者は Windows の RomRaider（ベンダー DLL 経由）で 4800 の SSM を約 7Hz で読めている（指示書 §3 S2-A、所有者報告）ため、ファームウェアが 4800 を受け付ける可能性は高い【推測】。**確認には `atg3 1`（DATA_RATE 読出し）が要るが、本実装の allowlist には入れていない**。S3-A で必要と判断したら、読取専用として追加を統括に提案する。
@@ -72,17 +73,19 @@
 - **部分書込み**（行だけ届いて payload が欠けた等）でも `gone` にし、以後一切書かない（`close()` の `atc3`/`ata` も送らない）。アダプタが次の行を payload として K-line に流すのを防ぐため。
 - スレッド: リンクは単一の所有スレッド（ポーリングループ）からだけ使う。USB 抜去の通知を受けた別スレッドから `close()` を呼ばない。
 - `AndroidUsbBulkIo`: 読取の負値が timeout の半分未満で3回続いたら、機器が残っていてもエンドポイント異常として -1。
-- 古い応答・番号違い・番号なしの `aro` は破棄（`strayReplies` に計数）。
+- 応答照合（F4・F15）: 番号付き（語数 = 引数＋1）は番号一致が必須。番号なし（語数 = 引数）は、そのリンクでアダプタが番号を返したことがなければ受理し、返したことがあれば破棄。語数がどちらでもない・verb 違いも破棄（`strayReplies` に計数）。
+- 遅延応答の取り違え対策: 各コマンドの送信直前に、既に届いている応答を読み捨てる（bulk IN 1 ms × 最大 16 回、K-line data は従来どおり保持。`staleRepliesDropped` に計数）。番号なしの互換機では、タイムアウトしたコマンドの応答が**読み捨ての後**に届くと次のコマンドの応答と区別できない（残るリスク）。安全側の要の `atr 16` は `ato3` 直前に毎回読み直し、3,000 mV 超・読めない場合は開かない点は変えていない。
 
 ## 4. 試験（`core/src/test/.../vehicle/openport/`、合成のみ）
 
-`OpenPortTransportTest` 29 件、`FakeOpenPortDevice`（公開記述から自作した合成アダプタ。実装は参照していない）:
+`OpenPortTransportTest` 39 件、`FakeOpenPortDevice`（公開記述から自作した合成アダプタ。実装は参照していない）:
 - 符号化: 7 コマンドのバイト列、`TransmitSsm` が書込み系 SSM・ASCII・空・budget 0 を拒否、コマンド集合が閉じていること。
 - 復号: 1/3/7/64 バイト分割での応答とレコードの分離、payload 中の "ar"、ゴミ、過長行・非印字行、K-line レコードの選別（loopback / START / END / 送信通知 / 他チャネル / 空）。
 - セッション: identify はチャネルを開かない、エコー・`aro` 前のデータ・3 バイト分割レコード・START/END・5 バイト USB パケットでも SsmReader の init/read が正しい値を返す、**送信された全行が allowlist の正規表現に一致**。
 - 安全: VBATT 12.4 V や読取不可でチャネルを開かない、`ati` 無応答で停止、`ato3` 失敗で送信しない、`atf3` 失敗でチャネル解放。
 - 異常: 古い/番号違いの応答を無視、遅れて届いた番号付き `are` で `ati` を中断しない、`are 9` は TRANSPORT エラー、ECU 無応答は TIMEOUT、途中切れ応答は欠測、抜去で read -1・write 例外・以後の USB 書込み 0 回、部分書込み後は何も送らない、close 後の write は IOException、timeout 0 の read も1回は受信を確認、新しいセッションで再接続、番号が 256〜0xFFFF で循環。
 - 車両未接続判定: identify 後に電圧が上がったら開かない、3,000 mV は可・3,001 mV は拒否、`arr` の形違い（ピン番号なし・別ピン・負値・非数値）は拒否。
+- 応答番号（F15）: 番号なし互換機（fw 1.15 相当の fixture）で identify と SSM 読取の全手順が通る、番号なしの `are 20` もエラーコード付きで停止、番号付きアダプタでは一度番号を見た後の素の `aro`・番号違い・語数違いを破棄、遅れて届いた番号なし `arr 16 130` を新しい電圧読取と取り違えず 12.4 V で開かない、タイムアウトした `att3` の遅延 `aro` を次の `att3` の応答にしない。
 - 復号: レコードの見かけをしたノイズ（`ar3` + 長さ）が後続の `aro` を飲み込まない、チャネル 3 以外の数字はノイズ扱い。
 
 `AndroidUsbBulkIo` / `OpenPortProbe` は Android の USB クラスに依存するため単体試験なし。コンパイルは CI（android.yml）で確認する。
@@ -123,12 +126,14 @@ channel_opened_and_released: true|false
 error: -|<理由>
 failed_step: -|identify:ati|identify:atr16|identify:ata|open:atr16|open:vbatt_unreadable|open:vbatt_too_high|open:ato3|open:atf3
 discarded_bytes: <ノイズとして読み飛ばしたバイト数>
+reply_numbers_echoed: true|false（アダプタが応答に番号を返したか。fw 1.15 互換機は false）
+stale_replies_dropped: <送信前に読み捨てた遅延応答の数>
 unmatched_replies (<n>):
   [0] <照合できなかった応答。ASCII のみ・64 文字まで・直近 16 件。バイナリレコードは ch/status/len のみ>
 result: PASS|STOPPED
 ```
 
-`firmware` / `pin16_mV` は途中のステップで失敗しても、受け取れた分を表示する。`unmatched_replies` は番号付きコマンドの応答の形（番号を返さない・別の位置にある等）を確かめるための診断で、プロトコル解釈（番号なし応答の受理など）は Lab で実際の形を見てから変更する（2026-12-20 Lab 2回目で `ata` 応答待ちが失敗したため追加）。
+`firmware` / `pin16_mV` は途中のステップで失敗しても、受け取れた分を表示する。`unmatched_replies` は照合できなかった応答の形を確かめるための診断（2026-12-20 Lab 2回目で `ata` 応答待ちが失敗したため追加）。Lab 3回目（診断版）で fw 1.15 互換機が番号を返さないことを確認し、番号なし応答の受理を追加した（F15）。
 
 手順と合格基準:
 1. USB 列挙: `layout` が `0403:cc4d`、IF1 CDC data bulk 0x02/0x82 64 B か【未検証】。`no OpenPort 2.0 (0403:cc4d) attached` なら実測 VID/PID を `adb shell dumpsys usb` 等で確認して共有（CC4B=ブートローダー、CC4C=ストレージは意図的に対象外）。
