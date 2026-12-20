@@ -510,7 +510,16 @@ class SessionManager(
     private fun onWriteFailure(e: Exception, lost: List<StoredRecord>) {
         failed = true
         val msg = "spool write failed: ${e.message ?: e.javaClass.simpleName}"
-        _snapshot.update { it.copy(loggerState = LoggerState.ERROR, writeFailure = msg) }
+        try {
+            recordWriteFailure(e, lost)
+        } finally {
+            // Publish ERROR last: whoever observes it can rely on the sources being stopped and
+            // the write_failure event / run end having been attempted already.
+            _snapshot.update { it.copy(loggerState = LoggerState.ERROR, writeFailure = msg) }
+        }
+    }
+
+    private fun recordWriteFailure(e: Exception, lost: List<StoredRecord>) {
         stopSources()
         val run = runId ?: return
         try {
