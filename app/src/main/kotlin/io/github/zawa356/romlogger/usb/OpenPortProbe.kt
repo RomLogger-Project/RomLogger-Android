@@ -32,7 +32,7 @@ object OpenPortProbe {
         /** Last unmatched adapter replies (ASCII, <= 64 chars each, <= 16 entries). */
         val unmatchedReplies: List<String> = emptyList(),
         val discardedBytes: Long = 0,
-        /** The adapter echoed command numbers in its replies (false on fw 1.15 compatibles). */
+        /** The adapter echoed command numbers in its replies (false on firmware 1.15.4340). */
         val replyNumbersEchoed: Boolean = false,
         val staleRepliesDropped: Int = 0,
     )

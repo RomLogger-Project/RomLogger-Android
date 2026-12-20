@@ -32,7 +32,7 @@ data class OpenPortTimeouts(
  * keeps K-line data records that arrive in between.
  *
  * Reply numbering: firmware 1.17 (public notes) echoes the command number at the end of a
- * numbered reply; a compatible adapter on firmware 1.15 (Lab, 2026-12-20) does not
+ * numbered reply; an adapter on firmware 1.15.4340 (Lab, 2026-12-20) does not
  * (`arr 16 283`, `aro`). The token count tells the two apart ([OpenPortCommand.replyArgs]).
  * A numbered reply must carry the number just sent. An unnumbered reply is accepted for
  * the single outstanding command only while the adapter has never numbered a reply on
