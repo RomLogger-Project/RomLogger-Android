@@ -47,6 +47,21 @@ class RuntimePermissionsTest {
         assertTrue(n.text.contains("GNSS未記録"))
     }
 
+    @Test fun syntheticGnssModeDoesNotClaimGnssIsNotRecorded() {
+        // MOCK GNSS never reads the location provider: the note must not say "GNSS未記録"
+        // while the meter shows synthetic GNSS being acquired (S3-C finding 4).
+        val none = RuntimePermissionPolicy.notes(snap(34, notif = true), syntheticGnss = true).single()
+        assertEquals(NoteLevel.INFO, none.level)
+        assertFalse(none.text.contains("GNSS未記録"))
+        assertTrue(none.text.contains("合成GNSSは継続"))
+        val coarse = RuntimePermissionPolicy.notes(snap(34, coarse = true, notif = true), syntheticGnss = true).single()
+        assertEquals(NoteLevel.INFO, coarse.level)
+        assertFalse(coarse.text.contains("GNSS未記録"))
+        // Real (device sensor) mode keeps the caution; granted fine location gives no note.
+        assertEquals(NoteLevel.CAUTION, RuntimePermissionPolicy.notes(snap(34, notif = true), syntheticGnss = false).single().level)
+        assertTrue(RuntimePermissionPolicy.notes(snap(34, fine = true, notif = true), syntheticGnss = true).isEmpty())
+    }
+
     @Test fun autoPromptOnlyOnUserLaunchAndOnce() {
         val s = snap(33)
         assertTrue(RuntimePermissionPolicy.shouldAutoPrompt(s, launchedByUsbAttach = false, alreadyAsked = false))

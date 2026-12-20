@@ -90,10 +90,21 @@ object RuntimePermissionPolicy {
     fun shouldAutoPrompt(s: PermissionSnapshot, launchedByUsbAttach: Boolean, alreadyAsked: Boolean): Boolean =
         !launchedByUsbAttach && !alreadyAsked && permissionsToRequest(s).isNotEmpty()
 
-    /** Short, user-facing consequences of the current state (empty when all is fine). */
-    fun notes(s: PermissionSnapshot): List<RuntimeNote> {
+    /**
+     * Short, user-facing consequences of the current state (empty when all is fine).
+     *
+     * [syntheticGnss]: the active mode records synthetic GNSS (MOCK), which never reads the
+     * location provider, so a missing location permission does not stop it. The note then
+     * says so (INFO) instead of claiming that no GNSS is recorded while the meter shows
+     * synthetic GNSS being acquired (S3-C finding 4).
+     */
+    fun notes(s: PermissionSnapshot, syntheticGnss: Boolean = false): List<RuntimeNote> {
         val out = ArrayList<RuntimeNote>(4)
         when {
+            !s.anyLocation && syntheticGnss ->
+                out += RuntimeNote("位置権限なし: 実測GNSSは記録不可（MOCKの合成GNSSは継続）", NoteLevel.INFO)
+            !s.fineLocation && syntheticGnss ->
+                out += RuntimeNote("位置: おおよそのみ→実測GNSSは記録不可（MOCKの合成GNSSは継続）", NoteLevel.INFO)
             !s.anyLocation -> out += RuntimeNote("位置権限なし: GNSS未記録（ECU/IMUは継続）", NoteLevel.CAUTION)
             !s.fineLocation -> out += RuntimeNote("位置: おおよそのみ→GNSS未記録（正確な位置の許可が必要）", NoteLevel.CAUTION)
         }
