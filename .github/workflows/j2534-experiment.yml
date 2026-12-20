@@ -87,11 +87,18 @@ jobs:
           # Note: `! cmd` does not trip `bash -e`, so every check fails explicitly.
           M=experiments/j2534-harness/src/main/AndroidManifest.xml
           fail() { echo "::error::$1"; exit 1; }
-          if grep -q "USB_DEVICE_ATTACHED" "$M"; then fail "harness must not register a USB attach filter"; fi
+          if grep -q "android.hardware.usb.action.USB_DEVICE_ATTACHED" "$M"; then fail "harness must not register a USB attach filter"; fi
           if grep -q "android.permission.INTERNET" "$M"; then fail "harness must not request INTERNET"; fi
           if [ -d experiments/j2534-harness/src/main/res ]; then fail "harness has no resources (no device_filter.xml)"; fi
           grep -q 'applicationId = "io.github.zawa356.romlogger.j2534lab"' experiments/j2534-harness/build.gradle.kts || fail "applicationId changed"
           if grep -q "j2534" app/build.gradle.kts; then fail ":app must not reference the J2534 experiment"; fi
+          # Same checks on the merged manifest inside the built APK (library manifests included).
+          APK=$(ls experiments/j2534-harness/build/outputs/apk/debug/*.apk | head -1)
+          AAPT2=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)aapt2
+          "$AAPT2" dump xmltree --file AndroidManifest.xml "$APK" > merged-manifest.txt
+          if grep -q "USB_DEVICE_ATTACHED" merged-manifest.txt; then fail "merged manifest has a USB attach filter"; fi
+          if grep -q "android.permission.INTERNET" merged-manifest.txt; then fail "merged manifest requests INTERNET"; fi
+          grep -q "io.github.zawa356.romlogger.j2534lab" merged-manifest.txt || fail "package name missing in merged manifest"
           echo "guard OK"
       - name: Upload harness APK
         if: success()

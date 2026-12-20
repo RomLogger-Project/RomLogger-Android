@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- J2534 lab harness (Issue #50, research only). Deliberately NO USB_DEVICE_ATTACHED
+<!-- J2534 lab harness (Issue #50, research only). Deliberately NO USB device-attached
      intent filter / device_filter.xml: the product app stays the default handler of the
      OpenPort. No INTERNET permission. Exported only so that `adb shell am start -n` can
      launch it; it has no launcher icon. -->
