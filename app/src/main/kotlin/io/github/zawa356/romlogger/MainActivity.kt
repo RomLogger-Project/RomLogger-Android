@@ -114,13 +114,14 @@ class MainActivity : ComponentActivity() {
                 tokenConfigured,
                 BuiltInProfiles.IDS.toList(),
                 RomLoggerCallbacks(
+                    // A failed commit (StorageWriteException) keeps the previous values live; never crash the UI.
                     onSaveSettings = { s ->
-                        graph.saveSettings(s)
+                        runCatching { graph.saveSettings(s) }.onFailure { android.util.Log.w("RomLogger", "settings save failed: ${it.javaClass.simpleName}") }
                         tokenConfigured.value = graph.tokenStore.getToken() != null
                     },
                     // The token is bound to the server URL saved at this moment.
                     onSaveToken = { t ->
-                        graph.saveToken(t.ifBlank { null })
+                        runCatching { graph.saveToken(t.ifBlank { null }) }.onFailure { android.util.Log.w("RomLogger", "token save failed: ${it.javaClass.simpleName}") }
                         tokenConfigured.value = graph.tokenStore.getToken() != null
                     },
                     onStart = {

@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import io.github.zawa356.romlogger.core.config.AcquisitionMode
 import io.github.zawa356.romlogger.core.config.AppSettings
 import io.github.zawa356.romlogger.core.config.SettingsRepository
+import io.github.zawa356.romlogger.core.config.StorageWriteException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -14,12 +15,11 @@ import kotlinx.coroutines.flow.asStateFlow
  * lives in [KeystoreTokenStore]). Unknown/corrupt stored values fall back to defaults.
  * Validation of URLs/IDs is the caller's (T07 config validation) responsibility.
  */
-class SharedPrefsSettingsRepository(
-    context: Context,
-    prefsName: String = PREFS_NAME,
+class SharedPrefsSettingsRepository internal constructor(
+    private val prefs: SharedPreferences,
 ) : SettingsRepository {
-    private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+    constructor(context: Context, prefsName: String = PREFS_NAME) :
+        this(context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE))
     private val _settings = MutableStateFlow(read(prefs))
     override val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
@@ -27,7 +27,8 @@ class SharedPrefsSettingsRepository(
     override fun update(transform: (AppSettings) -> AppSettings) {
         val next = transform(_settings.value)
         if (next == _settings.value) return
-        write(prefs, next)
+        // Publish only what reached disk: a failed commit leaves the previous settings live.
+        if (!write(prefs, next)) throw StorageWriteException("settings commit failed")
         _settings.value = next
     }
 
@@ -66,9 +67,9 @@ class SharedPrefsSettingsRepository(
             )
         }
 
-        internal fun write(p: SharedPreferences, s: AppSettings) {
+        internal fun write(p: SharedPreferences, s: AppSettings): Boolean {
             // commit(): settings changes are rare and must survive an immediate process kill.
-            p.edit()
+            return p.edit()
                 .putString(K_SERVER, s.serverBaseUrl)
                 .putString(K_DEVICE, s.deviceId)
                 .putString(K_VEHICLE, s.vehicleId)

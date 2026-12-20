@@ -93,6 +93,8 @@ fun SettingsScreen(
     var tokenMessage by remember { mutableStateOf<String?>(null) }
     var showAdvanced by remember { mutableStateOf(false) }
     val logging = loggerState == LoggerState.LOGGING || loggerState == LoggerState.STARTING
+    // No settings writes while an enrollment is switching the connection (would race with it).
+    val enrolling = enrollment.state == io.github.zawa356.romlogger.core.enrollment.EnrollmentState.InProgress
 
     Column(
         modifier.fillMaxSize().background(MeterColors.Background).verticalScroll(rememberScrollState()).padding(16.dp),
@@ -132,13 +134,14 @@ fun SettingsScreen(
         }
         Text("設定変更はこれ以降のログにのみ適用されます（過去の記録は変更しません）。", color = MeterColors.Dim, fontSize = 13.sp)
 
+        // Normal save keeps the stored connection; unsaved manual-connection edits are not included.
         Button(onClick = {
-            val input = SettingsFormInput(url, device, vehicle, days, presetId, profileId)
+            val input = SettingsFormInput(initial.serverBaseUrl, initial.deviceId, initial.vehicleId, days, presetId, profileId)
             when (val r = SettingsForm.validate(input, settings)) {
                 is SettingsFormResult.Valid -> { errors = emptyList(); message = "保存しました"; onSaveSettings(r.settings) }
                 is SettingsFormResult.Invalid -> { errors = r.errors; message = null }
             }
-        }) { Text("設定を保存") }
+        }, enabled = !enrolling) { Text("設定を保存") }
         for (e in errors) Text("・$e", color = MeterColors.Warn)
         message?.let { Text(it, color = MeterColors.Ok) }
 
@@ -151,13 +154,14 @@ fun SettingsScreen(
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
             OutlinedTextField(device, { device = it }, label = { Text("端末ID (UUID)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(vehicle, { vehicle = it }, label = { Text("車両ID (UUID)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            // Manual save changes only the connection; other unsaved edits are not included.
             Button(onClick = {
-                val input = SettingsFormInput(url, device, vehicle, days, presetId, profileId)
+                val input = SettingsFormInput(url, device, vehicle, initial.ackedRetentionDays, initial.displayPresetId, initial.measurementProfileId)
                 when (val r = SettingsForm.validate(input, settings)) {
                     is SettingsFormResult.Valid -> { errors = emptyList(); message = "保存しました"; onSaveSettings(r.settings) }
                     is SettingsFormResult.Invalid -> { errors = r.errors; message = null }
                 }
-            }) { Text("手動接続設定を保存") }
+            }, enabled = !enrolling) { Text("手動接続設定を保存") }
 
             SectionTitle("端末トークン")
             Text(if (tokenConfigured) "トークン: 設定済み（表示しません）" else "トークン: 未設定",
@@ -166,7 +170,7 @@ fun SettingsScreen(
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                 modifier = Modifier.fillMaxWidth())
-            Button(onClick = {
+            Button(enabled = !enrolling, onClick = {
                 val err = SettingsForm.tokenError(token)
                 if (err == null) {
                     onSaveToken(token)

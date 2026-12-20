@@ -271,7 +271,7 @@ class AppGraph(context: Context) {
     /** Settings switch; applies from the next start (sources are bound once per run). */
     fun setDeviceSensorMode(enabled: Boolean) {
         val mode = if (enabled && deviceSensorModeAllowed) AcquisitionMode.REAL_ECU_UNSUPPORTED else AcquisitionMode.MOCK
-        settings.update { it.copy(acquisitionMode = mode) }
+        runCatching { settings.update { it.copy(acquisitionMode = mode) } } // failed commit keeps the previous mode
     }
 
     /**
