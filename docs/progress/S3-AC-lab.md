@@ -122,6 +122,7 @@ Server 側 DB の内訳（MOCK のため全て synthetic）: observation ecu/gns
 | 抜き差し後の identify | 同上 | 取得できず | 取得できず | STOPPED（同じエラー） | 約6秒 |
 | 抜き差し後の open_channel=true | 同上 | 取得できず | 取得できず | STOPPED（同じエラー） | 約6秒 |
 
+- 統括注記: エラーは `CloseAll`（ata）の応答待ち。コード上 identify は `ati` → `atr 16` → `ata` の順で、`ati` が無応答なら Identify のタイムアウトになるため、`ati` には `ari` が返っていた可能性が高い（下の「`ati`・`atr 16` までは進まず」は推測で未確認）。番号付き応答の照合・形の解釈の問題として S3-B で診断情報を出す修正を進める。
 - 判定: **BLOCKED（互換機との差の疑い）**。USB の列挙と interface の claim まではできたが、最初のコマンド `ata`（全チャネルを閉じる）に応答がなかった。`ati`・`atr 16` までは進まず、`ato3`・`atf3`・`att3` は一度も送っていない。pin16 を読めていないので、チャネルは開いていない（安全側で停止）。
 - アプリのクラッシュはなし（crash buffer 0 件）。シリアル番号は読んでいない。
 - 指示どおり深追いはしていない。S3-B で切り分けるための候補（いずれも未検証）: 互換機のファームが純正と応答形式・初期化手順が違う（例: 最初の `ata` に応答しない、`ati` を先に要求する）、CDC の line state（DTR/RTS）や line coding の前提の違い。代替は s3-openport-transport.md §6（KKL＋usb-serial-for-android。新規依存は要承認）。
