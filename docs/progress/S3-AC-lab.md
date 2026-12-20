@@ -32,7 +32,12 @@
 | A-1 | IF/EP | IF0 CDC Comm (2/2): EP1 IN interrupt 16B / IF1 CDC Data (10): EP2 OUT bulk 64B, EP2 IN bulk 64B |
 | A-2 | device_attached handler 登録、USB 権限付与 | PASS（アプリ uid に付与済み） |
 | A-2 | 既接続アダプターで launcher cold start | PASS（baseline 扱いで自動開始しない。表示「USB接続（通信未対応）」） |
-| A-2 | attach intent cold start 自動開始 / 短時間抜去 (<60s) 継続 / 猶予超過停止 / 手動開始は停止しない / 手動停止後の再挿入で再開しない | **NOT RUN（物理抜去が必要。利用者に依頼中）** |
+| A-2 | 抜去→再挿入（アプリ起動済み・許可済み）で自動開始 | PASS（`measurement started by USB attach`） |
+| A-2 | 短時間抜去（約6秒）で継続 | PASS（`adapter re-attached within grace; keeping the run`、同一 run 継続） |
+| A-2 | 猶予超過（60秒）で停止 | PASS（抜去から60秒後に `adapter not re-attached; stopping the USB-started run`） |
+| A-2 | 猶予超過停止後の再挿入 | 自動開始する（仕様どおり: 自動開始を抑止するのはユーザー停止のみ。抜去停止後の再挿入で再開させない要望があれば製品仕様の変更として判断） |
+| A-2 | 手動開始は抜去で停止しない / 手動停止後の再挿入で再開しない | **NOT RUN（利用者の都合で後日実施）** |
+| A-2 | プロセス非起動時の attach intent cold start | 未分離（今回の抜き差しはアプリ起動中。後日の物理試験で force-stop 後に実施） |
 | A-3 | transport によるアダプター識別・チャネル初期化 | NOT RUN（S3-B #25 未統合。統合後に固定 commit で実施） |
 | A-4 | ADB 維持 | PASS（ADB は wlan 経由のため USB 抜去の影響を受けない構成） |
 | A-4 | 充電と OTG の併用 | PASS（PD 給電で充電中に OpenPort を OTG 使用） |
@@ -74,7 +79,7 @@ Server 側 DB の内訳（MOCK のため全て synthetic）: observation ecu/gns
 5. Server は event を sequence NULL で保存するため、Server 上で observation の sequence を見ると event 分が欠番に見える（端末側は event を含め連続）。欠落判定は端末 ACK 状態か record 件数で行うこと。
 
 ## 未完了・次の作業
-- A-2 物理抜去シーケンス（利用者操作待ち）。
+- A-2 残り: 手動開始中の抜去で停止しないこと、手動停止後の再挿入で再開しないこと、force-stop 後の attach cold start（利用者操作、後日）。
 - A-3: S3-B（#25）統合後、固定 commit・車両未接続確認の上で識別/初期化/解放のみ。
 - C-6: 実測 GNSS/IMU モード追加後に権限許可/拒否・取得/欠測・source_kind/sensor_kind を再試験（室内 fix 不可なら NOT RUN と理由を記録、位置は公開記録に残さない）。
 - GNSS 送信 OFF: S3-D 統合後。
