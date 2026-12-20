@@ -22,7 +22,10 @@ enum class RecordKind { OBSERVATION, EVENT, GAP }
  */
 enum class SyncEligibility { SENDABLE, LOCAL_ONLY }
 
-/** Spool lifecycle of one record. */
+/**
+ * Spool lifecycle of one record. LOCAL_ONLY is given for eligibility LOCAL_ONLY or, for GNSS
+ * observations, while the device-local GNSS upload switch is OFF (S3-D(1)); it never returns to PENDING.
+ */
 enum class SyncState { PENDING, ACKED, QUARANTINED, LOCAL_ONLY }
 
 /** One finite value of one parameter. Missing values are omitted, never zero-filled. */

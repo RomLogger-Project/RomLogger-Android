@@ -74,15 +74,15 @@ data class UsbDeviceDescriptor(
 }
 
 /**
- * Known VID/PID pairs. Sources (public, not verified on the owner's clone yet):
- * OpenPort 2.0 0403:CC4D (several third-party sources agree). CC4B/CC4C are UNVERIFIED:
- * only third-party reverse-engineering notes list them (docs/research/s2-openport-adoption.md
- * §5.3). Every OPENPORT2 result is UNSUPPORTED, so a wrong match sends nothing.
+ * Known VID/PID pairs. OpenPort 2.0 in its normal mode is 0403:CC4D (measured in public
+ * notes, docs/vehicle/s3-openport-transport.md §2). 0403:CC4B (bootloader mode) and
+ * 0403:CC4C (SD-card storage mode) are deliberately NOT treated as OpenPort: no adapter
+ * command may be sent to a bootloader. They classify as UNKNOWN (fail closed).
  * FTDI FT232R 0403:6001 for KKL cables. Clones may differ; that is an open hardware check.
  */
 object UsbAdapterCatalog {
     const val VID_FTDI = 0x0403
-    val OPENPORT2_PIDS: Set<Int> = setOf(0xCC4B, 0xCC4C, 0xCC4D)
+    val OPENPORT2_PIDS: Set<Int> = setOf(0xCC4D)
     const val PID_FT232R = 0x6001
 
     fun classify(vendorId: Int, productId: Int): VehicleAdapterKind = when {

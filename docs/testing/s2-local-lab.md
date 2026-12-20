@@ -105,6 +105,7 @@ adb reverse --remove tcp:8080
 ```
 
 試験用 Server の起動方法と使う契約版（RomRaiderServer の commit）は、実施時に記録します。本番 Server・VPS には接続しません。
+使い捨て Server の起動・削除は `docs/testing/scripts/live-server-up.sh` / `live-server-down.sh`（[s3-live-server-test.md](s3-live-server-test.md)）を使えます。CI/Lab の JDK・adb の差と ADB 再接続手順も同文書 §5・§6 にあります。
 
 ## 3. 受入順序
 

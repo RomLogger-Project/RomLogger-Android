@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug builds only (S3-B). Release manifests never contain this activity.
+     Exported so that `adb shell am start -n ...` can launch it; it only identifies an
+     OpenPort 2.0 and optionally opens/releases the K-line channel when pin 16 shows no
+     vehicle. It never sends SSM requests (no att3). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity
+            android:name=".debug.OpenPortProbeActivity"
+            android:exported="true"
+            android:label="OpenPort probe (debug)" />
+    </application>
+</manifest>

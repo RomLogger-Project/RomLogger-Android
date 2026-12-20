@@ -42,6 +42,8 @@
 
 ### 隔離 Server での確認手順（本番・秘密なし、合成値のみ）
 
+> S3 以降はスクリプト化した手順 [docs/testing/s3-live-server-test.md](../testing/s3-live-server-test.md) を使う。下記は S2 時点の手作業記録。
+
 ```bash
 git -C RomRaiderServer worktree add /tmp/rrsrv acbdbf6
 python3 -m venv /tmp/rrvenv && /tmp/rrvenv/bin/pip install -r /tmp/rrsrv/requirements.txt

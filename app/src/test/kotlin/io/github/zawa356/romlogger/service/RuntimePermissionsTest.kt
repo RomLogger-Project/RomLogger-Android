@@ -107,4 +107,20 @@ class RuntimePermissionsTest {
         assertTrue(again.permissionsAsked)
         assertTrue(again.usbStartedRun)
     }
+
+    @Test fun gnssUploadDefaultsOnAndPersistsDurably() {
+        val ctx: Application = ApplicationProvider.getApplicationContext()
+        val p = RuntimePrefs(ctx)
+        assertTrue(p.gnssUpload.value)
+        assertTrue(p.commitGnssUpload(false))
+        assertFalse(p.gnssUpload.value)
+        assertFalse(RuntimePrefs(ctx).gnssUpload.value)
+    }
+
+    @Test fun gnssUploadWithWrongStoredTypeFallsBackToDefaultOn() {
+        val ctx: Application = ApplicationProvider.getApplicationContext()
+        ctx.getSharedPreferences(RuntimePrefs.FILE, android.content.Context.MODE_PRIVATE)
+            .edit().putString("gnss_upload_enabled", "no").commit()
+        assertTrue(RuntimePrefs(ctx).gnssUpload.value)
+    }
 }

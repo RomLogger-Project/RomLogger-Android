@@ -1,0 +1,289 @@
+package io.github.zawa356.romlogger.core.vehicle.openport
+
+import io.github.zawa356.romlogger.core.util.Clock
+import io.github.zawa356.romlogger.core.vehicle.VehicleTransport
+import io.github.zawa356.romlogger.core.vehicle.adapter.SsmRequestAllowlist
+import java.io.IOException
+import java.util.ArrayDeque
+
+/**
+ * The USB bulk pipe of the adapter's CDC data interface (Android: UsbDeviceConnection).
+ * [bulkIn] returns the number of bytes read, 0 on timeout, -1 when the device is gone.
+ * [bulkOut] returns the number of bytes written or -1 on failure.
+ */
+interface UsbBulkIo : AutoCloseable {
+    fun bulkOut(bytes: ByteArray, timeoutMs: Int): Int
+    fun bulkIn(buffer: ByteArray, timeoutMs: Int): Int
+}
+
+/** Adapter-level failure with the reply that caused it (no ECU data in the message). */
+class OpenPortException(message: String, val j2534Error: Int? = null) : IOException(message)
+
+data class OpenPortTimeouts(
+    val identifyMs: Long = 1_500,
+    val commandMs: Long = 2_000,
+    /** Extra wait for `aro` after the transmit budget. */
+    val transmitGraceMs: Long = 500,
+    val readSliceMs: Int = 50,
+)
+
+/**
+ * Command/reply engine over [UsbBulkIo]: numbers commands, matches replies by number,
+ * keeps K-line data records that arrive in between.
+ *
+ * Not thread-safe: every call, including [OpenPortSession.close], must come from the one
+ * owner thread (the polling loop). A USB-detach handler on another thread must not call
+ * close(); the owner notices the detach through failed transfers.
+ *
+ * After any failed or partial USB write the link is marked [gone] and never writes again:
+ * a half-sent command would make the adapter read the next line as its payload.
+ */
+class OpenPortLink(
+    private val io: UsbBulkIo,
+    private val clock: Clock,
+    private val timeouts: OpenPortTimeouts = OpenPortTimeouts(),
+) : AutoCloseable {
+    private val decoder = OpenPortStreamDecoder()
+    private val inBuf = ByteArray(IN_BUFFER)
+    private val kLineData = ArrayDeque<Byte>()
+    private var seq = FIRST_SEQ
+
+    @Volatile
+    var gone = false
+        private set
+
+    /** Unmatched replies, for diagnostics only. */
+    var strayReplies = 0
+        private set
+
+    /** Binary records that carried no ECU data (non-0x00 status), for diagnostics only. */
+    var droppedRecords = 0
+        private set
+
+    /** Sends [command] and waits for its reply. Returns the reply; throws on `are`/timeout. */
+    fun execute(command: OpenPortCommand, waitMs: Long = defaultWait(command)): OpenPortEvent.Reply {
+        val n = if (command.numbered) nextSeq() else 0
+        send(command.toBytes(n))
+        val deadline = clock.nowMs() + waitMs
+        while (true) {
+            val ev = pollEvent(deadline) ?: throw OpenPortException("no reply to ${describe(command)} within ${waitMs}ms")
+            if (ev !is OpenPortEvent.Reply) continue
+            if (command.numbered && ev.trailingNumber != n) { strayReplies++; continue }
+            // A late numbered reply of an earlier, timed-out command is not ours.
+            if (!command.numbered && ev.verb == 'e' && ev.tokens.size >= 2) { strayReplies++; continue }
+            if (ev.verb == 'e') {
+                val code = ev.tokens.firstOrNull()?.toIntOrNull()
+                throw OpenPortException("${describe(command)} refused by adapter (J2534 error $code)", code)
+            }
+            if (ev.verb != command.replyVerb) { strayReplies++; continue }
+            return ev
+        }
+    }
+
+    /** Writes newlines so a half-parsed previous line ends (adapter parser resync). */
+    fun resync() {
+        send("\r\n\r\n".toByteArray(Charsets.US_ASCII))
+    }
+
+    /** Moves up to [buffer].size received K-line bytes; waits up to [timeoutMs] for some. */
+    fun readKLine(buffer: ByteArray, timeoutMs: Int): Int {
+        if (kLineData.isEmpty()) {
+            val deadline = clock.nowMs() + timeoutMs
+            var first = true
+            while (kLineData.isEmpty()) {
+                if (gone) return -1
+                pollEvent(deadline, atLeastOnce = first) ?: break
+                first = false
+            }
+        }
+        if (kLineData.isEmpty()) return if (gone) -1 else 0
+        var i = 0
+        while (i < buffer.size && kLineData.isNotEmpty()) buffer[i++] = kLineData.poll()
+        return i
+    }
+
+    fun discardKLineData() { kLineData.clear() }
+
+    override fun close() {
+        try { io.close() } catch (_: Exception) {}
+    }
+
+    /** One decoded event before [deadline], buffering K-line data records. */
+    private fun pollEvent(deadline: Long, atLeastOnce: Boolean = false): OpenPortEvent? {
+        var polled = false
+        while (true) {
+            decoder.next()?.let { ev ->
+                if (ev is OpenPortEvent.Frame) {
+                    val data = OpenPortKLineRecords.dataOf(ev)
+                    if (data == null) droppedRecords++ else data.forEach { kLineData.add(it) }
+                }
+                return ev
+            }
+            if (gone) throw OpenPortException("adapter disconnected")
+            val remaining = deadline - clock.nowMs()
+            if (remaining <= 0 && (polled || !atLeastOnce)) return null
+            polled = true
+            val n = io.bulkIn(inBuf, minOf(remaining, timeouts.readSliceMs.toLong()).toInt().coerceAtLeast(1))
+            when {
+                n < 0 -> { gone = true; throw OpenPortException("adapter disconnected") }
+                n > 0 -> decoder.feed(inBuf, 0, n)
+            }
+        }
+    }
+
+    private fun send(bytes: ByteArray) {
+        if (gone) throw OpenPortException("adapter disconnected")
+        // One write per command: a payload sent separately from its line is misparsed.
+        val n = io.bulkOut(bytes, timeouts.commandMs.toInt())
+        if (n != bytes.size) {
+            gone = true
+            throw OpenPortException("USB write failed ($n of ${bytes.size} bytes); link closed")
+        }
+    }
+
+    private fun nextSeq(): Int {
+        val s = seq
+        seq = if (seq >= 0xFFFF) FIRST_SEQ else seq + 1
+        return s
+    }
+
+    private fun defaultWait(c: OpenPortCommand): Long = when (c) {
+        is OpenPortCommand.Identify -> timeouts.identifyMs
+        is OpenPortCommand.TransmitSsm -> c.budgetUs / 1000L + timeouts.transmitGraceMs
+        else -> timeouts.commandMs
+    }
+
+    private fun describe(c: OpenPortCommand) = c.javaClass.simpleName
+
+    companion object {
+        /** Numbers start above 255 so a stray K-line byte never looks like one. */
+        const val FIRST_SEQ = 256
+        private const val IN_BUFFER = 4096
+    }
+}
+
+/** What the adapter reported before any channel was opened. */
+data class OpenPortIdentity(
+    /** Text after `ari`, e.g. "main code version : 1.17.4877". No serial number. */
+    val firmware: String,
+    /** OBD pin 16 voltage in mV; about 0.1 V on USB power alone per public notes. */
+    val batteryMillivolts: Int?,
+)
+
+/**
+ * Session over one adapter: identify, close stale channels, optionally open the SSM
+ * K-line channel with a pass-all filter, and release everything on [close].
+ */
+class OpenPortSession(
+    private val io: UsbBulkIo,
+    clock: Clock,
+    timeouts: OpenPortTimeouts = OpenPortTimeouts(),
+) : AutoCloseable {
+    private val link = OpenPortLink(io, clock, timeouts)
+    private var channelOpen = false
+    @Volatile
+    private var closed = false
+
+    var identity: OpenPortIdentity? = null
+        private set
+
+    /** `\r\n\r\n`, `ati`, `atr 16`, `ata`. Sends nothing towards the vehicle. */
+    fun identify(): OpenPortIdentity {
+        if (closed) throw OpenPortException("session closed")
+        link.resync()
+        val ari = link.execute(OpenPortCommand.Identify)
+        val mv = readBatteryMillivolts()
+        link.execute(OpenPortCommand.CloseAll)
+        return OpenPortIdentity(ari.rest.trim(), mv).also { identity = it }
+    }
+
+    /**
+     * Opens ISO 9141 K-line at 4800 bps with a pass-all filter and returns the transport.
+     *
+     * Sprint 3 permits only an adapter that is NOT connected to a vehicle: pin 16 is read
+     * again right before opening, and the channel is refused when the reading is missing,
+     * malformed or above [VEHICLE_ABSENT_MAX_MV]. A vehicle mode needs the S4 permission
+     * and does not exist yet.
+     */
+    fun openSsmTransport(): VehicleTransport {
+        if (closed) throw OpenPortException("session closed")
+        if (identity == null) identify()
+        val mv = readBatteryMillivolts()
+            ?: throw OpenPortException("pin 16 voltage unreadable; refusing to open K-line (adapter-only)")
+        if (mv > VEHICLE_ABSENT_MAX_MV) {
+            throw OpenPortException("pin 16 reads $mv mV: a vehicle may be connected; refusing (adapter-only)")
+        }
+        link.execute(OpenPortCommand.OpenSsmKLine)
+        channelOpen = true
+        try {
+            link.execute(OpenPortCommand.PassAllFilter)
+        } catch (e: OpenPortException) {
+            releaseChannel()
+            throw e
+        }
+        link.discardKLineData()
+        return Transport()
+    }
+
+    /**
+     * Pin 16 voltage from `arr 16 <mV> <seq>`, or null if the reply has any other shape or
+     * an implausible value (the caller then refuses to open the channel).
+     */
+    private fun readBatteryMillivolts(): Int? {
+        val arr = try {
+            link.execute(OpenPortCommand.ReadBatteryVoltage)
+        } catch (e: OpenPortException) {
+            if (link.gone) throw e
+            return null
+        }
+        val t = arr.tokens
+        if (t.size != 3 || t[0] != OpenPortCommand.PIN_VBATT.toString()) return null
+        return t[1].toIntOrNull()?.takeIf { it in 0..MAX_PLAUSIBLE_MV }
+    }
+
+    /** `atc3` (if open) and `ata`, best effort; then closes USB. Idempotent; owner thread only. */
+    override fun close() {
+        if (closed) return
+        closed = true
+        releaseChannel()
+        if (!link.gone) try { link.execute(OpenPortCommand.CloseAll) } catch (_: OpenPortException) {}
+        link.close()
+    }
+
+    private fun releaseChannel() {
+        if (!channelOpen) return
+        channelOpen = false
+        if (!link.gone) try { link.execute(OpenPortCommand.CloseSsmKLine) } catch (_: OpenPortException) {}
+    }
+
+    /**
+     * [VehicleTransport] over the open channel. write() accepts only read-only SSM requests
+     * (checked again here) and returns after the adapter's `aro`; read() returns received
+     * K-line bytes only (no loopback, no indications), 0 on timeout, -1 once disconnected.
+     */
+    private inner class Transport : VehicleTransport {
+        override fun write(bytes: ByteArray, timeoutMs: Int): Int {
+            if (closed) throw IOException("session closed")
+            SsmRequestAllowlist.check(bytes)?.let { throw IOException("refused: $it") }
+            link.execute(OpenPortCommand.TransmitSsm(bytes))
+            return bytes.size
+        }
+
+        override fun read(buffer: ByteArray, timeoutMs: Int): Int {
+            if (closed) return -1
+            return try {
+                link.readKLine(buffer, timeoutMs)
+            } catch (e: OpenPortException) {
+                -1
+            }
+        }
+
+        override fun close() = this@OpenPortSession.close()
+    }
+
+    companion object {
+        /** Above this, pin 16 looks powered by a vehicle (USB alone reads ~0.1 V publicly). */
+        const val VEHICLE_ABSENT_MAX_MV = 3_000
+        private const val MAX_PLAUSIBLE_MV = 60_000
+    }
+}

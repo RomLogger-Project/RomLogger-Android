@@ -14,6 +14,9 @@ import io.github.zawa356.romlogger.core.model.StoredRecord
  * - records are immutable; only their sync state changes.
  * - PENDING records are never deleted automatically; only ACKED ones are purged.
  * - (runId, sequence) is unique.
+ * - State LOCAL_ONLY is final: it is given at append when eligibility is LOCAL_ONLY or, for a
+ *   GNSS observation, while GNSS upload is OFF, and by [setGnssUploadEnabled]`(false)`.
+ *   Nothing ever moves a record from LOCAL_ONLY back to PENDING (S3-D(1)).
  */
 interface Spool {
     fun saveRun(run: RunInfo)
@@ -40,6 +43,18 @@ interface Spool {
     fun nextBatchCandidates(
         maxRecords: Int, preferNewest: Boolean, deviceId: String, vehicleId: String, registrationScope: String,
     ): List<StoredRecord>
+
+    /**
+     * S3-D(1) device-local GNSS upload switch (default ON; the persisted value is applied at startup).
+     * OFF: every PENDING GNSS observation becomes LOCAL_ONLY in one transaction and GNSS observations
+     * appended afterwards are stored LOCAL_ONLY; returns how many were withheld. ON: only affects
+     * later appends (never revives withheld records); returns 0. Events/gaps, IMU and ECU are untouched.
+     */
+    fun setGnssUploadEnabled(enabled: Boolean): Int
+    fun isGnssUploadEnabled(): Boolean
+
+    /** The subset of [recordIds] that is still PENDING (re-checked right before a send). */
+    fun pendingSubset(recordIds: Collection<String>): Set<String>
 
     /** Mark exactly these IDs ACKED (after a verified committed response). */
     fun markAcked(recordIds: Collection<String>, ackedAtMs: Long)

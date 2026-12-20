@@ -1,5 +1,6 @@
 package io.github.zawa356.romlogger.core.sync
 
+import io.github.zawa356.romlogger.core.model.ChannelKind
 import io.github.zawa356.romlogger.core.model.ProfileRevision
 import io.github.zawa356.romlogger.core.model.RecordKind
 import io.github.zawa356.romlogger.core.model.RunInfo
@@ -26,6 +27,7 @@ class FakeSpool : Spool {
     val state = HashMap<String, SyncState>()
     val quarantineReasons = HashMap<String, String>()
     var markAckedCalls = 0
+    private var gnssUploadEnabled = true
 
     override fun saveRun(run: RunInfo) { runs[run.runId] = run }
     override fun endRun(runId: String, endedAtMs: Long) { runs[runId] = runs.getValue(runId).copy(endedAtMs = endedAtMs) }
@@ -42,7 +44,8 @@ class FakeSpool : Spool {
         }
         for (r in records) {
             this.records += r
-            state[r.recordId] = if (r.eligibility == SyncEligibility.LOCAL_ONLY) SyncState.LOCAL_ONLY else SyncState.PENDING
+            val withheld = !gnssUploadEnabled && r.kind == RecordKind.OBSERVATION && r.channel == ChannelKind.GNSS
+            state[r.recordId] = if (r.eligibility == SyncEligibility.LOCAL_ONLY || withheld) SyncState.LOCAL_ONLY else SyncState.PENDING
         }
     }
 
@@ -64,6 +67,20 @@ class FakeSpool : Spool {
         val ofRun = eligible.filter { it.runId == pick.runId }.sortedBy { it.sequence }
         return if (preferNewest) ofRun.takeLast(maxRecords) else ofRun.take(maxRecords)
     }
+
+    override fun setGnssUploadEnabled(enabled: Boolean): Int {
+        gnssUploadEnabled = enabled
+        if (enabled) return 0
+        val ids = records.filter { it.kind == RecordKind.OBSERVATION && it.channel == ChannelKind.GNSS && state[it.recordId] == SyncState.PENDING }
+            .map { it.recordId }
+        ids.forEach { state[it] = SyncState.LOCAL_ONLY }
+        return ids.size
+    }
+
+    override fun isGnssUploadEnabled(): Boolean = gnssUploadEnabled
+
+    override fun pendingSubset(recordIds: Collection<String>): Set<String> =
+        recordIds.filter { state[it] == SyncState.PENDING }.toSet()
 
     override fun markAcked(recordIds: Collection<String>, ackedAtMs: Long) {
         markAckedCalls++
