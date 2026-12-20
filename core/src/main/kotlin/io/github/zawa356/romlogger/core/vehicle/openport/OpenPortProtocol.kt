@@ -1,0 +1,243 @@
+package io.github.zawa356.romlogger.core.vehicle.openport
+
+import io.github.zawa356.romlogger.core.vehicle.adapter.SsmKLineLink
+import io.github.zawa356.romlogger.core.vehicle.adapter.SsmRequestAllowlist
+
+/*
+ * OpenPort 2.0 host protocol, independent Kotlin implementation.
+ *
+ * Written from the public descriptions listed in docs/vehicle/s3-openport-transport.md §2
+ * (facts only; no third-party code, disassembly fragments or vendor binaries are used or
+ * included). Each fact used here is tagged there with how well it is verified.
+ *
+ * Shape: host -> adapter is an ASCII line "at<verb>[<channel>] <args...> <seq>\r\n",
+ * optionally followed in the same write by binary payload. Adapter -> host interleaves
+ * ASCII replies "ar<letter> ... [<seq>]\r\n" and binary records
+ * 'a' 'r' <channel digit> <len> <status> <body...>.
+ */
+
+/**
+ * The complete set of adapter commands this app can encode. There is no public way to
+ * build any other line: no firmware/bootloader (`atx`), programming voltage (`atv`/`atp`),
+ * K-line init (`atw`/`aty`), periodic message (`atm`) or configuration write (`ats`).
+ * Every channel argument is fixed to ISO 9141 K-line (channel 3) at [SsmKLineLink.BAUD].
+ */
+sealed class OpenPortCommand {
+    /** Expected reply verb letter ('o' = aro, 'i' = ari, 'r' = arr). */
+    internal abstract val replyVerb: Char
+    internal abstract val numbered: Boolean
+    internal abstract fun line(seq: Int): String
+    internal open fun payload(): ByteArray = EMPTY
+
+    internal fun toBytes(seq: Int): ByteArray {
+        val l = (line(seq) + "\r\n").toByteArray(Charsets.US_ASCII)
+        val p = payload()
+        return if (p.isEmpty()) l else l + p
+    }
+
+    /** `ati`: firmware identification. Unnumbered; answered with `ari <text>`. */
+    data object Identify : OpenPortCommand() {
+        override val replyVerb = 'i'
+        override val numbered = false
+        override fun line(seq: Int) = "ati"
+    }
+
+    /** `atr 16`: battery voltage on OBD pin 16 in millivolts (read only). */
+    data object ReadBatteryVoltage : OpenPortCommand() {
+        override val replyVerb = 'r'
+        override val numbered = true
+        override fun line(seq: Int) = "atr $PIN_VBATT $seq"
+    }
+
+    /** `ata`: close every channel and switch every output off. */
+    data object CloseAll : OpenPortCommand() {
+        override val replyVerb = 'o'
+        override val numbered = true
+        override fun line(seq: Int) = "ata $seq"
+    }
+
+    /** `ato3 <flags> 4800 0`: ISO 9141 on K (pin 7) only, adapter appends no checksum. */
+    data object OpenSsmKLine : OpenPortCommand() {
+        override val replyVerb = 'o'
+        override val numbered = true
+        override fun line(seq: Int) = "ato$CHANNEL_ISO9141 $CONNECT_FLAGS ${SsmKLineLink.BAUD} 0 $seq"
+    }
+
+    /** `atf3 1 0 1` + mask 00 + pattern 00: a pass-all filter (none = nothing delivered). */
+    data object PassAllFilter : OpenPortCommand() {
+        override val replyVerb = 'f'
+        override val numbered = true
+        override fun line(seq: Int) = "atf$CHANNEL_ISO9141 $FILTER_PASS 0 1 $seq"
+        override fun payload() = byteArrayOf(0x00, 0x00)
+    }
+
+    /** `atc3`: close the K-line channel. */
+    data object CloseSsmKLine : OpenPortCommand() {
+        override val replyVerb = 'o'
+        override val numbered = true
+        override fun line(seq: Int) = "atc$CHANNEL_ISO9141 $seq"
+    }
+
+    /**
+     * `att3 <len> 0 <budget_us>` + one read-only SSM request. The payload is re-validated
+     * with [SsmRequestAllowlist]; construction fails for anything else.
+     */
+    class TransmitSsm(ssmFrame: ByteArray, val budgetUs: Int = DEFAULT_TX_BUDGET_US) : OpenPortCommand() {
+        private val frame = ssmFrame.copyOf()
+
+        init {
+            SsmRequestAllowlist.check(frame)?.let { throw IllegalArgumentException(it) }
+            require(budgetUs in 1..MAX_TX_BUDGET_US) { "transmit budget out of range" }
+        }
+
+        override val replyVerb = 'o'
+        override val numbered = true
+        override fun line(seq: Int) = "att$CHANNEL_ISO9141 ${frame.size} 0 $budgetUs $seq"
+        override fun payload() = frame.copyOf()
+        override fun toString() = "TransmitSsm(bytes=${frame.size})"
+    }
+
+    companion object {
+        const val CHANNEL_ISO9141 = 3
+        const val PIN_VBATT = 16
+
+        /** J2534 ISO9141_NO_CHECKSUM (0x200): SSM frames already carry their checksum. */
+        const val FLAG_ISO9141_NO_CHECKSUM = 0x200
+
+        /** J2534 ISO9141_K_LINE_ONLY (0x1000): do not drive the L line. */
+        const val FLAG_ISO9141_K_LINE_ONLY = 0x1000
+        const val CONNECT_FLAGS = FLAG_ISO9141_NO_CHECKSUM or FLAG_ISO9141_K_LINE_ONLY
+        const val FILTER_PASS = 1
+        const val DEFAULT_TX_BUDGET_US = 1_000_000
+        const val MAX_TX_BUDGET_US = 5_000_000
+        private val EMPTY = ByteArray(0)
+    }
+}
+
+/** Something decoded from the adapter's byte stream. */
+sealed interface OpenPortEvent {
+    /** ASCII reply `ar<verb><rest>`; [tokens] is [rest] split on spaces. */
+    data class Reply(val verb: Char, val rest: String) : OpenPortEvent {
+        val tokens: List<String> get() = rest.trim().split(' ').filter { it.isNotEmpty() }
+
+        /** Trailing sequence number, when the last token is a plain decimal. */
+        val trailingNumber: Int? get() = tokens.lastOrNull()?.toIntOrNull()
+    }
+
+    /** Binary record on [channel] (0..9) with [status] and the bytes after it. */
+    class Frame(val channel: Int, val status: Int, val body: ByteArray) : OpenPortEvent {
+        override fun toString() = "Frame(channel=$channel, status=0x%02X, bodyLength=${body.size})".format(status)
+    }
+}
+
+/**
+ * Incremental decoder for the adapter byte stream (64-byte bulk packets may split or
+ * join records arbitrarily). Bytes that are neither an ASCII reply nor a binary record are
+ * skipped until the next `ar`, and the number of skipped bytes is counted, never guessed.
+ */
+class OpenPortStreamDecoder(private val maxBuffer: Int = 8192) {
+    private var buf = ByteArray(1024)
+    private var len = 0
+
+    var discardedBytes: Long = 0
+        private set
+
+    fun feed(bytes: ByteArray, offset: Int = 0, length: Int = bytes.size - offset) {
+        require(offset >= 0 && length >= 0 && offset + length <= bytes.size)
+        if (len + length > maxBuffer) {
+            // A stuck stream: drop what we have rather than grow without bound.
+            discardedBytes += len
+            len = 0
+        }
+        if (len + length > buf.size) buf = buf.copyOf(maxOf(buf.size * 2, len + length))
+        System.arraycopy(bytes, offset, buf, len, length)
+        len += length
+    }
+
+    /** Next complete event, or null when more bytes are needed. */
+    fun next(): OpenPortEvent? {
+        while (true) {
+            val start = indexOfAr()
+            if (start < 0) {
+                // Keep a trailing 'a' that may be the start of the next "ar".
+                val keep = if (len > 0 && buf[len - 1] == 'a'.code.toByte()) 1 else 0
+                drop(len - keep)
+                return null
+            }
+            if (start > 0) drop(start)
+            if (len < 3) return null
+            val kind = buf[2].toInt() and 0xFF
+            when {
+                kind in '0'.code..'9'.code -> {
+                    if (len < 4) return null
+                    val recLen = buf[3].toInt() and 0xFF
+                    if (recLen < 1) { drop(2); continue }
+                    if (len < 4 + recLen) return null
+                    val status = buf[4].toInt() and 0xFF
+                    val body = buf.copyOfRange(5, 4 + recLen)
+                    val ev = OpenPortEvent.Frame(kind - '0'.code, status, body)
+                    consume(4 + recLen)
+                    return ev
+                }
+                kind in 'a'.code..'z'.code -> {
+                    val crlf = indexOfCrLf(3)
+                    if (crlf < 0) {
+                        if (len > MAX_REPLY_LINE) { drop(2); continue }
+                        return null
+                    }
+                    val rest = String(buf, 3, crlf - 3, Charsets.US_ASCII)
+                    if (rest.any { it.code !in 0x20..0x7E }) { drop(2); continue }
+                    consume(crlf + 2)
+                    return OpenPortEvent.Reply(kind.toChar(), rest)
+                }
+                else -> { drop(2); continue }
+            }
+        }
+    }
+
+    fun clear() { discardedBytes += len; len = 0 }
+
+    private fun indexOfAr(): Int {
+        for (i in 0 until len - 1) if (buf[i] == 'a'.code.toByte() && buf[i + 1] == 'r'.code.toByte()) return i
+        return -1
+    }
+
+    private fun indexOfCrLf(from: Int): Int {
+        for (i in from until len - 1) if (buf[i] == '\r'.code.toByte() && buf[i + 1] == '\n'.code.toByte()) return i
+        return -1
+    }
+
+    private fun drop(n: Int) { discardedBytes += n; consume(n) }
+
+    private fun consume(n: Int) {
+        System.arraycopy(buf, n, buf, 0, len - n)
+        len -= n
+    }
+
+    companion object {
+        const val MAX_REPLY_LINE = 256
+    }
+}
+
+/**
+ * Status byte of a K-line record. Only plain received data is passed on: loopback echoes,
+ * transmit indications and START/END markers that carry just a 4-byte timestamp are
+ * dropped. See the transport document §2 for the evidence level of this layout.
+ */
+object OpenPortKLineRecords {
+    const val STATUS_START = 0x80
+    const val STATUS_END = 0x40
+    const val STATUS_LOOPBACK = 0x20
+    const val STATUS_TX_INDICATION = 0x10
+    const val TIMESTAMP_LENGTH = 4
+
+    /** Received ECU bytes carried by [frame], or null when it carries none. */
+    fun dataOf(frame: OpenPortEvent.Frame): ByteArray? {
+        if (frame.channel != OpenPortCommand.CHANNEL_ISO9141) return null
+        val s = frame.status
+        if (s and STATUS_LOOPBACK != 0) return null
+        if (s and STATUS_TX_INDICATION != 0) return null
+        if (s and (STATUS_START or STATUS_END) != 0 && frame.body.size == TIMESTAMP_LENGTH) return null
+        return frame.body.takeIf { it.isNotEmpty() }
+    }
+}
