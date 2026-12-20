@@ -75,7 +75,9 @@ data class UsbDeviceDescriptor(
 
 /**
  * Known VID/PID pairs. Sources (public, not verified on the owner's clone yet):
- * OpenPort 2.0 0403:CC4D, with CC4B/CC4C listed by third-party driver notes;
+ * OpenPort 2.0 0403:CC4D (several third-party sources agree). CC4B/CC4C are UNVERIFIED:
+ * only third-party reverse-engineering notes list them (docs/research/s2-openport-adoption.md
+ * §5.3). Every OPENPORT2 result is UNSUPPORTED, so a wrong match sends nothing.
  * FTDI FT232R 0403:6001 for KKL cables. Clones may differ; that is an open hardware check.
  */
 object UsbAdapterCatalog {
