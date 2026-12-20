@@ -13,6 +13,7 @@ import io.github.zawa356.romlogger.core.acquisition.SessionManager
 import io.github.zawa356.romlogger.core.acquisition.SourceBinding
 import io.github.zawa356.romlogger.core.acquisition.Ticker
 import io.github.zawa356.romlogger.core.config.AcquisitionMode
+import io.github.zawa356.romlogger.core.config.AcquisitionModePolicy
 import io.github.zawa356.romlogger.core.config.SettingsRepository
 import io.github.zawa356.romlogger.core.config.TokenStore
 import io.github.zawa356.romlogger.core.config.profile.BuiltInProfiles
@@ -243,9 +244,27 @@ class AppGraph(context: Context) {
         (BuiltInProfiles.byId(settings.settings.value.activeMeasurementProfileId) ?: BuiltInProfiles.byId(BuiltInProfiles.STANDARD)!!).ecuTargetHz
 
     /**
+     * S3-C C-6: the measured GNSS/IMU mode (ECU UNSUPPORTED) is a Lab/debug aid and is
+     * offered in debug builds only; release builds always record MOCK (see AcquisitionModePolicy).
+     */
+    val deviceSensorModeAllowed: Boolean = BuildConfig.DEBUG
+
+    /** Mode used for the next run (a stored mode the build does not allow falls back to MOCK). */
+    fun effectiveAcquisitionMode(s: AppSettings = settings.settings.value): AcquisitionMode =
+        AcquisitionModePolicy.effective(s.acquisitionMode, deviceSensorModeAllowed)
+
+    /** Settings switch; applies from the next start (sources are bound once per run). */
+    fun setDeviceSensorMode(enabled: Boolean) {
+        val mode = if (enabled && deviceSensorModeAllowed) AcquisitionMode.REAL_ECU_UNSUPPORTED else AcquisitionMode.MOCK
+        settings.update { it.copy(acquisitionMode = mode) }
+    }
+
+    /**
      * MOCK: synthetic ECU/GNSS/IMU (labelled SYNTHETIC end to end).
-     * REAL_ECU_UNSUPPORTED: ECU source reports UNSUPPORTED (no accepted USB transport yet);
-     * Android GNSS/IMU are measured.
+     * REAL_ECU_UNSUPPORTED (debug builds only): ECU source reports UNSUPPORTED and opens no
+     * adapter (nothing is sent to OpenPort/KKL); Android GNSS/IMU are measured and report
+     * PERMISSION_DENIED/UNAVAILABLE instead of values when they cannot measure.
+     * One run never mixes synthetic and measured sources of the same channel.
      */
     fun sourcesFor(revision: ProfileRevision): List<SourceBinding> {
         val s = settings.settings.value
@@ -253,7 +272,7 @@ class AppGraph(context: Context) {
         val gnssIds = revision.parameters.filter { it.channel == ChannelKind.GNSS }.map { it.parameterId }
         val imuIds = revision.parameters.filter { it.channel == ChannelKind.IMU }.map { it.parameterId }
         val out = ArrayList<SourceBinding>()
-        when (s.acquisitionMode) {
+        when (effectiveAcquisitionMode(s)) {
             AcquisitionMode.MOCK -> {
                 if (ecuIds.isNotEmpty()) out += SourceBinding(MockEcuSource(ticker), AcquisitionRequest(ecuIds, ecuTargetHz()))
                 if (gnssIds.isNotEmpty()) out += SourceBinding(MockGnssSource(ticker), AcquisitionRequest(gnssIds, s.gnssHz))
