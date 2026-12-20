@@ -58,7 +58,7 @@ class Obd2PolicyAndPidsTest {
         assertNotNull(policy.check(iso(0x7DF, 0x01, 0x0C, flags = J2534TxFlags.CAN_29BIT_ID)), "0x7DF as 29-bit")
         assertNotNull(policy.check(iso(0x18DAF110, 0x01, 0x0C, flags = J2534TxFlags.CAN_29BIT_ID)), "ECU->tester direction")
         assertNotNull(policy.check(iso(0x7E0, 0x01, 0x0C, flags = J2534TxFlags.ISO15765_ADDR_TYPE)))
-        assertNotNull(policy.check(PassThruMsg(J2534Protocol.ISO9141, 0, 0, 0, b(0x68, 0x6A, 0xF1, 0x01, 0x0C))))
+        assertNotNull(policy.check(PassThruMsg(J2534Protocol.J1850VPW, 0, 0, 0, b(0x68, 0x6A, 0xF1, 0x01, 0x0C))), "J1850 not covered")
     }
 
     @Test

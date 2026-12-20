@@ -17,14 +17,18 @@ import io.github.zawa356.romlogger.j2534.api.TransmitPolicy
  * (physical), 29-bit 0x18DB33F1 (functional) and 0x18DAxxF1 (physical).
  * For protocol CAN (raw frames) only ISO-TP single frames carrying an allowed request and
  * flow-control frames (needed when a client does ISO-TP itself) are allowed.
+ * For ISO9141 / ISO14230 only the generic OBD functional request headers (ISO 9141-2
+ * `68 6A F1`, ISO 14230-4 `Cx 33 F1`) are allowed, see [Obd2KLineFraming]. This does not
+ * cover SSM2 (0x80 0x10 0xF0 …), which has its own allowlist in the product code.
  */
 class Obd2ReadOnlyPolicy @JvmOverloads constructor(
     private val allowReadDtc: Boolean = false,
 ) : TransmitPolicy {
 
     override fun check(msg: PassThruMsg): String? {
+        if (msg.protocolId == J2534Protocol.ISO9141 || msg.protocolId == J2534Protocol.ISO14230) return checkKLine(msg)
         if (msg.protocolId != J2534Protocol.ISO15765 && msg.protocolId != J2534Protocol.CAN) {
-            return "OBD-II read-only policy covers CAN/ISO15765 only (got ${J2534Protocol.name(msg.protocolId)})"
+            return "OBD-II read-only policy covers CAN/ISO15765/ISO9141/ISO14230 only (got ${J2534Protocol.name(msg.protocolId)})"
         }
         if (msg.txFlags and J2534TxFlags.ISO15765_ADDR_TYPE != 0) return "extended addressing is not an OBD-II legislated format"
         val d = msg.data
@@ -46,6 +50,21 @@ class Obd2ReadOnlyPolicy @JvmOverloads constructor(
             0x3 -> if (physical && (pci and 0x0F) <= 2 && body.size >= 3) null else "flow control only to a physical OBD-II id"
             else -> "multi-frame requests are not needed for read-only OBD-II and are refused"
         }
+    }
+
+    /**
+     * K-Line (ISO 9141-2 / ISO 14230-4) generic OBD request: J2534 data = header + payload
+     * without checksum; only the functional tester→OBD header is accepted.
+     */
+    private fun checkKLine(msg: PassThruMsg): String? {
+        val format = if (msg.protocolId == J2534Protocol.ISO9141) Obd2KLineFraming.Format.ISO9141_2 else Obd2KLineFraming.Format.ISO14230_4
+        val f = Obd2KLineFraming.parse(format, msg.data, hasChecksum = false)
+            ?: return "not a well-formed generic OBD-II ${format.name} request header"
+        val okTarget = if (format == Obd2KLineFraming.Format.ISO9141_2) Obd2KLineFraming.ISO9141_REQ_TARGET else Obd2KLineFraming.KWP_FUNCTIONAL_TARGET
+        if (!f.functional || f.target != okTarget || f.source != Obd2KLineFraming.TESTER) {
+            return "only the functional tester->OBD request header is allowed on K-Line"
+        }
+        return checkPayload(f.payload)
     }
 
     /** Checks a request payload (service id first). Null when allowed. */
