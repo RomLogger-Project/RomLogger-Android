@@ -2,6 +2,8 @@ package io.github.zawa356.romlogger.core.sync
 
 import io.github.zawa356.romlogger.core.config.AppSettings
 import io.github.zawa356.romlogger.core.config.TokenStore
+import io.github.zawa356.romlogger.core.model.ChannelKind
+import io.github.zawa356.romlogger.core.model.RecordKind
 import io.github.zawa356.romlogger.core.model.StoredRecord
 import io.github.zawa356.romlogger.core.spool.Spool
 import io.github.zawa356.romlogger.core.util.Clock
@@ -50,6 +52,8 @@ class SyncEngine(
     private val random: Random = Random.Default,
     /** Refuse scopes whose token was not provisioned for the scope's origin (app wiring). */
     private val requireTokenBinding: Boolean = true,
+    /** S3-D(1) device-local GNSS upload switch; default always ON. */
+    private val gnssGate: GnssUploadGate = GnssUploadGate(true, spool),
 ) : SyncRunner {
 
     /** Test/compat constructor: a fixed [api] and an unbound token. App wiring uses the primary one. */
@@ -62,9 +66,10 @@ class SyncEngine(
         ids: IdGenerator,
         config: SyncConfig = SyncConfig(),
         random: Random = Random.Default,
+        gnssGate: GnssUploadGate = GnssUploadGate(true, spool),
     ) : this(spool, AgentApiFactory { api },
         { ConnectionScopes.current(settings(), tokenStore, requireTokenBinding = false) },
-        clock, ids, config, random, requireTokenBinding = false)
+        clock, ids, config, random, requireTokenBinding = false, gnssGate = gnssGate)
 
     private var cachedApiScope: ConnectionScope? = null
     private var cachedApi: AgentApi? = null
@@ -241,8 +246,10 @@ class SyncEngine(
 
         val mapped = ArrayList<Pair<StoredRecord, WireRecord>>()
         val invalid = ArrayList<Pair<StoredRecord, String>>()
+        val gnssAllowed = gnssGate.allowsGnss()
         for (r in candidates.take(batchLimit)) {
             if (r.runId != runId) continue
+            if (!gnssAllowed && isGnssObservation(r)) continue // upload OFF: stays local (spool withholds it)
             when (val m = WireMapper.toWire(r)) {
                 is WireMapper.Mapping.Mapped -> mapped += r to m.record
                 is WireMapper.Mapping.NotSendable -> Unit // never leaves the device
@@ -259,12 +266,33 @@ class SyncEngine(
         }
 
         val fitted = fitToBudget(ctx, runId, mapped)
+        if (!current(ctx)) return scopeChanged()
+        // A GNSS upload OFF waits on this permit, so it never lands between the check and the send.
+        return gnssGate.withSendPermit { allowed -> postChecked(ctx, runId, fitted, fromBisect, allowed) }
+    }
+
+    private fun isGnssObservation(r: StoredRecord) = r.kind == RecordKind.OBSERVATION && r.channel == ChannelKind.GNSS
+
+    /**
+     * Re-check the stored state right before sending: a batch built earlier or an in-memory bisect
+     * copy must not (re)send records that meanwhile became ACKED/QUARANTINED/LOCAL_ONLY (e.g. GNSS
+     * withheld by an OFF, which must not reappear after ON), nor GNSS while upload is OFF.
+     */
+    private fun postChecked(
+        ctx: Ctx,
+        runId: String,
+        fitted: List<Pair<StoredRecord, WireRecord>>,
+        fromBisect: Boolean,
+        gnssAllowed: Boolean,
+    ): Step {
+        val stillPending = spool.pendingSubset(fitted.map { it.first.recordId })
+        val ready = fitted.filter { (r, _) -> r.recordId in stillPending && (gnssAllowed || !isGnssObservation(r)) }
+        if (ready.isEmpty()) return Step.Continue(true)
         val batchId = ids.newId() // new ID for every send; never reused with another body
         val req = WireBatchRequest(batchId = batchId, deviceId = ctx.deviceId, vehicleId = ctx.vehicleId,
-            runId = runId, records = fitted.map { it.second })
-        val sent = fitted.map { it.first }
+            runId = runId, records = ready.map { it.second })
+        val sent = ready.map { it.first }
 
-        if (!current(ctx)) return scopeChanged()
         return when (val res = ctx.api.postBatch(req)) {
             is ApiResult.Ok -> {
                 // A commit ACK is applied only if the target did not change meanwhile; otherwise

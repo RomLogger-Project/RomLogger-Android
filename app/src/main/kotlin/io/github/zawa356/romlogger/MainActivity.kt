@@ -66,12 +66,19 @@ class MainActivity : ComponentActivity() {
         val cautions: StateFlow<List<String>> = permissions
             .map { p -> p?.let { RuntimePermissionPolicy.notes(it).map(RuntimeNote::text) } ?: emptyList() }
             .stateIn(lifecycleScope, SharingStarted.Eagerly, emptyList())
-        val runtimeUi: StateFlow<RuntimeUi> = combine(permissions, graph.runtimePrefs.usbAutoStart, usbFlow) { p, auto, usb ->
+        val gnssGate = graph.gnssUploadGate
+        val runtimeUi: StateFlow<RuntimeUi> = combine(
+            permissions, graph.runtimePrefs.usbAutoStart, usbFlow,
+            combine(gnssGate.enabled, gnssGate.committing, gnssGate.failed) { on, pending, failed -> Triple(on, pending, failed) },
+        ) { p, auto, usb, gnss ->
             RuntimeUi(
                 permissionNotes = p?.let { RuntimePermissionPolicy.notes(it) } ?: emptyList(),
                 canRequestPermissions = p != null && RuntimePermissionPolicy.permissionsToRequest(p).isNotEmpty(),
                 usbAutoStart = auto,
                 usbStatus = usb,
+                gnssUpload = gnss.first,
+                gnssUploadPending = gnss.second,
+                gnssUploadFailed = gnss.third,
             )
         }.stateIn(lifecycleScope, SharingStarted.Eagerly, RuntimeUi())
         val holder = MeterStateHolder(
@@ -114,6 +121,7 @@ class MainActivity : ComponentActivity() {
                     onRequestPermissions = { requestPermissions() },
                     onOpenAppSettings = { startActivity(PermissionSnapshot.appSettingsIntent(this)) },
                     onSetUsbAutoStart = { graph.runtimePrefs.setUsbAutoStart(it) },
+                    onSetGnssUpload = { graph.setGnssUpload(it) },
                 ),
             )
         }
