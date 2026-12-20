@@ -21,8 +21,10 @@ internal class MsgFilter(val id: Int, val type: Int, mask: ByteArray, pattern: B
  * - no pass filter (and no flow-control filter) installed → nothing is received;
  * - a message is received when at least one pass (or flow-control) filter matches and
  *   no block filter matches (block wins).
- * Flow-control filters behave as pass filters for the device's own check; segmentation
- * and flow-control frames belong to the backend.
+ * Flow-control filters behave as pass filters for the device's own check (an ISO15765
+ * channel needs no pass filter); segmentation and flow-control frames belong to the
+ * backend. ISO15765 TX_MSG_TYPE messages (echo, TX_INDICATION) bypass this check in
+ * [PassThruDevice].
  */
 internal class MsgFilters {
     private val filters = LinkedHashMap<Int, MsgFilter>()

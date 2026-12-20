@@ -11,6 +11,7 @@ import io.github.zawa356.romlogger.j2534.api.J2534Limits
 import io.github.zawa356.romlogger.j2534.api.J2534Protocol
 import io.github.zawa356.romlogger.j2534.api.J2534RxStatus
 import io.github.zawa356.romlogger.j2534.api.J2534Status as S
+import io.github.zawa356.romlogger.j2534.api.J2534TxFlags
 import io.github.zawa356.romlogger.j2534.api.PassThruApi
 import io.github.zawa356.romlogger.j2534.api.PassThruMsg
 import io.github.zawa356.romlogger.j2534.api.PassThruVersion
@@ -29,6 +30,15 @@ fun interface BackendFactory {
 interface TransmitPolicyProvider {
     fun transmitPolicy(protocolId: Int): TransmitPolicy
 }
+
+/**
+ * Optional interface of a [BackendChannel]: the channel produces its own loopback echoes
+ * (rxStatus [J2534RxStatus.TX_MSG_TYPE]) once LOOPBACK = 1 has been applied through
+ * [BackendChannel.applyConfig]. The device layer then does not add its own echo, so each
+ * transmitted message is echoed exactly once. Channels without it (K-Line backends) get
+ * the device-generated echo.
+ */
+interface NativeLoopback
 
 object TransmitPolicies {
     /** Default for backends that do not state a policy: refuse every transmit. */
@@ -66,10 +76,21 @@ data class PassThruDeviceOptions(
  *   it is open returns ERR_DEVICE_IN_USE.
  * - Device and channel IDs come from one counter, so an ID is never both.
  * - Last error is the text of the most recent failing call (not cleared on success).
- * - Received and loopback messages are timestamped by this layer from the injected
- *   [Clock]: microseconds since PassThruOpen, wrapped to unsigned 32 bit.
- * - Loopback echoes are produced here after the backend reports the transmit done, carry
- *   [J2534RxStatus.TX_MSG_TYPE] and go through the same filters as received messages.
+ * - Timestamps: a non-zero timestamp from the backend (adapter time base) is kept;
+ *   otherwise the message is stamped from the injected [Clock] (microseconds since
+ *   PassThruOpen, unsigned 32 bit). A delivered timestamp is never 0 (RomRaider ignores
+ *   messages with timestamp 0); the 32-bit wrap skips 0.
+ * - Loopback: channels implementing [NativeLoopback] (CAN / ISO15765) echo by themselves;
+ *   for the others this layer produces the echo after the backend reports the transmit
+ *   done. Echoes carry [J2534RxStatus.TX_MSG_TYPE].
+ * - Filtering: on ISO15765, messages with TX_MSG_TYPE (loopback echoes, TX_INDICATION
+ *   0x09) are delivered without filter matching; received messages (including
+ *   START_OF_MESSAGE indications) are delivered when a flow-control or pass filter matches
+ *   and no block filter does. On other protocols every message, echoes included, goes
+ *   through pass/block filters.
+ * - TxFlags: only flags meaningful for the protocol are accepted (ISO9141/ISO14230:
+ *   WAIT_P3_MIN_ONLY; CAN/ISO15765: ISO15765_FRAME_PAD, ISO15765_ADDR_TYPE, CAN_29BIT_ID);
+ *   others → ERR_INVALID_FLAGS, nothing sent.
  * - Unsupported by design (ERR_NOT_SUPPORTED): programming voltage, periodic messages,
  *   FIVE_BAUD_INIT/FAST_INIT, functional message lookup tables, READ_PROG_VOLTAGE.
  */
@@ -123,7 +144,8 @@ class PassThruDevice @JvmOverloads constructor(
         fail(S.ERR_FAILED, "$op: ${e.javaClass.simpleName}: ${e.message}")
     }
 
-    private fun nowUs(d: Device): Long = ((clock.nowMs() - d.openedAtMs) * 1000L) and 0xFFFF_FFFFL
+    /** Microseconds since open, unsigned 32 bit, never 0 (0 is skipped at wrap too). */
+    private fun nowUs(d: Device): Long = (((clock.nowMs() - d.openedAtMs) * 1000L) and 0xFFFF_FFFFL).let { if (it == 0L) 1L else it }
 
     private fun deviceOrNull(id: Int): Device? = device?.takeIf { it.id == id }
 
@@ -134,15 +156,29 @@ class PassThruDevice @JvmOverloads constructor(
         else -> 0
     }
 
+    /** TxFlags a message may carry on [protocolId]; null = not checked (protocol without a backend here). */
+    private fun allowedTxFlags(protocolId: Int): Int? = when (protocolId) {
+        J2534Protocol.ISO9141, J2534Protocol.ISO14230 -> J2534TxFlags.WAIT_P3_MIN_ONLY
+        J2534Protocol.CAN, J2534Protocol.ISO15765 ->
+            J2534TxFlags.ISO15765_FRAME_PAD or J2534TxFlags.ISO15765_ADDR_TYPE or J2534TxFlags.CAN_29BIT_ID
+        else -> null
+    }
+
+    private fun filterAccepts(ch: Channel, msg: PassThruMsg): Boolean {
+        if (ch.protocolId == J2534Protocol.ISO15765 && msg.rxStatus and J2534RxStatus.TX_MSG_TYPE != 0) return true
+        return ch.filters.accepts(msg)
+    }
+
     /** Puts [msg] into [ch]'s buffer if the filters accept it. */
     private fun deliver(ch: Channel, msg: PassThruMsg) {
-        if (!ch.filters.accepts(msg)) return
+        if (!filterAccepts(ch, msg)) return
         if (ch.rx.size >= options.rxBufferCapacity) {
             ch.overflowed = true
             ch.droppedMessages++
             return
         }
-        msg.timestampUs = nowUs(ch.device)
+        val ts = msg.timestampUs and 0xFFFF_FFFFL
+        msg.timestampUs = if (ts != 0L) ts else nowUs(ch.device)
         ch.rx.addLast(msg)
     }
 
@@ -301,6 +337,11 @@ class PassThruDevice @JvmOverloads constructor(
             if (msg.data.isEmpty() || msg.data.size > J2534Limits.MAX_MSG_DATA) {
                 return fail(S.ERR_INVALID_MSG, "PassThruWriteMsgs[$i]: data size ${msg.data.size}")
             }
+            allowedTxFlags(ch.protocolId)?.let { allowed ->
+                if (msg.txFlags and allowed.inv() != 0) {
+                    return fail(S.ERR_INVALID_FLAGS, "PassThruWriteMsgs[$i]: TxFlags 0x%X not valid on ${J2534Protocol.name(ch.protocolId)}".format(msg.txFlags))
+                }
+            }
             val out = msg.copy()
             ch.policy.check(out)?.let { return fail(S.ERR_INVALID_MSG, "PassThruWriteMsgs[$i]: refused by transmit policy: $it") }
             try {
@@ -311,7 +352,7 @@ class PassThruDevice @JvmOverloads constructor(
                 return fail(S.ERR_FAILED, "PassThruWriteMsgs[$i]: ${e.javaClass.simpleName}")
             }
             numMsgs[0] = i + 1
-            if (ch.config.loopback) {
+            if (ch.config.loopback && ch.backend !is NativeLoopback) {
                 deliver(ch, out.copy().also { it.rxStatus = J2534RxStatus.TX_MSG_TYPE; it.protocolId = ch.protocolId })
             }
         }

@@ -10,6 +10,11 @@ import io.github.zawa356.romlogger.j2534.api.J2534RxStatus
 import io.github.zawa356.romlogger.j2534.api.J2534Status
 import io.github.zawa356.romlogger.j2534.api.J2534TxFlags
 import io.github.zawa356.romlogger.j2534.api.PassThruMsg
+import io.github.zawa356.romlogger.j2534.api.TransmitPolicy
+import io.github.zawa356.romlogger.j2534.device.NativeLoopback
+import io.github.zawa356.romlogger.j2534.device.TransmitPolicies
+import io.github.zawa356.romlogger.j2534.device.TransmitPolicyProvider
+import io.github.zawa356.romlogger.j2534.obd.Obd2ReadOnlyPolicy
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingDeque
 import java.util.concurrent.TimeUnit
@@ -20,14 +25,17 @@ import java.util.concurrent.atomic.AtomicLong
  * (ISO-TP segmentation done "in the adapter", as J2534 adapters do in firmware).
  *
  * Research only (Issue #50). Nothing here talks to a real adapter or vehicle; OpenPort
- * CAN on Android is not wired. Read-only enforcement is the device layer's
- * [io.github.zawa356.romlogger.j2534.api.TransmitPolicy]; this backend only moves frames.
+ * CAN on Android is not wired. As a [TransmitPolicyProvider] it states the read-only
+ * [Obd2ReadOnlyPolicy] for both protocols, which [io.github.zawa356.romlogger.j2534.device.PassThruDevice]
+ * enforces before anything reaches the bus; [Options.permissiveTransmitTestOnly] lifts it
+ * for synthetic tests that need arbitrary frames. Channels echo LOOPBACK themselves
+ * ([NativeLoopback]); the device layer does not add a second echo.
  */
 class VirtualCanBackend @JvmOverloads constructor(
     private val bus: VirtualCanBus,
     private val clock: MonotonicClock = MonotonicClock.SYSTEM,
     val options: Options = Options(),
-) : J2534Backend {
+) : J2534Backend, TransmitPolicyProvider {
 
     data class Options(
         val supportedBitRates: Set<Int> = setOf(125_000, 250_000, 500_000),
@@ -40,11 +48,22 @@ class VirtualCanBackend @JvmOverloads constructor(
         /** Mark received ISO15765 messages with ISO15765_PADDING_ERROR when a frame was short. */
         val rxRequirePadding: Boolean = false,
         val vbattMillivolts: Int? = null,
-        /** Upper bound for a blocking transmit when the caller passes timeout 0. */
-        val maxBlockingTransmitMs: Long = 60_000L,
+        /**
+         * Upper bound for an ISO15765 transmit when the caller passes timeout 0. J2534 means
+         * "queue and return" by 0; this backend has no TX queue, so it waits at most this long
+         * (about one N_Bs budget). Kept short because PassThruDevice holds its lock meanwhile.
+         */
+        val maxBlockingTransmitMs: Long = 1_000L,
+        /** Synthetic tests only: state a permissive transmit policy instead of [Obd2ReadOnlyPolicy]. */
+        val permissiveTransmitTestOnly: Boolean = false,
     )
 
     override val name: String = "virtual-can"
+
+    private val policy: TransmitPolicy =
+        if (options.permissiveTransmitTestOnly) TransmitPolicies.PERMISSIVE_VIRTUAL_ONLY else Obd2ReadOnlyPolicy()
+
+    override fun transmitPolicy(protocolId: Int): TransmitPolicy = policy
 
     private val channels = CopyOnWriteArrayList<BackendChannel>()
 
@@ -172,7 +191,7 @@ internal class RawCanChannel(
     private val ids: CanIdMode,
     private val clock: MonotonicClock,
     options: VirtualCanBackend.Options,
-) : BackendChannel {
+) : BackendChannel, NativeLoopback {
     override val protocolId: Int = J2534Protocol.CAN
     private val echoes = RxQueue(options.rxQueueCapacity)
 

@@ -8,6 +8,7 @@ import io.github.zawa356.romlogger.j2534.api.J2534RxStatus
 import io.github.zawa356.romlogger.j2534.api.J2534Status
 import io.github.zawa356.romlogger.j2534.api.J2534TxFlags
 import io.github.zawa356.romlogger.j2534.api.PassThruMsg
+import io.github.zawa356.romlogger.j2534.device.NativeLoopback
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
@@ -30,8 +31,11 @@ import java.util.concurrent.locks.ReentrantLock
  * - Rx statuses: START_OF_MESSAGE indication (data = 4-byte id) when a FF is accepted;
  *   TX_MSG_TYPE|TX_INDICATION (0x09, data = 4-byte id) when a transmission completed (the
  *   value RomRaider's J2534Impl names TX_DONE_LOOPBACK); TX_MSG_TYPE echo of the
- *   full message when LOOPBACK = 1; ISO15765_PADDING_ERROR when padding is required and a
+ *   full message when LOOPBACK = 1 (after the TX indication; the device layer adds no
+ *   echo of its own, see [NativeLoopback]); ISO15765_PADDING_ERROR when padding is required and a
  *   frame was short; CAN_29BIT_ID for 29-bit ids.
+ * - Write timeout 0: waits at most [VirtualCanBackend.Options.maxBlockingTransmitMs]
+ *   (default 1 s, about one N_Bs) instead of queueing; then ERR_TIMEOUT.
  * - Normal addressing only: ISO15765_ADDR_TYPE (extended addressing) → ERR_NOT_SUPPORTED.
  *
  * Threading: a daemon worker thread plays the adapter firmware role (receives frames, sends
@@ -43,7 +47,7 @@ internal class Iso15765Channel(
     private val ids: CanIdMode,
     private val clock: MonotonicClock,
     private val options: VirtualCanBackend.Options,
-) : BackendChannel {
+) : BackendChannel, NativeLoopback {
     override val protocolId: Int = J2534Protocol.ISO15765
 
     private val lock = Any()

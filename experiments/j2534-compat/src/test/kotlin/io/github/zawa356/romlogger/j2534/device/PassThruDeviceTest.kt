@@ -8,6 +8,7 @@ import io.github.zawa356.romlogger.j2534.api.J2534Ioctl
 import io.github.zawa356.romlogger.j2534.api.J2534Protocol
 import io.github.zawa356.romlogger.j2534.api.J2534RxStatus
 import io.github.zawa356.romlogger.j2534.api.J2534Status as S
+import io.github.zawa356.romlogger.j2534.api.J2534TxFlags
 import io.github.zawa356.romlogger.j2534.api.PassThruMsg
 import io.github.zawa356.romlogger.j2534.api.PassThruVersion
 import io.github.zawa356.romlogger.j2534.api.SConfig
@@ -267,6 +268,61 @@ class PassThruDeviceTest {
         assertEquals(S.STATUS_NOERROR, dev.passThruIoctl(ch, J2534Ioctl.CLEAR_RX_BUFFER, null, null))
         assertEquals(1, backend.channels[0].clearRxCalls)
         assertEquals(S.ERR_BUFFER_EMPTY, read(ch, 1, 0).first)
+    }
+
+    @Test fun `timestamp is never 0 even right after open`() {
+        val ch = connect(open())
+        passAll(ch)
+        backend.channels[0].queue(1) // clock not advanced: (now - openedAt) = 0
+        val (_, _, arr) = read(ch, 1, 0)
+        assertEquals(1L, arr[0]!!.timestampUs)
+    }
+
+    @Test fun `non-zero backend timestamp is kept`() {
+        val ch = connect(open())
+        passAll(ch)
+        clock.advance(5)
+        backend.channels[0].rx.addLast(clock.now to PassThruMsg(K, timestampUs = 123_456L, data = byteArrayOf(1)))
+        val (_, _, arr) = read(ch, 1, 0)
+        assertEquals(123_456L, arr[0]!!.timestampUs)
+    }
+
+    @Test fun `ISO15765 delivers TX_MSG_TYPE messages without filter match and received ones via FC filter`() {
+        val ch = connect(open(), J2534Protocol.ISO15765, baud = 500_000)
+        val c = backend.channels[0]
+        val f = IntArray(1)
+        assertEquals(S.STATUS_NOERROR, dev.passThruStartMsgFilter(ch, J2534Filter.FLOW_CONTROL_FILTER,
+            msg(J2534Protocol.ISO15765, 0xFF, 0xFF, 0xFF, 0xFF), msg(J2534Protocol.ISO15765, 0, 0, 7, 0xE8),
+            msg(J2534Protocol.ISO15765, 0, 0, 7, 0xE0), f))
+        fun q(rx: Int, vararg d: Int) = c.rx.addLast(clock.now to PassThruMsg(J2534Protocol.ISO15765, rxStatus = rx, data = ByteArray(d.size) { d[it].toByte() }))
+        q(J2534RxStatus.TX_MSG_TYPE or J2534RxStatus.TX_INDICATION, 0, 0, 7, 0xE0)      // TX done
+        q(J2534RxStatus.TX_MSG_TYPE, 0, 0, 7, 0xE0, 1, 0x0C)                            // echo
+        q(J2534RxStatus.START_OF_MESSAGE, 0, 0, 7, 0xE8)                                 // FF indication
+        q(0, 0, 0, 7, 0xE8, 0x41, 0x0C, 0, 0)                                            // response
+        q(0, 0, 0, 7, 0xE9, 0x41, 0x0C, 0, 0)                                            // other ECU: no filter
+        val (_, n, arr) = read(ch, 8, 0)
+        assertEquals(4, n)
+        assertEquals(listOf(0x09, 0x01, 0x02, 0x00), arr.take(4).map { it!!.rxStatus })
+    }
+
+    @Test fun `ISO9141 echoes still go through pass filters`() {
+        val ch = connect(open())
+        backend.channels[0].rx.addLast(clock.now to PassThruMsg(K, rxStatus = J2534RxStatus.TX_MSG_TYPE, data = byteArrayOf(1)))
+        assertEquals(S.ERR_BUFFER_EMPTY, read(ch, 1, 0).first)
+    }
+
+    @Test fun `TxFlags not meaningful for the protocol are refused with ERR_INVALID_FLAGS`() {
+        val d = open()
+        val ch = connect(d)
+        val c = backend.channels[0]
+        assertEquals(S.ERR_INVALID_FLAGS to 0, write(ch, PassThruMsg(K, txFlags = J2534TxFlags.ISO15765_FRAME_PAD, data = byteArrayOf(1))))
+        assertTrue(c.tx.isEmpty())
+        assertEquals(S.STATUS_NOERROR to 1, write(ch, PassThruMsg(K, txFlags = J2534TxFlags.WAIT_P3_MIN_ONLY, data = byteArrayOf(1))))
+        assertEquals(S.STATUS_NOERROR to 1, write(ch, msg(K, 2))) // RomRaider: TxFlags 0
+        val iso = connect(d, J2534Protocol.ISO15765, baud = 500_000)
+        val isoFlags = J2534TxFlags.ISO15765_FRAME_PAD or J2534TxFlags.CAN_29BIT_ID or J2534TxFlags.ISO15765_ADDR_TYPE
+        assertEquals(S.STATUS_NOERROR to 1, write(iso, PassThruMsg(J2534Protocol.ISO15765, txFlags = isoFlags, data = byteArrayOf(0, 0, 7, 0xE0.toByte(), 1))))
+        assertEquals(S.ERR_INVALID_FLAGS to 0, write(iso, PassThruMsg(J2534Protocol.ISO15765, txFlags = J2534TxFlags.WAIT_P3_MIN_ONLY, data = byteArrayOf(0, 0, 7, 0xE0.toByte(), 1))))
     }
 
     // ---- write ---------------------------------------------------------------------------
