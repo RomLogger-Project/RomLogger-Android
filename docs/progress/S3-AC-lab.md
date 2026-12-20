@@ -147,6 +147,21 @@ Server 側 DB の内訳（MOCK のため全て synthetic）: observation ecu/gns
 - `atr 16 <番号>` への応答 `arr 16 283` と、`ata <番号>` への応答 `aro` には、**末尾の番号が付いていない**。そのため transport が番号の不一致として破棄し、ata が2秒でタイムアウトした。1回目・2回目の「no reply to CloseAll」も同じ原因と考えられる。
 - 利用者によれば、接続中の機材は純正と思われる OpenPort 2.0（互換機ではない）。したがって互換機差ではなく、**ファーム 1.15 系の応答形式**（番号付きコマンドの応答に番号を返さない）である可能性が高い。ファーム更新は禁止事項なので、transport 側で対応する必要がある。比較のための互換機への差し替えは、必要になったら利用者に依頼する。transport が番号なしの応答を受け入れるかどうか（たとえば同時に1コマンドだけ待つ前提で verb が一致すれば受け入れる）は S3-B の判断事項。`arr` の形を検査する車両未接続判定も、番号なしの形に対応させる必要がある。
 
+### A-3 再々実行（#42、番号なし応答対応版）
+- 基準: `sprint/s3-android-hardware` 8c91965（#42 取り込み済み）。JDK17 の `:core:test`（306件、失敗0、skip 1）と `:app:assembleDebug` は PASS。debug APK の sha256 `0053c3925fcba134e03c8c40af4f4877396d7005c696a4e6a504c5892cfbde35` を `adb install -r` で導入。
+- 機材は純正と思われる OpenPort 2.0（fw 1.15.4340）。OBD 側に何もつながっていないことは利用者が確認済み。追加したコマンドはなく（`OpenPortProtocol` は応答トークン数の定義を足しただけ）、3,000 mV の上限もそのままであることを差分で確認してから実行した。
+
+| 実行 | failed_step | firmware | pin16_mV | reply_numbers_echoed | stale_replies_dropped | unmatched_replies | channel_opened_and_released | result | 所要時間 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| identify（open_channel=false） | - | main code version : 1.15.4340 | 283 | false | 0 | なし（0件） | false（開閉は要求していない） | PASS | 約0.1秒 |
+| open_channel=true | - | 同上 | 304 | false | 0 | なし（0件） | true | PASS | 約0.1秒 |
+| 抜き差し後の open_channel=true | - | 同上 | 283 | false | 0 | なし（0件） | true | PASS | 約0.1秒 |
+
+- 判定: **PASS**（車両未接続のアダプター単体での識別と、K-line チャネルの開閉・解放）。`att3`（K-line への送信）はしておらず、ECU との通信は未検証のまま。
+- クラッシュ: なし（crash buffer・dropbox の data_app_crash/anr とも 0 件）。discarded_bytes は3回とも 0。
+- 抜き差し: attach でアプリが起動し、USB 自動開始で記録が始まった（OS の確認ダイアログあり）。記録を手動で止め、`force-stop` してから probe を実行した。
+- fw 1.15.4340 は、番号付きコマンドの応答に番号を付けない（reply_numbers_echoed=false）。番号なしの応答を受け入れる #42 の対応で、識別・開閉とも成功した。
+
 ## 3. N-1〜N-5（debug 限定の利用者導入 CA）
 CA は Lab の Caddy `tls internal` ルート（公開鍵側）。SHA-256 指紋は ~/lab-notes に記録。端末への導入・削除は利用者が手動で行った。
 
@@ -188,7 +203,7 @@ MOCK（合成 GNSS）で実施。
 所見（P3 候補）: #38 の即時 drain は、同期エンジン内部のバックオフが残っていると WorkManager の再試行（1分・2分）まで送信しない。15分待ちは解消しているので、リリースを阻害しない。
 
 ## 2回目の未完了・次の判断
-- A-3: 純正と思われる OpenPort 2.0（fw 1.15.4340）が、番号付きコマンドへの応答に番号を付けない。S3-B で番号なし応答の受け入れと、それに合わせた車両未接続判定の対応を検討する（診断版の結果は上記）。
+- A-3: #42（番号なし応答の受け入れ）で、純正と思われる OpenPort 2.0（fw 1.15.4340）の識別と K-line チャネルの開閉が PASS（抜き差し後も PASS）。ECU との通信（`att3`）は S4 の許可待ち。
 - GNSS: Beam Pro は GPS ハードウェアを持たない。利用者の方針（2026-12-20 JST）: GNSS 実測（C-6 の GNSS 部分）は実運用の GPS 付き端末 X10 で検証する。S3 では X10 接続が対象外のため、S4 の許可後に実施する（未着手）。
 - N-5: 公開 CA の試験用 Server を用意するまで NOT RUN。
 - P3 候補: #38 の即時 drain が同期エンジンのバックオフに引きずられる（最大で数分）。
