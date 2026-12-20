@@ -43,7 +43,7 @@ class FakeOpenPortDevice(
     var arrReply: ((seq: Int?) -> String)? = null
     /**
      * Simulate an adapter that does not echo command numbers in its replies, like the
-     * compatible adapter on firmware 1.15 seen in the Lab (`arr 16 283`, `aro`).
+     * adapter on firmware 1.15.4340 seen in the Lab (`arr 16 283`, `aro`).
      */
     var omitSeq = false
     /** bulkOut calls made after [unplug]. */

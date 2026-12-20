@@ -350,7 +350,7 @@ class OpenPortTransportTest {
 
     // ---- bench diagnostics ----
 
-    // ---- reply numbering (fw 1.17 echoes the number, the fw 1.15 compatible does not) ----
+    // ---- reply numbering (fw 1.17 echoes the number, fw 1.15.4340 does not) ----
 
     @Test
     fun unnumberedAdapterIdentifiesLikeTheLabAdapter() {
