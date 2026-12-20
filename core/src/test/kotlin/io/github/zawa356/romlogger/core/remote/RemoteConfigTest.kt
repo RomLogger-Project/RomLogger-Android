@@ -8,6 +8,7 @@ import io.github.zawa356.romlogger.core.config.profile.BuiltInProfiles
 import io.github.zawa356.romlogger.core.config.profile.MeasurementProfile
 import io.github.zawa356.romlogger.core.config.profile.ProfileRevisionFactory
 import io.github.zawa356.romlogger.core.definitions.LoggerDefinitionParser
+import io.github.zawa356.romlogger.core.definitions.StandardParameterCatalog
 import io.github.zawa356.romlogger.core.model.ProfileRevision
 import io.github.zawa356.romlogger.core.sync.WireCommandLease
 import io.github.zawa356.romlogger.core.testutil.JdbcSqlDriver
@@ -102,7 +103,7 @@ class RemoteConfigTest {
         val journal = CommandJournal(d, clock)
         val rf = RemoteFlags(journal)
         val handler = ApplyMeasurementPlanHandler(
-            flags, journal, { payloads[it.commandId] }, MeasurementPlanTranslator(), applier, logger, { scope })
+            flags, journal, { payloads[it.commandId] }, MeasurementPlanTranslator(StandardParameterCatalog), applier, logger, { scope })
         val handlers = mapOf(
             RemoteActions.SUSPEND_AI_CHANGES to SuspendAiChangesHandler(rf),
             RemoteActions.APPLY_MEASUREMENT_PLAN to handler,
@@ -139,7 +140,7 @@ class RemoteConfigTest {
 
     @Test fun translatorBuildsProfileFromPlan() {
         val plan = DraftMeasurementPlanJson.decode(planJson(uuid()))
-        val r = assertIs<MeasurementPlanTranslator.Result.Ok>(MeasurementPlanTranslator().translate(plan))
+        val r = assertIs<MeasurementPlanTranslator.Result.Ok>(MeasurementPlanTranslator(StandardParameterCatalog).translate(plan))
         assertEquals(listOf("ecu.engine_speed", "ecu.boost"), r.profile.ecuParameters)
         assertEquals(8.0, r.profile.ecuTargetHz)
         assertTrue(r.profile.gnssEnabled)
@@ -148,7 +149,7 @@ class RemoteConfigTest {
 
     private fun rejectCode(json: String): String {
         val plan = DraftMeasurementPlanJson.decode(json)
-        return assertIs<MeasurementPlanTranslator.Result.Rejected>(MeasurementPlanTranslator().translate(plan)).code
+        return assertIs<MeasurementPlanTranslator.Result.Rejected>(MeasurementPlanTranslator(StandardParameterCatalog).translate(plan)).code
     }
 
     @Test fun translatorRejectsInvalidPlans() {
@@ -343,7 +344,7 @@ class RemoteConfigTest {
         val d = JdbcSqlDriver(dbFile.absolutePath).also { drivers += it }
         val journal = CommandJournal(d, clock)
         val handler = ApplyMeasurementPlanHandler(RemoteConfigFlags(applyMeasurementPlan = true), journal,
-            { payloads[it.commandId] }, MeasurementPlanTranslator(), applier, logger,
+            { payloads[it.commandId] }, MeasurementPlanTranslator(StandardParameterCatalog), applier, logger,
             { calls++; if (calls == 1) scope else (scope.first to uuid()) })
         val p = RemoteCommandProcessor(server, journal, { settings }, clock, UuidGenerator,
             mapOf(RemoteActions.APPLY_MEASUREMENT_PLAN to handler),
@@ -361,5 +362,28 @@ class RemoteConfigTest {
         val l = lease()
         assertEquals(PollOutcome.Processed(l.commandId, CommandState.FAILED, "profile_switch_refused"), poll(n, l))
         assertEquals(before, logger.active)
+    }
+
+    @Test fun planRejectedWithoutAdoptedCurrentPlan() {
+        server.planRevisionId = null
+        val n = start()
+        val l = lease()
+        assertEquals(PollOutcome.Processed(l.commandId, CommandState.REJECTED, "no_current_plan"), poll(n, l))
+        assertEquals(0, logger.switches)
+    }
+
+    @Test fun acceptedEntryFromEarlierLeaseIsNeverApplied() {
+        val d = JdbcSqlDriver(dbFile.absolutePath).also { drivers += it }
+        val journal = CommandJournal(d, clock)
+        journal.currentPlanRevisionId = currentPlan
+        val h = ApplyMeasurementPlanHandler(RemoteConfigFlags(applyMeasurementPlan = true), journal,
+            { payloads[it.commandId] }, MeasurementPlanTranslator(StandardParameterCatalog), applier, logger, { scope })
+        val first = lease()
+        assertEquals(null, h.precheck(first))
+        // first's pre-apply recheck failed (apply never called); the next lease arrives
+        val second = lease(payload = null)
+        assertEquals("plan_payload_missing", h.precheck(second))
+        assertEquals(HandlerResult.Failed("not_accepted"), h.apply(first))
+        assertEquals(0, logger.switches)
     }
 }

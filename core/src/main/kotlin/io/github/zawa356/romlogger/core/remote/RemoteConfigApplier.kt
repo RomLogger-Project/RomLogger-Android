@@ -86,6 +86,16 @@ class RemoteConfigApplier(
  * supply it; the real source is added once the Server contract (RomRaiderServer #84 or
  * successor) is merged into Server main.
  *
+ * PROVISIONAL revision rule: taken from the unmerged RomRaiderServer #84, where an apply
+ * lease carries the NEW plan. Server main's claim only returns leases whose
+ * plan_revision_id equals current_plan_revision_id, so against main every lease would be
+ * rejected as `plan_already_current` (harmless while the flag is OFF). Re-derive this rule
+ * once a plan delivery contract is merged into Server main.
+ *
+ * Not checked yet (deferred until the contract defines them): `content_hash` against the
+ * plan content (the Server's canonical hashing is not specified) and
+ * `capability_snapshot_id` (the Agent keeps no capability snapshot IDs).
+ *
  * Local rules on top of the processor's generic checks (expiry, duplicate command_id,
  * local safety gate incl. `suspend_ai_changes`, allowlist):
  * - the lease installs a NEW plan, so it does not require the reconciled current plan;
@@ -114,7 +124,14 @@ class ApplyMeasurementPlanHandler(
     private val targets = HashMap<String, String>()
 
     override fun precheck(lease: WireCommandLease): String? {
-        if (lease.planRevisionId == journal.currentPlanRevisionId) return "plan_already_current"
+        // The processor handles one lease at a time; anything left from an earlier lease
+        // (e.g. its pre-apply recheck failed) is stale and must never be applied.
+        accepted.clear()
+        targets.clear()
+        // Still require a plan adopted from an aligned reconcile, even though this action
+        // installs a different one: no remote change before the Server state is known.
+        val current = journal.currentPlanRevisionId ?: return "no_current_plan"
+        if (lease.planRevisionId == current) return "plan_already_current"
         if (isApplied(lease.planRevisionId)) return "plan_already_applied"
         val raw = planPayload(lease) ?: return "plan_payload_missing"
         val plan = try { DraftMeasurementPlanJson.decode(raw) } catch (e: IllegalArgumentException) { return "plan_malformed" }
@@ -157,6 +174,11 @@ class ApplyMeasurementPlanHandler(
  *
  * Local user intervention wins: paused remote changes and suspended AI changes both block
  * it. A display change never changes the measurement profile.
+ *
+ * KNOWN GAP (no contract to check against): no expiry, target device/vehicle or
+ * instruction-ID duplicate check. Only an identical or not-newer preset of the same ID is
+ * refused. These checks must be added together with the Server contract before the flag
+ * can be turned on.
  */
 class RemoteDisplayPresetReceiver(
     private val flags: RemoteConfigFlags,

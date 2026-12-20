@@ -4,7 +4,6 @@ import io.github.zawa356.romlogger.core.config.profile.MeasurementProfile
 import io.github.zawa356.romlogger.core.config.profile.MeasurementProfileValidator
 import io.github.zawa356.romlogger.core.config.profile.ProfileLimits
 import io.github.zawa356.romlogger.core.definitions.ParameterCatalog
-import io.github.zawa356.romlogger.core.definitions.StandardParameterCatalog
 import io.github.zawa356.romlogger.core.model.ChannelKind
 import io.github.zawa356.romlogger.core.model.StandardParameters
 import io.github.zawa356.romlogger.core.util.isUuid
@@ -13,9 +12,10 @@ import io.github.zawa356.romlogger.core.util.isUuid
  * Turns a (draft) Server measurement plan into a local [MeasurementProfile] and checks it
  * can actually be applied here, before anything changes.
  *
- * ECU parameters are checked against [catalog]: pass the catalog of the user-provided
- * logger definition XML (`LoggerDefinition.catalog(protocolId)`) when one is loaded, so a
- * plan can only select parameters that definition knows. GNSS/IMU parameters use the
+ * ECU parameters are checked against [catalog] (required, so the caller decides which
+ * vocabulary applies): pass the catalog of the user-provided logger definition XML
+ * (`LoggerDefinition.catalog(protocolId)`) when one is loaded, so a plan can only select
+ * parameters that definition knows; `StandardParameterCatalog` only for mock mode. GNSS/IMU parameters use the
  * Android vocabulary ([StandardParameters]); Server-to-Android sensor ID mapping is owned
  * by S2-B and not assumed here.
  *
@@ -27,7 +27,7 @@ import io.github.zawa356.romlogger.core.util.isUuid
  * the K-Line bandwidth guard (max 20 ECU parameters) in force regardless of Server limits.
  */
 class MeasurementPlanTranslator(
-    private val catalog: ParameterCatalog = StandardParameterCatalog,
+    private val catalog: ParameterCatalog,
     private val limits: ProfileLimits = ProfileLimits(),
     private val defaults: MeasurementProfile? = null,
 ) {
@@ -69,14 +69,14 @@ class MeasurementPlanTranslator(
                 "gnss" -> {
                     val def = StandardParameters.GNSS_ALL.firstOrNull { it.parameterId == p.parameterId }
                         ?: return reject(UNKNOWN_PARAMETER, p.parameterId.take(64))
-                    if (p.unit != null && p.unit != def.unit) return reject(UNIT_MISMATCH, p.parameterId)
+                    if (p.unit != null && p.unit != def.unit) return reject(UNIT_MISMATCH, p.parameterId.take(64))
                     gnss = true
                     rate?.let { gnssRates += it }
                 }
                 "imu" -> {
                     val def = StandardParameters.IMU_ALL.firstOrNull { it.parameterId == p.parameterId }
                         ?: return reject(UNKNOWN_PARAMETER, p.parameterId.take(64))
-                    if (p.unit != null && p.unit != def.unit) return reject(UNIT_MISMATCH, p.parameterId)
+                    if (p.unit != null && p.unit != def.unit) return reject(UNIT_MISMATCH, p.parameterId.take(64))
                     imu = true
                     rate?.let { imuRates += it }
                 }
