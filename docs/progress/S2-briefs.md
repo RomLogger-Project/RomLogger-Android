@@ -6,7 +6,7 @@
 - 各担当は自分の branch（`task/s2-<id>-*`、基準 `51e47b6`）で作業し、`sprint/s2-android-parallel` 向け **Draft PR** を作る。main 向け PR・main への push・force push は禁止。merge は統括が行う。
 - PR 本文: 指示書パス、基準SHA、対象HEAD、変更範囲、試験結果（PASS/FAIL/NOT RUN と理由）、残課題、ユーザー判断が必要な事項。
 - **共有ファイル**（`app/.../AppGraph.kt`、`app/src/main/AndroidManifest.xml`、`*.gradle.kts`、`gradle/libs.versions.toml`、`core/.../model/` の共通型、`.github/workflows/`（E 以外））の変更は最小限にし、PR 本文の「共有ファイル変更」節に理由を明記する。**新しい外部依存の追加は統括の承認が必要**（ライセンス確認のため）。
-- クラウド環境: JDK21・Gradle 8.14.3・Android SDK なし・dl.google.com 不可・KVM なし。ローカルでは `./gradlew :core:test`。Android ビルド/Robolectric/lint/APK は push 時の GitHub Actions（android.yml）で確認し、run を `gh api` で参照する。Maven Central が 429 を返したら時間を置いて再試行。
+- クラウド環境: JDK21・Gradle 8.14.3・Android SDK なし・dl.google.com 不可・KVM なし。ローカルでは `./gradlew :core:test`。Android ビルド/Robolectric/lint/APK は push 時の GitHub Actions（android.yml）で確認し、run を `gh api` で参照する。Maven Central が 429 を返す場合は、コンテナ内だけの `~/.gradle/init.d/mirror.gradle` で Google の Maven Central ミラー `https://maven-central.storage-download.googleapis.com/maven2/` を pluginManagement/dependencyResolutionManagement の repositories に追加すると解消する（統括で確認済み。リポジトリにはコミットしない）。
 - 禁止: 実機・実車・本番 Server・VPS への接続、ECU 書込み/ROM/リセット系、正式署名鍵、Release 公開、外部 GPL ソースの転載、実定義XML/実位置履歴/秘密のコミット。合成値は合成と明示。実機が要る項目は NOT RUN として残す。
 - ユーザー判断が必要な点は作業を止めずに安全側（無効化・mock）で進め、PR 本文と報告で明示する。
 
