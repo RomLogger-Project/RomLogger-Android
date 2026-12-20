@@ -18,6 +18,9 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.lifecycle.lifecycleScope
+import io.github.zawa356.romlogger.core.config.AcquisitionMode
+import io.github.zawa356.romlogger.core.config.AcquisitionModePolicy
+import io.github.zawa356.romlogger.core.config.AppSettings
 import io.github.zawa356.romlogger.core.config.display.BuiltInDisplayPresets
 import io.github.zawa356.romlogger.core.config.profile.BuiltInProfiles
 import io.github.zawa356.romlogger.ui.MeterStateHolder
@@ -63,15 +66,28 @@ class MainActivity : ComponentActivity() {
         val usbFlow: StateFlow<String?> = combine(graph.usbAttach.state, graph.usbAutoStart.status, elapsedTick) { a, auto, now ->
             usbStatusText(a, auto, now)
         }.stateIn(lifecycleScope, SharingStarted.Eagerly, null)
-        val cautions: StateFlow<List<String>> = permissions
-            .map { p -> p?.let { RuntimePermissionPolicy.notes(it).map(RuntimeNote::text) } ?: emptyList() }
+        // Location notes depend on whether GNSS is synthetic (MOCK ignores the permission).
+        fun notesFor(p: PermissionSnapshot?, s: AppSettings): List<RuntimeNote> =
+            p?.let { RuntimePermissionPolicy.notes(it, AcquisitionModePolicy.syntheticGnss(graph.effectiveAcquisitionMode(s))) }
+                ?: emptyList()
+        val cautions: StateFlow<List<String>> = combine(permissions, settingsFlow) { p, s -> notesFor(p, s).map(RuntimeNote::text) }
             .stateIn(lifecycleScope, SharingStarted.Eagerly, emptyList())
-        val runtimeUi: StateFlow<RuntimeUi> = combine(permissions, graph.runtimePrefs.usbAutoStart, usbFlow) { p, auto, usb ->
+        val gnssGate = graph.gnssUploadGate
+        val runtimeUi: StateFlow<RuntimeUi> = combine(
+            permissions, graph.runtimePrefs.usbAutoStart, usbFlow,
+            combine(gnssGate.enabled, gnssGate.committing, gnssGate.failed) { on, pending, failed -> Triple(on, pending, failed) },
+            settingsFlow,
+        ) { p, auto, usb, gnss, s ->
             RuntimeUi(
-                permissionNotes = p?.let { RuntimePermissionPolicy.notes(it) } ?: emptyList(),
+                permissionNotes = notesFor(p, s),
                 canRequestPermissions = p != null && RuntimePermissionPolicy.permissionsToRequest(p).isNotEmpty(),
                 usbAutoStart = auto,
                 usbStatus = usb,
+                gnssUpload = gnss.first,
+                gnssUploadPending = gnss.second,
+                gnssUploadFailed = gnss.third,
+                deviceSensorModeAvailable = graph.deviceSensorModeAllowed,
+                deviceSensorMode = graph.effectiveAcquisitionMode(s) == AcquisitionMode.REAL_ECU_UNSUPPORTED,
             )
         }.stateIn(lifecycleScope, SharingStarted.Eagerly, RuntimeUi())
         val holder = MeterStateHolder(
@@ -114,6 +130,8 @@ class MainActivity : ComponentActivity() {
                     onRequestPermissions = { requestPermissions() },
                     onOpenAppSettings = { startActivity(PermissionSnapshot.appSettingsIntent(this)) },
                     onSetUsbAutoStart = { graph.runtimePrefs.setUsbAutoStart(it) },
+                    onSetGnssUpload = { graph.setGnssUpload(it) },
+                    onSetDeviceSensorMode = { graph.setDeviceSensorMode(it) },
                 ),
             )
         }

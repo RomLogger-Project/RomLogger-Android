@@ -22,6 +22,24 @@ class RuntimePrefs(context: Context) {
         _usbAutoStart.value = enabled
     }
 
+    private val _gnssUpload = MutableStateFlow(
+        // Missing or wrong type: the decided default (ON).
+        runCatching { prefs.getBoolean(KEY_GNSS_UPLOAD, DEFAULT_GNSS_UPLOAD) }.getOrDefault(DEFAULT_GNSS_UPLOAD),
+    )
+
+    /** S3-D(1) Send GNSS observations to the Server. Local recording is not affected. */
+    val gnssUpload: StateFlow<Boolean> = _gnssUpload.asStateFlow()
+
+    /**
+     * Durable write (commit(), not apply(): an OFF lost by a kill would send GNSS after restart).
+     * Returns false if it was not written. Called through GnssUploadGate only.
+     */
+    fun commitGnssUpload(enabled: Boolean): Boolean {
+        val ok = prefs.edit().putBoolean(KEY_GNSS_UPLOAD, enabled).commit()
+        _gnssUpload.value = enabled
+        return ok
+    }
+
     /** True once the first-launch permission dialog has been shown. */
     var permissionsAsked: Boolean
         get() = prefs.getBoolean(KEY_PERMISSIONS_ASKED, false)
@@ -40,6 +58,9 @@ class RuntimePrefs(context: Context) {
         private const val KEY_USB_AUTO_START = "usb_auto_start"
         private const val KEY_PERMISSIONS_ASKED = "permissions_asked"
         private const val KEY_USB_STARTED_RUN = "usb_started_run"
+        private const val KEY_GNSS_UPLOAD = "gnss_upload_enabled"
+        /** User decision (S3 instructions §1): GNSS upload is ON by default. */
+        const val DEFAULT_GNSS_UPLOAD = true
         /** Provisional default (user decision pending): attach = intent to log. */
         const val DEFAULT_USB_AUTO_START = true
     }

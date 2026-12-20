@@ -57,4 +57,12 @@ class SettingsValidatorTest {
         assertTrue(v.validate(ok.copy(ackedRetentionDays = 1)).isValid)
         assertTrue(!v.validate(ok.copy(imuHz = 100.5)).isValid)
     }
+
+    @Test fun deviceSensorModeIsRejectedUnlessExplicitlyAllowed() {
+        val real = AppSettings(acquisitionMode = AcquisitionMode.REAL_ECU_UNSUPPORTED)
+        assertEquals(listOf(SettingsValidator.UNSUPPORTED_MODE), v.validate(real).issues.map { it.code })
+        val debug = SettingsValidator(allowDeviceSensorMode = true)
+        assertTrue(debug.validate(real).isValid, debug.validate(real).issues.toString())
+        assertTrue(debug.validate(AppSettings()).isValid)
+    }
 }

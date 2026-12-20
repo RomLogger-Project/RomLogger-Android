@@ -1,6 +1,9 @@
 package io.github.zawa356.romlogger.ui
 
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -49,6 +52,49 @@ class RuntimeUiComposeTest {
         compose.onNodeWithText("権限を許可").assertIsEnabled().performClick()
         assertEquals(1, requested)
         compose.onNodeWithText("USB接続で記録を自動開始").assertExists()
+    }
+
+    @Test fun gnssUploadToggleExplainsMeaningAndForwardsChange() {
+        var gnss: Boolean? = null
+        compose.setContent {
+            RomLoggerTheme {
+                RuntimeSection(
+                    RuntimeUi(gnssUpload = true, gnssUploadPending = true),
+                    RuntimeCallbacks(onSetGnssUpload = { gnss = it }),
+                )
+            }
+        }
+        compose.onNodeWithText("位置情報（GNSS）をServerへ送信").assertExists()
+        compose.onNodeWithText("OFFにしても、端末内の記録（位置情報を含む）は続きます", substring = true).assertExists()
+        compose.onNodeWithText("あとでONに戻しても、それらは送信されません", substring = true).assertExists()
+        compose.onNodeWithText("切替を反映中", substring = true).assertExists()
+        // Second switch in the section (the first is USB auto-start).
+        compose.onAllNodes(isToggleable())[1].assertIsOn().performClick()
+        assertEquals(false, gnss)
+    }
+
+    @Test fun deviceSensorSwitchIsHiddenUnlessTheBuildAllowsIt() {
+        compose.setContent { RomLoggerTheme { RuntimeSection(RuntimeUi(), RuntimeCallbacks()) } }
+        compose.onNodeWithText("【debug】端末のGNSS/IMUを実測で記録").assertDoesNotExist()
+        assertEquals(2, compose.onAllNodes(isToggleable()).fetchSemanticsNodes().size)
+    }
+
+    @Test fun deviceSensorSwitchExplainsEcuStaysUnsupportedAndForwardsChange() {
+        var mode: Boolean? = null
+        compose.setContent {
+            RomLoggerTheme {
+                RuntimeSection(
+                    RuntimeUi(deviceSensorModeAvailable = true, deviceSensorMode = false),
+                    RuntimeCallbacks(onSetDeviceSensorMode = { mode = it }),
+                )
+            }
+        }
+        compose.onNodeWithText("【debug】端末のGNSS/IMUを実測で記録").assertExists()
+        compose.onNodeWithText("アダプターへは何も送信しません", substring = true).assertExists()
+        compose.onNodeWithText("GNSSは未記録になります（値を補いません）", substring = true).assertExists()
+        // Third switch in the section (USB auto-start, GNSS upload, device sensors).
+        compose.onAllNodes(isToggleable())[2].assertIsOff().performClick()
+        assertEquals(true, mode)
     }
 
     @Test fun requestButtonDisabledWhenNothingToAsk() {

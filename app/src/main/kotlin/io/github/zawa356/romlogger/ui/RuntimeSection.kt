@@ -24,12 +24,24 @@ data class RuntimeUi(
     val usbAutoStart: Boolean = false,
     /** Current attach / auto-start status text, null when nothing is attached. */
     val usbStatus: String? = null,
+    /** S3-D(1) GNSS upload switch (device-local, default ON). */
+    val gnssUpload: Boolean = true,
+    /** A change is not applied yet (waiting for a send in progress). */
+    val gnssUploadPending: Boolean = false,
+    /** The last change could not be saved. */
+    val gnssUploadFailed: Boolean = false,
+    /** Debug builds only: the measured GNSS/IMU switch is shown (S3-C C-6). */
+    val deviceSensorModeAvailable: Boolean = false,
+    /** Stored choice: measured GNSS/IMU with ECU UNSUPPORTED instead of MOCK. */
+    val deviceSensorMode: Boolean = false,
 )
 
 data class RuntimeCallbacks(
     val onRequestPermissions: () -> Unit = {},
     val onOpenAppSettings: () -> Unit = {},
     val onSetUsbAutoStart: (Boolean) -> Unit = {},
+    val onSetGnssUpload: (Boolean) -> Unit = {},
+    val onSetDeviceSensorMode: (Boolean) -> Unit = {},
 )
 
 /** Settings section; used while parked only (no prompt is shown from the meter). */
@@ -63,5 +75,31 @@ fun RuntimeSection(ui: RuntimeUi, callbacks: RuntimeCallbacks, modifier: Modifie
             color = MeterColors.Dim, fontSize = 13.sp,
         )
         ui.usbStatus?.let { Text("USB: $it", color = MeterColors.Dim) }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("位置情報（GNSS）をServerへ送信", color = MeterColors.Text, modifier = Modifier.weight(1f))
+            Switch(checked = ui.gnssUpload, onCheckedChange = callbacks.onSetGnssUpload)
+        }
+        Text(
+            "OFFにしても、端末内の記録（位置情報を含む）は続きます。OFFの間に記録した位置情報と、" +
+                "OFFにした時点で未送信だった位置情報はServerへ送りません。あとでONに戻しても、それらは送信されません" +
+                "（ONに戻した後の記録から送信します）。送信済みのデータはServerから削除されません。" +
+                "加速度・ジャイロ（IMU）とECUのデータの送信には影響しません。" +
+                "位置の値を含まない記録の区切りや取得状態の通知は、OFF中も送信します。",
+            color = MeterColors.Dim, fontSize = 13.sp,
+        )
+        if (ui.gnssUploadPending) Text("切替を反映中…（通信中の送信の完了を待っています）", color = MeterColors.Caution)
+        if (ui.gnssUploadFailed) Text("位置情報の送信設定を保存できませんでした。もう一度切り替えてください。", color = MeterColors.Caution)
+        if (ui.deviceSensorModeAvailable) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("【debug】端末のGNSS/IMUを実測で記録", color = MeterColors.Text, modifier = Modifier.weight(1f))
+                Switch(checked = ui.deviceSensorMode, onCheckedChange = callbacks.onSetDeviceSensorMode)
+            }
+            Text(
+                "ONにすると次回の記録開始から、位置（GNSS）と加速度・ジャイロ（IMU）を端末のセンサーで実測します。" +
+                    "ECUは未対応のまま取得せず、アダプターへは何も送信しません。合成データは記録しません。" +
+                    "位置権限がない場合、GNSSは未記録になります（値を補いません）。OFFで合成データ（MOCK）に戻ります。",
+                color = MeterColors.Dim, fontSize = 13.sp,
+            )
+        }
     }
 }

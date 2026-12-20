@@ -19,6 +19,7 @@ import androidx.core.content.ContextCompat
 import io.github.zawa356.romlogger.MainActivity
 import io.github.zawa356.romlogger.RomLoggerApplication
 import io.github.zawa356.romlogger.sync.SyncCoordinator
+import io.github.zawa356.romlogger.sync.SyncScheduler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -134,7 +135,21 @@ class MeasurementService : Service() {
                 Log.e(TAG, "session not wired (pre-integration build)")
             }
             running = false
+            requestSyncAfterStop()
             withContext(Dispatchers.Main) { leaveForegroundAndStop() }
+        }
+    }
+
+    /**
+     * The low-latency loop ends with the run: hand the leftovers (flushed by stop) to an
+     * immediate one-time drain instead of the 15 min periodic job (S3-C finding 3). Unique
+     * KEEP work and SyncCoordinator keep it single-flight; it waits for a network.
+     */
+    private fun requestSyncAfterStop() {
+        try {
+            SyncScheduler.requestNow(applicationContext)
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "immediate sync not scheduled: ${e.javaClass.simpleName}")
         }
     }
 

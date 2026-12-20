@@ -285,8 +285,9 @@ class SessionManager(
         activeGate = gate
         bindings = list
         val sink = ObservationSink { onObservation(it, gate) }
-        list.forEach { b -> _snapshot.update { s -> s.copy(sources = s.sources + (b.source.channel to b.source.state.value)) } }
         list.forEach { b -> b.source.start(b.request, sink) }
+        // Reflect the post-start state synchronously; the collectors below only track later changes.
+        list.forEach { b -> _snapshot.update { s -> s.copy(sources = s.sources + (b.source.channel to b.source.state.value)) } }
         collectors = list.map { b ->
             scope.launch {
                 var last: SourceState? = null
@@ -509,7 +510,16 @@ class SessionManager(
     private fun onWriteFailure(e: Exception, lost: List<StoredRecord>) {
         failed = true
         val msg = "spool write failed: ${e.message ?: e.javaClass.simpleName}"
-        _snapshot.update { it.copy(loggerState = LoggerState.ERROR, writeFailure = msg) }
+        try {
+            recordWriteFailure(e, lost)
+        } finally {
+            // Publish ERROR last: whoever observes it can rely on the sources being stopped and
+            // the write_failure event / run end having been attempted already.
+            _snapshot.update { it.copy(loggerState = LoggerState.ERROR, writeFailure = msg) }
+        }
+    }
+
+    private fun recordWriteFailure(e: Exception, lost: List<StoredRecord>) {
         stopSources()
         val run = runId ?: return
         try {
