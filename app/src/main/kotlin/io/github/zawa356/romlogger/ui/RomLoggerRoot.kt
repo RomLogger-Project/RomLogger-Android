@@ -56,7 +56,7 @@ fun RomLoggerRoot(
                     onBack = { screen = RomLoggerScreen.METER },
                     runtime = runtime,
                     runtimeCallbacks = runtimeCallbacks,
-                    enrollment = enrollment.copy(pendingRecords = meter.pendingRecords),
+                    enrollment = enrollment.copy(pendingRecords = meter.sync.pendingRecords),
                     enrollmentCallbacks = EnrollmentCallbacks(callbacks.onEnroll),
                 )
             }
