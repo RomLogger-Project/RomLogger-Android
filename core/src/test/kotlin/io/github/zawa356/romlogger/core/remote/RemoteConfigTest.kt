@@ -88,7 +88,7 @@ class RemoteConfigTest {
         params: String = """
             {"parameter_id":"ecu.engine_speed","name":"Engine Speed","unit":"rpm","sensor_kind":"ecu","rate_hz":8.0},
             {"parameter_id":"ecu.boost","unit":"kPa","sensor_kind":"ecu","rate_hz":8.0},
-            {"parameter_id":"gnss.lat","unit":"deg","sensor_kind":"gnss","rate_hz":1.0}""",
+            {"parameter_id":"gnss.latitude","unit":"deg","sensor_kind":"gnss","rate_hz":1.0}""",
         schema: String = "romlogger.measurement_plan.v1",
         extra: String = "",
     ) = """{"schema":"$schema","plan_revision_id":"$planId","content_hash":"${"a".repeat(64)}",
@@ -156,7 +156,7 @@ class RemoteConfigTest {
         val id = uuid()
         assertEquals("unknown_parameter", rejectCode(planJson(id, """{"parameter_id":"ecu.nope","sensor_kind":"ecu"}""")))
         assertEquals("unit_mismatch", rejectCode(planJson(id, """{"parameter_id":"ecu.boost","unit":"psi","sensor_kind":"ecu"}""")))
-        assertEquals("sensor_kind_mismatch", rejectCode(planJson(id, """{"parameter_id":"gnss.lat","sensor_kind":"ecu"}""")))
+        assertEquals("sensor_kind_mismatch", rejectCode(planJson(id, """{"parameter_id":"gnss.latitude","sensor_kind":"ecu"}""")))
         assertEquals("unsupported_sensor_kind", rejectCode(planJson(id, """{"parameter_id":"ecu.boost","sensor_kind":"can"}""")))
         assertEquals("mixed_rates", rejectCode(planJson(id, """
             {"parameter_id":"ecu.boost","sensor_kind":"ecu","rate_hz":5.0},

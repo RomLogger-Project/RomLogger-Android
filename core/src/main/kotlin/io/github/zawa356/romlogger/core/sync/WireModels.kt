@@ -7,7 +7,9 @@ import kotlinx.serialization.json.JsonObject
 /**
  * Server–Agent wire v1 DTOs, pinned to RomRaiderServer main
  * b9f97cd86119f7ddfea97e390b7f7342d09799a5 (docs/interfaces/agent_api_v1.openapi.json,
- * product_v1/api.py). Server models use extra="forbid": do not add fields here.
+ * product_v1/api.py), plus the §4.5 GNSS/IMU extension of main acbdbf6 (`sensor_kind`,
+ * `source_kind=device_sensor`; see [SensorWireContract]). Server models use
+ * extra="forbid": do not add fields here.
  */
 const val PROTOCOL_VERSION = 1
 const val API_PREFIX = "/api/agent/v1"
@@ -25,6 +27,11 @@ const val API_PREFIX = "/api/agent/v1"
     @SerialName("profile_revision_id") val profileRevisionId: String,
     @SerialName("logger_definition_fingerprint") val loggerDefinitionFingerprint: String,
     val parameters: List<WireProfileParameter>,
+    /**
+     * §4.5 (#68, Server acbdbf6): "gnss" / "imu" for device sensor revisions. Null for ECU,
+     * and then omitted from the JSON (batch config) so pre-#68 Servers accept ECU unchanged.
+     */
+    @SerialName("sensor_kind") val sensorKind: String? = null,
 )
 
 @Serializable data class WireProfileRevisionResponse(

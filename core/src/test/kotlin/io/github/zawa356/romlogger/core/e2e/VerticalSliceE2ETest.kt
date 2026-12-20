@@ -85,7 +85,7 @@ class VerticalSliceE2ETest {
         assertTrue(snap.latest.values.all { it.provenance == Provenance.SYNTHETIC })
         val runId = snap.runId!!
 
-        // Network outage: everything stays PENDING/LOCAL_ONLY, nothing ACKed.
+        // Network outage: everything stays PENDING, nothing ACKed.
         server.faults.addAll(List(20) { FakeAgentServer.Fault.DisconnectBeforeCommit })
         val e1 = engine(spool)
         repeat(5) { e1.runOnce(); clock.advance(10 * 60_000) }
@@ -107,22 +107,23 @@ class VerticalSliceE2ETest {
         val after = spool.records(runId, limit = 100_000)
         val seqs = after.map { it.sequence }
         assertEquals(seqs.size, seqs.toSet().size, "run-wide sequence unique")
-        for (r in after) {
-            val st = spool.stateOf(r.recordId)
-            when {
-                r.channel == ChannelKind.GNSS || r.channel == ChannelKind.IMU ->
-                    assertEquals(SyncState.LOCAL_ONLY, st, "GNSS/IMU never sent")
-                else -> assertEquals(SyncState.ACKED, st, "${r.kind} ${r.recordId}")
-            }
-        }
-        // Server holds each sendable record exactly once, ECU data as source_kind=synthetic.
-        val sendable = after.filter { it.channel != ChannelKind.GNSS && it.channel != ChannelKind.IMU }
-        assertEquals(sendable.map { it.recordId }.toSet(), server.records.keys)
-        val obsKinds = server.records.values.map { it.second }
-            .filter { it["kind"]?.jsonPrimitive?.content == "observation" }
-            .map { it["source_kind"] }
-        assertTrue(obsKinds.isNotEmpty() && obsKinds.all { it == JsonPrimitive("synthetic") })
-        assertTrue(after.any { it.kind == RecordKind.OBSERVATION && it.channel == ChannelKind.GNSS })
+        // S2-B: GNSS/IMU are sent too (Server #78 / wire v1 §4.5); everything is ACKed once.
+        for (r in after) assertEquals(SyncState.ACKED, spool.stateOf(r.recordId), "${r.kind} ${r.channel} ${r.recordId}")
+        assertEquals(after.map { it.recordId }.toSet(), server.records.keys)
+        val obs = server.records.values.map { it.second }.filter { it["kind"]?.jsonPrimitive?.content == "observation" }
+        assertTrue(obs.isNotEmpty() && obs.all { it["source_kind"] == JsonPrimitive("synthetic") }, "mock data stays synthetic")
+        assertEquals(setOf("ecu", "gnss", "imu"), server.sensorKindsSeen)
+        // One profile revision per sensor kind; each observation segment is bound to exactly one of them.
+        val kindsByProfile = server.profiles.mapValues { (_, p) -> p["sensor_kind"]?.jsonPrimitive?.content ?: "ecu" }
+        assertEquals(listOf("ecu", "gnss", "imu"), kindsByProfile.values.sorted())
+        val byChannel = after.filter { it.kind == RecordKind.OBSERVATION }.groupBy { it.channel }
+        assertEquals(setOf(ChannelKind.ECU, ChannelKind.GNSS, ChannelKind.IMU), byChannel.keys)
+        val segs = byChannel.mapValues { (_, l) -> l.map { it.segmentId }.toSet().single() }
+        assertEquals(3, segs.values.toSet().size, "separate segment per sensor in one run")
+        assertEquals("gnss", kindsByProfile[byChannel.getValue(ChannelKind.GNSS).first().profileRevisionId])
+        assertEquals("imu", kindsByProfile[byChannel.getValue(ChannelKind.IMU).first().profileRevisionId])
+        assertEquals("ecu", kindsByProfile[byChannel.getValue(ChannelKind.ECU).first().profileRevisionId])
+        assertEquals(rev.profileRevisionId, byChannel.getValue(ChannelKind.ECU).first().profileRevisionId, "ECU keeps the S1 revision")
         driver.close()
     }
 }

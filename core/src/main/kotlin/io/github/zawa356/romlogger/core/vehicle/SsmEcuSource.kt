@@ -46,8 +46,8 @@ data class SsmEcuSourceConfig(
 /**
  * Real-ECU source over SSM2 (read-only: init + address read only).
  *
- * Provenance is always [Provenance.MEASURED]: only wire this to a transport that talks to
- * real hardware. Test doubles belong in tests. Requested parameters without an entry in
+ * Provenance defaults to [Provenance.MEASURED]: wire a real-hardware transport with the
+ * default; the synthetic mock adapter passes [Provenance.SYNTHETIC] explicitly. Requested parameters without an entry in
  * [catalog] and parameters that fail in a cycle are reported as missing, never zero.
  *
  * The polling loop performs blocking I/O inside [scope]; give it an IO dispatcher.
@@ -58,9 +58,13 @@ class SsmEcuSource(
     private val scope: CoroutineScope,
     private val clock: Clock = SystemClock,
     private val config: SsmEcuSourceConfig = SsmEcuSourceConfig(),
+    /**
+     * MEASURED for a transport to real hardware. SYNTHETIC only for the in-process mock
+     * adapter (see adapter/VehicleAdapterRegistry), never for a USB transport.
+     */
+    override val provenance: Provenance = Provenance.MEASURED,
 ) : AcquisitionSource {
     override val channel: ChannelKind = ChannelKind.ECU
-    override val provenance: Provenance = Provenance.MEASURED
 
     private val _state = MutableStateFlow(SourceState(SourceStatus.IDLE))
     override val state: StateFlow<SourceState> = _state.asStateFlow()
