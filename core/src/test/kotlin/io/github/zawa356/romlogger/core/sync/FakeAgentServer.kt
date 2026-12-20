@@ -57,6 +57,8 @@ class FakeAgentServer(
     private val runSeq = HashMap<Pair<String, Long>, String>()
     val batchBodies = LinkedHashMap<String, String>()
     val requests = ArrayList<Pair<String, JsonObject?>>() // path -> parsed body
+    /** Every Authorization header received, in order (also for rejected requests). */
+    val authHeaders = ArrayList<String?>()
     val statusReports = ArrayList<JsonObject>()
     /** Record IDs rejected with 422 and no details (forces bisection). */
     val opaqueRejectIds = HashSet<String>()
@@ -84,6 +86,7 @@ class FakeAgentServer(
         val bodyText = req.body.readUtf8()
         val parsed = try { Json.parseToJsonElement(bodyText) as? JsonObject } catch (e: Exception) { null }
         requests += path to parsed
+        authHeaders += req.getHeader("Authorization")
 
         val fault = (if (isBatch) batchFaults.removeFirstOrNull() else null) ?: faults.removeFirstOrNull()
         when (fault) {

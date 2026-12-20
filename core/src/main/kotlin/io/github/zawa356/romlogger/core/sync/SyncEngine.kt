@@ -48,6 +48,8 @@ class SyncEngine(
     private val ids: IdGenerator,
     private val config: SyncConfig = SyncConfig(),
     private val random: Random = Random.Default,
+    /** Refuse scopes whose token was not provisioned for the scope's origin (app wiring). */
+    private val requireTokenBinding: Boolean = true,
 ) : SyncRunner {
 
     /** Test/compat constructor: a fixed [api] and an unbound token. App wiring uses the primary one. */
@@ -62,7 +64,7 @@ class SyncEngine(
         random: Random = Random.Default,
     ) : this(spool, AgentApiFactory { api },
         { ConnectionScopes.current(settings(), tokenStore, requireTokenBinding = false) },
-        clock, ids, config, random)
+        clock, ids, config, random, requireTokenBinding = false)
 
     private var cachedApiScope: ConnectionScope? = null
     private var cachedApi: AgentApi? = null
@@ -456,6 +458,7 @@ class SyncEngine(
 
     private fun context(): Ctx? {
         val sc = scope() ?: return null
+        if (requireTokenBinding && !sc.isTokenBound) return null
         val api = if (sc == cachedApiScope) cachedApi!! else apiFactory.create(sc).also {
             cachedApiScope = sc; cachedApi = it
         }

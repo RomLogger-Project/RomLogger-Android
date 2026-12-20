@@ -32,6 +32,26 @@ interface TokenStore {
      */
     fun getTokenOrigin(): String? = null
     fun setTokenOrigin(origin: String?) {}
+
+    /** Stores [token] bound to [origin]; null/empty either clears both. Persistent stores do this in one commit. */
+    fun setTokenFor(token: String?, origin: String?) {
+        if (token.isNullOrEmpty() || origin.isNullOrEmpty()) { setToken(null); setTokenOrigin(null); return }
+        setToken(token); setTokenOrigin(origin)
+    }
+
+    /**
+     * Token and the origin it is bound to, read as one consistent pair. Scope building must
+     * use this, never getToken() followed by getTokenOrigin(): a concurrent re-provisioning
+     * between the two calls would pair one server's token with another server's origin.
+     * Persistent implementations override this under the same lock as their writes; this
+     * default is only correct for single-threaded stores (tests).
+     */
+    fun getBoundToken(): BoundToken? = getToken()?.takeIf { it.isNotEmpty() }?.let { BoundToken(it, getTokenOrigin()) }
+}
+
+/** A token plus the server origin it was entered for (null = unbound). Never prints the token. */
+class BoundToken(val token: String, val origin: String?) {
+    override fun toString(): String = "BoundToken(origin=$origin)"
 }
 
 /** Settings persistence (T06 implements with SharedPreferences). Changes apply to future data only. */

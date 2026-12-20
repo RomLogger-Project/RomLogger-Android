@@ -6,6 +6,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
+import io.github.zawa356.romlogger.core.config.BoundToken
 import io.github.zawa356.romlogger.core.config.TokenStore
 import java.security.GeneralSecurityException
 import java.security.KeyStore
@@ -102,7 +103,7 @@ class KeystoreTokenStore(
 
     /** Stores the token and the server origin it belongs to in one commit. */
     @Synchronized
-    fun setTokenFor(token: String?, origin: String?) {
+    override fun setTokenFor(token: String?, origin: String?) {
         if (token.isNullOrEmpty() || origin.isNullOrEmpty()) {
             clear()
             return
@@ -110,6 +111,17 @@ class KeystoreTokenStore(
         val sealed = cipher.encrypt(token.toByteArray(Charsets.UTF_8))
         prefs.edit().putString(K_IV, b64e(sealed.iv)).putString(K_CT, b64e(sealed.ciphertext))
             .putString(K_ORIGIN, origin).commit()
+    }
+
+    /**
+     * Token and origin under the same monitor as every write, so a concurrent
+     * setTokenFor()/setToken()/clear can never yield one server's token with another's origin.
+     */
+    @Synchronized
+    override fun getBoundToken(): BoundToken? {
+        val token = getToken() ?: return null // reentrant; may clear a corrupt entry
+        if (token.isEmpty()) return null
+        return BoundToken(token, getTokenOrigin())
     }
 
     /** The origin is not secret; it only decides where the token may be sent. */

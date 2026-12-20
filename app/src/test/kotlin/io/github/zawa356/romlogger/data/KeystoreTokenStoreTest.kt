@@ -79,4 +79,44 @@ class KeystoreTokenStoreTest {
         store.setTokenFor("dummy-d", null)
         assertEquals(null, store.getToken())
     }
+
+    /**
+     * Re-review P1: token+origin are one read. A writer that re-provisions server B while a
+     * reader is in the middle of reading server A's pair must wait; the reader gets A's token
+     * with A's origin, never A's token with B's origin.
+     */
+    @Test fun boundTokenReadIsAtomicAgainstConcurrentReprovisioning() {
+        val inner = FakeCipher()
+        val reading = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        var blockOnce = false
+        val cipher = object : SecretCipher {
+            override fun encrypt(plaintext: ByteArray) = inner.encrypt(plaintext)
+            override fun decrypt(sealed: SealedSecret): ByteArray {
+                if (blockOnce) { blockOnce = false; reading.countDown(); release.await() }
+                return inner.decrypt(sealed)
+            }
+        }
+        val store = KeystoreTokenStore(ctx, cipher, "t_tok5")
+        store.setTokenFor("dummy-a", "https://a.example")
+        blockOnce = true
+
+        var pair: io.github.zawa356.romlogger.core.config.BoundToken? = null
+        val reader = Thread { pair = store.getBoundToken() }.apply { start() }
+        reading.await()
+        val writer = Thread { store.setTokenFor("dummy-b", "https://b.example") }.apply { start() }
+        val deadline = System.nanoTime() + 10_000_000_000L
+        while (writer.state != Thread.State.BLOCKED) {
+            assertTrue("writer must wait for the in-progress pair read", writer.isAlive && System.nanoTime() < deadline)
+            Thread.onSpinWait()
+        }
+        release.countDown()
+        reader.join(10_000); writer.join(10_000)
+
+        assertEquals("dummy-a", pair?.token)
+        assertEquals("https://a.example", pair?.origin)
+        val after = store.getBoundToken()
+        assertEquals("dummy-b", after?.token)
+        assertEquals("https://b.example", after?.origin)
+    }
 }

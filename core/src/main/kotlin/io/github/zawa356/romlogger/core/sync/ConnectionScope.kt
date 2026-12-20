@@ -15,16 +15,22 @@ class ConnectionScope(
     val token: String,
     val deviceId: String,
     val vehicleId: String,
+    /** Origin the token was provisioned for; null only on the legacy unbound path. */
+    val tokenOrigin: String? = null,
 ) {
     val origin: String = ConnectionScopes.originOf(baseUrl) ?: baseUrl
+
+    /** True when the token was provisioned for exactly this scope's server origin. */
+    val isTokenBound: Boolean get() = tokenOrigin != null && tokenOrigin == ConnectionScopes.originOf(baseUrl)
 
     /** Profile registration key: server origin + assignment (token rotation keeps it). */
     val registrationKey: String get() = "$origin|$deviceId|$vehicleId"
 
     override fun equals(other: Any?): Boolean = other is ConnectionScope && baseUrl == other.baseUrl &&
-        token == other.token && deviceId == other.deviceId && vehicleId == other.vehicleId
+        token == other.token && deviceId == other.deviceId && vehicleId == other.vehicleId &&
+        tokenOrigin == other.tokenOrigin
 
-    override fun hashCode(): Int = listOf(baseUrl, token, deviceId, vehicleId).hashCode()
+    override fun hashCode(): Int = listOf(baseUrl, token, deviceId, vehicleId, tokenOrigin).hashCode()
 
     /** Never prints the token. */
     override fun toString(): String = "ConnectionScope($origin, device=$deviceId, vehicle=$vehicleId)"
@@ -60,13 +66,12 @@ object ConnectionScopes {
         val device = settings.deviceId
         val vehicle = settings.vehicleId
         if (url.isNullOrEmpty() || !isUuid(device) || !isUuid(vehicle)) return null
-        val token = tokens.getToken()
-        if (token.isNullOrEmpty()) return null
-        if (requireTokenBinding) {
-            val origin = originOf(url) ?: return null
-            if (tokens.getTokenOrigin() != origin) return null
-        }
-        return ConnectionScope(url, token, device!!, vehicle!!)
+        // One consistent (token, origin) pair; see TokenStore.getBoundToken.
+        val bound = tokens.getBoundToken() ?: return null
+        if (bound.token.isEmpty()) return null
+        val scope = ConnectionScope(url, bound.token, device!!, vehicle!!, bound.origin)
+        if (requireTokenBinding && !scope.isTokenBound) return null
+        return scope
     }
 }
 
@@ -78,9 +83,12 @@ object ConnectionScopes {
 class LiveScopedAgentApi(
     private val scope: () -> ConnectionScope?,
     private val factory: AgentApiFactory,
+    private val requireTokenBinding: Boolean = true,
 ) : AgentApi {
     private inline fun <T> call(deviceId: String, vehicleId: String, block: (AgentApi) -> ApiResult<T>): ApiResult<T> {
         val s = scope() ?: return ApiResult.NotConfigured("not_configured")
+        // Last line of defence: never send a token to an origin it was not provisioned for.
+        if (requireTokenBinding && !s.isTokenBound) return ApiResult.NotConfigured("token_unbound")
         if (s.deviceId != deviceId || s.vehicleId != vehicleId) return ApiResult.NotConfigured("scope_changed")
         return block(factory.create(s))
     }

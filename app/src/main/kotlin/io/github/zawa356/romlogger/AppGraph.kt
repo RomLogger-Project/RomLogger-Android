@@ -34,8 +34,8 @@ import io.github.zawa356.romlogger.core.config.AppSettings
 import io.github.zawa356.romlogger.core.sync.AgentApi
 import io.github.zawa356.romlogger.core.sync.AgentApiFactory
 import io.github.zawa356.romlogger.core.sync.ConnectionScope
-import io.github.zawa356.romlogger.core.sync.ConnectionScopes
 import io.github.zawa356.romlogger.core.sync.LiveScopedAgentApi
+import io.github.zawa356.romlogger.core.sync.ScopedCredentials
 import io.github.zawa356.romlogger.core.sync.OkHttpAgentApi
 import io.github.zawa356.romlogger.core.sync.StatusReporter
 import io.github.zawa356.romlogger.core.sync.SyncEngine
@@ -73,22 +73,17 @@ class AppGraph(context: Context) {
     private val keystoreTokens by lazy { KeystoreTokenStore(appContext) }
     val tokenStore: TokenStore get() = keystoreTokens
 
+    /** Settings/token writes and live-scope snapshots, serialized (see ScopedCredentials). */
+    private val credentials by lazy { ScopedCredentials(settings, keystoreTokens) }
+
     /** Saves a token bound to the currently configured server origin (null URL -> cleared). */
-    fun saveToken(token: String?) {
-        keystoreTokens.setTokenFor(token, ConnectionScopes.originOf(settings.settings.value.serverBaseUrl))
-    }
+    fun saveToken(token: String?) = credentials.saveToken(token)
 
     /** Settings change: a token entered for another server is discarded, never forwarded. */
-    fun saveSettings(newSettings: AppSettings) {
-        settings.update { newSettings }
-        val origin = ConnectionScopes.originOf(newSettings.serverBaseUrl)
-        if (keystoreTokens.getTokenOrigin() != null && keystoreTokens.getTokenOrigin() != origin) {
-            keystoreTokens.setToken(null)
-        }
-    }
+    fun saveSettings(newSettings: AppSettings) = credentials.saveSettings(newSettings)
 
-    /** Live connection target: URL + token bound to it + assignment, read atomically per call. */
-    fun connectionScope(): ConnectionScope? = ConnectionScopes.current(settings.settings.value, keystoreTokens)
+    /** Live connection target: URL + token bound to it + assignment, one consistent snapshot. */
+    fun connectionScope(): ConnectionScope? = credentials.current()
     val loggerControl: LoggerControl by lazy { ServiceLoggerControl(appContext) }
     val usbAttach: UsbAttachHandler by lazy { UsbAttachHandler(appContext) }
 
