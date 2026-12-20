@@ -180,7 +180,7 @@ class RemoteCommandProcessor(
         // No grace period on expiry: the safe side is to treat a borderline lease as expired.
         if (now >= expires) return CommandState.EXPIRED to "expired"
         val currentPlan = journal.currentPlanRevisionId
-        if (currentPlan == null || lease.planRevisionId != currentPlan) {
+        if (handler.requiresCurrentPlanMatch && (currentPlan == null || lease.planRevisionId != currentPlan)) {
             return CommandState.REJECTED to "stale_plan_revision"
         }
         if (lease.expectedProfileRevisionId != null &&
