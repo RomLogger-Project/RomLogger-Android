@@ -1,0 +1,225 @@
+package io.github.zawa356.romlogger.usb
+
+import io.github.zawa356.romlogger.core.acquisition.LoggerState
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+class UsbAutoStartControllerTest {
+    private val grace = UsbAutoStartController.DEFAULT_DETACH_GRACE_MS
+
+    /** Deterministic elapsedRealtime + timer: time only moves through [advance]. */
+    private class FakeTimer {
+        var now = 1_000_000L
+        var at: Long? = null
+        var fire: (() -> Unit)? = null
+        var cancels = 0
+        val timer = object : StopTimer {
+            override fun schedule(atElapsedMs: Long, onFire: () -> Unit) { at = atElapsedMs; fire = onFire }
+            override fun cancel() { cancels++; at = null; fire = null }
+        }
+        fun advance(ms: Long) {
+            now += ms
+            val a = at ?: return
+            if (now >= a) { val f = fire; at = null; fire = null; f?.invoke() }
+        }
+        /** Simulates a wake-up before the deadline (e.g. the in-process fallback). */
+        fun fireEarly() { fire?.invoke() }
+    }
+
+    private class Harness(
+        scope: TestScope,
+        enabled: Boolean = true,
+        failStart: Boolean = false,
+        persisted: Boolean = false,
+        initialUsb: UsbAttachState = UsbAttachState.NONE,
+        initialLogger: LoggerState = LoggerState.NOT_STARTED,
+    ) {
+        var starts = 0
+        var stops = 0
+        var enabledFlag = enabled
+        var userStopped = false
+        val persistedValues = mutableListOf<Boolean>()
+        val t = FakeTimer()
+        val usb = MutableStateFlow(initialUsb)
+        val logger = MutableStateFlow(initialLogger)
+        // backgroundScope: the collectors never complete; runTest cancels them at the end.
+        val c = UsbAutoStartController(
+            scope.backgroundScope,
+            enabled = { enabledFlag },
+            userStopped = { userStopped },
+            start = { if (failStart) throw IllegalStateException("bg") else starts++ },
+            stop = { stops++ },
+            timer = t.timer,
+            clock = { t.now },
+            persistedStartedByUsb = persisted,
+            persist = { persistedValues += it },
+        )
+        init { c.bind(usb, logger) }
+    }
+
+    @Test fun grantStartsOnceAndDetachStopsAfterGrace() = runTest {
+        val h = Harness(this)
+        runCurrent()
+        h.usb.value = UsbAttachState.PERMISSION_PENDING; runCurrent()
+        assertEquals(0, h.starts)
+        h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
+        assertEquals(1, h.starts)
+        assertEquals(listOf(true), h.persistedValues)
+        h.logger.value = LoggerState.STARTING; runCurrent()
+        h.logger.value = LoggerState.LOGGING; runCurrent()
+        assertEquals(UsbAutoStartStatus.RunningByUsb, h.c.status.value)
+
+        h.usb.value = UsbAttachState.NONE; runCurrent()
+        assertEquals(UsbAutoStartStatus.StopPending(h.t.now + grace), h.c.status.value)
+        h.t.advance(grace - 1)
+        assertEquals(0, h.stops)
+        h.t.advance(1)
+        assertEquals(1, h.stops)
+        assertEquals(UsbAutoStartStatus.Idle, h.c.status.value)
+        assertEquals(listOf(true, false), h.persistedValues)
+    }
+
+    @Test fun earlyWakeUpDoesNotStopBeforeDeadline() = runTest {
+        val h = Harness(this)
+        h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
+        h.logger.value = LoggerState.LOGGING; runCurrent()
+        h.usb.value = UsbAttachState.NONE; runCurrent()
+        h.t.now += grace / 2
+        h.t.fireEarly()
+        assertEquals(0, h.stops)
+        assertTrue(h.t.at != null) // re-armed for the rest
+        h.t.advance(grace)
+        assertEquals(1, h.stops)
+    }
+
+    @Test fun reattachWithinGraceKeepsTheSameRunAndStaleCallbackIsIgnored() = runTest {
+        val h = Harness(this)
+        h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
+        h.logger.value = LoggerState.LOGGING; runCurrent()
+        h.usb.value = UsbAttachState.NONE; runCurrent()
+        val staleFire = h.t.fire!!
+        h.t.advance(grace / 2)
+        h.usb.value = UsbAttachState.PERMISSION_PENDING; runCurrent()
+        h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
+        h.t.now += grace * 2
+        staleFire() // a late alarm of the cancelled schedule
+        assertEquals(1, h.starts) // no second start
+        assertEquals(0, h.stops)
+        assertEquals(UsbAutoStartStatus.RunningByUsb, h.c.status.value)
+    }
+
+    @Test fun manualRunIsNeverStoppedOrRestartedByUsb() = runTest {
+        val h = Harness(this)
+        h.logger.value = LoggerState.LOGGING; runCurrent() // started by the user
+        h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
+        assertEquals(0, h.starts)
+        h.usb.value = UsbAttachState.NONE; runCurrent()
+        h.t.advance(grace * 2)
+        assertEquals(0, h.stops)
+        assertNull(h.t.at)
+        assertEquals(UsbAutoStartStatus.Idle, h.c.status.value)
+    }
+
+    @Test fun manualStartClearsUsbOwnership() = runTest {
+        val h = Harness(this, persisted = true)
+        h.c.onManualStart()
+        assertEquals(listOf(false), h.persistedValues)
+        h.logger.value = LoggerState.LOGGING; runCurrent()
+        assertNull(h.t.at) // no adapter, but the run is manual: not stopped
+    }
+
+    @Test fun noAutoStartAfterUserStopEvenOnReconnectGlitch() = runTest {
+        val h = Harness(this)
+        h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
+        h.logger.value = LoggerState.LOGGING; runCurrent()
+        h.userStopped = true
+        h.logger.value = LoggerState.STOPPED; runCurrent() // user pressed stop
+        h.usb.value = UsbAttachState.NONE; runCurrent()
+        h.t.advance(grace * 2)
+        assertEquals(0, h.stops) // the run already ended
+        h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
+        assertEquals(1, h.starts) // glitch / re-plug does not restart after a user stop
+        h.userStopped = false // manual start clears the flag
+        h.usb.value = UsbAttachState.NONE; runCurrent()
+        h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
+        assertEquals(2, h.starts)
+    }
+
+    @Test fun disabledOrDeniedNeverStarts() = runTest {
+        val h = Harness(this, enabled = false)
+        h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
+        assertEquals(0, h.starts)
+        h.usb.value = UsbAttachState.NONE; runCurrent()
+        h.enabledFlag = true
+        h.usb.value = UsbAttachState.PERMISSION_DENIED; runCurrent()
+        assertEquals(0, h.starts)
+    }
+
+    @Test fun alreadyAttachedAdapterAtBindIsBaselineNotAnAttach() = runTest {
+        val h = Harness(this, initialUsb = UsbAttachState.ATTACHED_UNSUPPORTED)
+        runCurrent()
+        assertEquals(0, h.starts)
+    }
+
+    @Test fun stickyRestartWithoutAdapterStopsAfterGrace() = runTest {
+        // Process died during a USB-started run; the service restarts it with no adapter.
+        val h = Harness(this, persisted = true)
+        runCurrent()
+        h.logger.value = LoggerState.STARTING; runCurrent()
+        assertTrue(h.c.status.value is UsbAutoStartStatus.StopPending)
+        h.t.advance(grace)
+        assertEquals(1, h.stops)
+        assertEquals(listOf(false), h.persistedValues)
+    }
+
+    @Test fun stickyRestartWithAdapterKeepsRunning() = runTest {
+        val h = Harness(this, persisted = true, initialUsb = UsbAttachState.ATTACHED_UNSUPPORTED)
+        h.logger.value = LoggerState.LOGGING; runCurrent()
+        assertEquals(UsbAutoStartStatus.RunningByUsb, h.c.status.value)
+        assertNull(h.t.at)
+        h.usb.value = UsbAttachState.NONE; runCurrent()
+        h.t.advance(grace)
+        assertEquals(1, h.stops)
+    }
+
+    @Test fun refusedStartIsReportedAndClearedOnDetach() = runTest {
+        val h = Harness(this, failStart = true)
+        h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
+        assertEquals(UsbAutoStartStatus.StartFailed("IllegalStateException"), h.c.status.value)
+        assertFalse(h.persistedValues.contains(true))
+        h.usb.value = UsbAttachState.NONE; runCurrent()
+        assertEquals(UsbAutoStartStatus.Idle, h.c.status.value)
+        h.t.advance(grace * 2)
+        assertEquals(0, h.stops)
+    }
+
+    @Test fun detachBeforeSessionReportsStartingStillStops() = runTest {
+        val h = Harness(this)
+        h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
+        h.usb.value = UsbAttachState.NONE; runCurrent()
+        h.logger.value = LoggerState.STARTING; runCurrent() // must not re-arm a second stop
+        h.t.advance(grace)
+        assertEquals(1, h.stops)
+    }
+
+    @Test fun statusTexts() {
+        assertNull(usbStatusText(UsbAttachState.NONE, UsbAutoStartStatus.Idle, 0))
+        assertEquals("USB接続（通信未対応） / 自動開始",
+            usbStatusText(UsbAttachState.ATTACHED_UNSUPPORTED, UsbAutoStartStatus.RunningByUsb, 0))
+        assertEquals("切断: 60秒後に停止", usbStatusText(UsbAttachState.NONE, UsbAutoStartStatus.StopPending(60_000), 0))
+        assertEquals("切断: 1秒後に停止", usbStatusText(UsbAttachState.NONE, UsbAutoStartStatus.StopPending(60_000), 59_500))
+        assertEquals("USB許可待ち", usbStatusText(UsbAttachState.PERMISSION_PENDING, UsbAutoStartStatus.Idle, 0))
+    }
+}

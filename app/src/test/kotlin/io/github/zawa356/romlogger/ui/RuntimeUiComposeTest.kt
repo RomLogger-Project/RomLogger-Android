@@ -1,0 +1,83 @@
+package io.github.zawa356.romlogger.ui
+
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import io.github.zawa356.romlogger.core.acquisition.LatestValue
+import io.github.zawa356.romlogger.core.acquisition.LoggerState
+import io.github.zawa356.romlogger.core.config.display.BuiltInDisplayPresets
+import io.github.zawa356.romlogger.core.model.ChannelKind
+import io.github.zawa356.romlogger.core.model.ParamValue
+import io.github.zawa356.romlogger.core.model.Provenance
+import io.github.zawa356.romlogger.core.sync.SyncPhase
+import io.github.zawa356.romlogger.core.sync.SyncStatus
+import io.github.zawa356.romlogger.service.NoteLevel
+import io.github.zawa356.romlogger.service.RuntimeNote
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import androidx.compose.ui.test.onAllNodesWithText
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+/** Compose UI on Robolectric with synthetic values only. */
+@RunWith(RobolectricTestRunner::class)
+class RuntimeUiComposeTest {
+    @get:Rule val compose = createComposeRule()
+
+    @Test fun runtimeSectionShowsNotesAndForwardsActions() {
+        var requested = 0
+        var autoStart: Boolean? = null
+        compose.setContent {
+            RomLoggerTheme {
+                RuntimeSection(
+                    RuntimeUi(
+                        permissionNotes = listOf(RuntimeNote("位置権限なし: GNSS未記録（ECU/IMUは継続）", NoteLevel.CAUTION)),
+                        canRequestPermissions = true,
+                        usbAutoStart = true,
+                        usbStatus = "USB許可待ち",
+                    ),
+                    RuntimeCallbacks(onRequestPermissions = { requested++ }, onSetUsbAutoStart = { autoStart = it }),
+                )
+            }
+        }
+        compose.onNodeWithText("・位置権限なし: GNSS未記録（ECU/IMUは継続）").assertExists()
+        compose.onNodeWithText("USB: USB許可待ち").assertExists()
+        compose.onNodeWithText("権限を許可").assertIsEnabled().performClick()
+        assertEquals(1, requested)
+        compose.onNodeWithText("USB接続で記録を自動開始").assertExists()
+    }
+
+    @Test fun requestButtonDisabledWhenNothingToAsk() {
+        compose.setContent { RomLoggerTheme { RuntimeSection(RuntimeUi(), RuntimeCallbacks()) } }
+        compose.onNodeWithText("権限: 問題なし").assertExists()
+        compose.onNodeWithText("権限を許可").assertIsNotEnabled()
+    }
+
+    @Test fun meterShowsMissingSyntheticCautionAndUsbStatus() {
+        val now = 1_700_000_000_000L
+        val snapshot = MeterUiStateBuilder.emptySnapshot().copy(
+            loggerState = LoggerState.LOGGING,
+            latest = mapOf(
+                "ecu.boost" to LatestValue(ParamValue("ecu.boost", 42.0), ChannelKind.ECU, Provenance.SYNTHETIC, now - 100),
+            ),
+        )
+        val state = MeterUiStateBuilder.build(
+            snapshot, null, SyncStatus(SyncPhase.IDLE, lastAckAtMs = now - 3_000),
+            BuiltInDisplayPresets.resolve("standard"), "USB接続（通信未対応） / 自動開始", emptyList(), now,
+            cautions = listOf("位置権限なし: GNSS未記録（ECU/IMUは継続）"),
+        )
+        compose.setContent { RomLoggerTheme { MeterScreen(state, onOpenSettings = {}) } }
+        compose.onNodeWithText("SYNTHETIC / 合成データ").assertExists()
+        compose.onNodeWithText("記録中").assertExists()
+        compose.onNodeWithText("USB接続（通信未対応） / 自動開始").assertExists()
+        compose.onNodeWithText("位置権限なし: GNSS未記録（ECU/IMUは継続）").assertExists()
+        compose.onNodeWithText("最終ACK 3.0s前").assertExists()
+        compose.onNodeWithText("42").assertExists() // boost value (synthetic)
+        // Widgets without a value show 未取得, never 0.
+        assertTrue(compose.onAllNodesWithText("未取得").fetchSemanticsNodes().size >= 5)
+    }
+}

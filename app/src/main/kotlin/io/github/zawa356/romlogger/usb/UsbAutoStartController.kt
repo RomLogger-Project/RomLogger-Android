@@ -1,0 +1,229 @@
+package io.github.zawa356.romlogger.usb
+
+import android.util.Log
+import io.github.zawa356.romlogger.core.acquisition.LoggerState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+/** What USB auto-start is doing; shown on the meter and in settings. */
+sealed class UsbAutoStartStatus {
+    data object Idle : UsbAutoStartStatus()
+    /** The current run was started by an attach; a detach will stop it after the grace time. */
+    data object RunningByUsb : UsbAutoStartStatus()
+    /** Adapter detached during an attach-started run; the run stops at [stopAtMs] unless re-attached. */
+    data class StopPending(val stopAtMs: Long) : UsbAutoStartStatus()
+    /** The start request was refused (e.g. background FGS start restriction on API 31+). */
+    data class StartFailed(val reason: String) : UsbAutoStartStatus()
+}
+
+/**
+ * Fires a callback at an elapsedRealtime deadline. Production: [AlarmStopTimer] (keeps
+ * counting in deep sleep); tests: a fake. [schedule] replaces any earlier schedule.
+ */
+interface StopTimer {
+    fun schedule(atElapsedMs: Long, onFire: () -> Unit)
+    fun cancel()
+}
+
+/**
+ * USB attach -> measurement start, detach -> delayed stop.
+ *
+ * Rules (no unconditional boot start, no always-on screen):
+ * - Start only on a transition to "permission granted" for an attached device, only when
+ *   enabled, only when no run is active and never after a user stop ([userStopped]: the
+ *   remote safety gate relies on that flag, so auto-start does not reset it; only a manual
+ *   start does). An already running (manual) run is untouched.
+ * - A detach stops the run after [detachGraceMs] only if this controller started it. A
+ *   re-attach within the grace time cancels the stop and keeps the same run (short
+ *   connector glitches do not split runs). Manual runs keep recording GNSS/IMU on detach.
+ * - "Started by USB" is persisted ([persist]) so that after a sticky service restart
+ *   (process death) a run with no adapter attached is still stopped after the grace time.
+ *   A manual start ([onManualStart]) clears it.
+ * - If the run stops for any other reason (user stop, error), the controller forgets that
+ *   it started it.
+ *
+ * [clock] is elapsedRealtime (counts in deep sleep). Pure apart from [scope] and [timer];
+ * [start]/[stop] are the LoggerControl calls. All inputs must arrive on one thread (main).
+ */
+class UsbAutoStartController(
+    private val scope: CoroutineScope,
+    private val enabled: () -> Boolean,
+    private val userStopped: () -> Boolean,
+    private val start: () -> Unit,
+    private val stop: () -> Unit,
+    private val timer: StopTimer,
+    private val clock: () -> Long,
+    persistedStartedByUsb: Boolean = false,
+    private val persist: (Boolean) -> Unit = {},
+    private val detachGraceMs: Long = DEFAULT_DETACH_GRACE_MS,
+) {
+    private val _status = MutableStateFlow<UsbAutoStartStatus>(UsbAutoStartStatus.Idle)
+    val status: StateFlow<UsbAutoStartStatus> = _status.asStateFlow()
+
+    private var usbGranted = false
+    private var loggerActive = false
+    private var startedByUsb = persistedStartedByUsb
+    /** Non-null while a delayed stop is pending (elapsedRealtime). */
+    private var stopDeadline: Long? = null
+    /** Invalidates timer callbacks that belong to a cancelled schedule. */
+    private var generation = 0
+
+    /** Collects both inputs. Call once (owner: AppGraph), after the attached-device scan. */
+    fun bind(usbState: StateFlow<UsbAttachState>, loggerState: StateFlow<LoggerState>) {
+        // The current values are a baseline, not events: an adapter that is already attached
+        // when the app opens does not start a run (only an attach does).
+        usbGranted = usbState.value.isPermissionGranted()
+        loggerActive = loggerState.value.let { it == LoggerState.LOGGING || it == LoggerState.STARTING }
+        if (startedByUsb && loggerActive && !usbGranted) scheduleStop()
+        scope.launch { usbState.collect { onUsbState(it) } }
+        scope.launch { loggerState.collect { onLoggerState(it) } }
+    }
+
+    fun onUsbState(state: UsbAttachState) {
+        val granted = state.isPermissionGranted()
+        val wasGranted = usbGranted
+        usbGranted = granted
+        when {
+            granted && !wasGranted -> onGranted()
+            !granted && wasGranted && state == UsbAttachState.NONE -> onDetached()
+        }
+    }
+
+    fun onLoggerState(state: LoggerState) {
+        val active = state == LoggerState.LOGGING || state == LoggerState.STARTING
+        val wasActive = loggerActive
+        loggerActive = active
+        if (active && !wasActive) {
+            if (_status.value is UsbAutoStartStatus.StartFailed) _status.value = UsbAutoStartStatus.Idle
+            // Sticky restart of a USB-started run while the adapter is absent.
+            if (startedByUsb && !usbGranted && stopDeadline == null) {
+                Log.i(TAG, "USB-started run active without adapter; scheduling stop")
+                scheduleStop()
+            } else if (startedByUsb && usbGranted) {
+                _status.value = UsbAutoStartStatus.RunningByUsb
+            }
+        }
+        if (wasActive && !active) {
+            // Run ended (user stop, error, or our own delayed stop).
+            setStartedByUsb(false)
+            cancelPendingStop()
+            if (_status.value !is UsbAutoStartStatus.StartFailed) _status.value = UsbAutoStartStatus.Idle
+        }
+    }
+
+    /** The user started a run from the UI: it is not USB-started, whatever came before. */
+    fun onManualStart() {
+        setStartedByUsb(false)
+        cancelPendingStop()
+        _status.value = UsbAutoStartStatus.Idle
+    }
+
+    private fun onGranted() {
+        if (stopDeadline != null) {
+            cancelPendingStop()
+            if (startedByUsb) {
+                Log.i(TAG, "adapter re-attached within grace; keeping the run")
+                _status.value = UsbAutoStartStatus.RunningByUsb
+                return
+            }
+        }
+        if (loggerActive || !enabled() || userStopped()) return
+        try {
+            start()
+            // loggerActive is left to the session: if the service fails to start, a later
+            // attach can try again. A detach before STARTING still schedules the stop
+            // (stopping a service that is not running is harmless).
+            setStartedByUsb(true)
+            _status.value = UsbAutoStartStatus.RunningByUsb
+            Log.i(TAG, "measurement started by USB attach")
+        } catch (e: RuntimeException) {
+            // ForegroundServiceStartNotAllowedException (IllegalStateException) etc.
+            Log.w(TAG, "auto start refused: ${e.javaClass.simpleName}")
+            _status.value = UsbAutoStartStatus.StartFailed(e.javaClass.simpleName)
+        }
+    }
+
+    private fun onDetached() {
+        if (_status.value is UsbAutoStartStatus.StartFailed) _status.value = UsbAutoStartStatus.Idle
+        if (!startedByUsb) return
+        scheduleStop()
+    }
+
+    private fun scheduleStop() {
+        cancelPendingStop()
+        val g = generation
+        val deadline = clock() + detachGraceMs
+        stopDeadline = deadline
+        _status.value = UsbAutoStartStatus.StopPending(deadline)
+        timer.schedule(deadline) { onDeadline(g) }
+    }
+
+    private fun onDeadline(g: Int) {
+        val deadline = stopDeadline ?: return
+        if (g != generation) return // stale callback of a cancelled schedule
+        if (clock() < deadline) {
+            timer.schedule(deadline) { onDeadline(g) } // early wake-up: wait for the rest
+            return
+        }
+        stopDeadline = null
+        if (usbGranted || !startedByUsb) return
+        Log.i(TAG, "adapter not re-attached; stopping the USB-started run")
+        setStartedByUsb(false)
+        _status.value = UsbAutoStartStatus.Idle
+        try { stop() } catch (e: RuntimeException) {
+            Log.w(TAG, "auto stop failed: ${e.javaClass.simpleName}")
+        }
+    }
+
+    private fun cancelPendingStop() {
+        generation++
+        if (stopDeadline != null) {
+            stopDeadline = null
+            timer.cancel()
+        }
+    }
+
+    private fun setStartedByUsb(value: Boolean) {
+        if (startedByUsb == value) return
+        startedByUsb = value
+        persist(value)
+    }
+
+    companion object {
+        private const val TAG = "UsbAutoStart"
+        /** Provisional (user decision pending): long enough for a connector glitch. */
+        const val DEFAULT_DETACH_GRACE_MS = 60_000L
+    }
+}
+
+/**
+ * Permission is held for the current device. S2-A may add transport states
+ * (connecting/connected); they must count as granted too.
+ */
+fun UsbAttachState.isPermissionGranted(): Boolean = this == UsbAttachState.ATTACHED_UNSUPPORTED
+
+/** Meter label for the attach state (null = nothing to show). */
+fun UsbAttachState.label(): String? = when (this) {
+    UsbAttachState.NONE -> null
+    UsbAttachState.PERMISSION_PENDING -> "USB許可待ち"
+    UsbAttachState.PERMISSION_DENIED -> "USB許可なし"
+    UsbAttachState.ATTACHED_UNSUPPORTED -> "USB接続（通信未対応）"
+}
+
+/**
+ * One status text for the meter chip: attach state plus what auto-start is doing.
+ * Null when nothing is attached and nothing is pending.
+ */
+fun usbStatusText(attach: UsbAttachState, auto: UsbAutoStartStatus, nowMs: Long): String? {
+    val autoText = when (auto) {
+        UsbAutoStartStatus.Idle -> null
+        UsbAutoStartStatus.RunningByUsb -> "自動開始"
+        is UsbAutoStartStatus.StopPending -> "切断: ${((auto.stopAtMs - nowMs).coerceAtLeast(0) + 999) / 1000}秒後に停止"
+        is UsbAutoStartStatus.StartFailed -> "自動開始失敗（画面から開始してください）"
+    }
+    val attachText = attach.label()
+    return listOfNotNull(attachText, autoText).takeIf { it.isNotEmpty() }?.joinToString(" / ")
+}

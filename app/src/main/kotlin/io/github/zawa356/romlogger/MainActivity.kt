@@ -1,6 +1,19 @@
 package io.github.zawa356.romlogger
 
 import android.content.Intent
+import android.hardware.usb.UsbManager
+import androidx.activity.result.contract.ActivityResultContracts
+import io.github.zawa356.romlogger.service.PermissionSnapshot
+import io.github.zawa356.romlogger.service.RuntimeNote
+import io.github.zawa356.romlogger.service.RuntimePermissionPolicy
+import io.github.zawa356.romlogger.ui.RuntimeCallbacks
+import io.github.zawa356.romlogger.ui.RuntimeUi
+import io.github.zawa356.romlogger.usb.usbStatusText
+import android.os.SystemClock
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.combine
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -24,17 +37,39 @@ import kotlinx.coroutines.flow.stateIn
 class MainActivity : ComponentActivity() {
     private val graph get() = (application as RomLoggerApplication).graph
 
+    /** Re-read on every resume: the user may change permissions in system settings. */
+    private val permissions = MutableStateFlow<PermissionSnapshot?>(null)
+
+    private val permissionLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        refreshPermissions()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        graph.usbAutoStart // bind attach -> auto start before the first attach intent is handled
         graph.usbAttach.handleIntent(intent)
+        refreshPermissions()
+        startElapsedTick()
+        if (savedInstanceState == null) maybeAutoPromptPermissions(launchedByUsbAttach = isUsbAttach(intent))
 
         val settingsFlow = graph.settings.settings
         val presetFlow = settingsFlow
             .map { BuiltInDisplayPresets.resolve(it.activeDisplayPresetId) }
             .stateIn(lifecycleScope, SharingStarted.Eagerly, BuiltInDisplayPresets.resolve(settingsFlow.value.activeDisplayPresetId))
-        val usbFlow: StateFlow<String?> = graph.usbAttach.state
-            .map { it.name }
-            .stateIn(lifecycleScope, SharingStarted.Eagerly, null)
+        val usbFlow: StateFlow<String?> = combine(graph.usbAttach.state, graph.usbAutoStart.status, elapsedTick) { a, auto, now ->
+            usbStatusText(a, auto, now)
+        }.stateIn(lifecycleScope, SharingStarted.Eagerly, null)
+        val cautions: StateFlow<List<String>> = permissions
+            .map { p -> p?.let { RuntimePermissionPolicy.notes(it).map(RuntimeNote::text) } ?: emptyList() }
+            .stateIn(lifecycleScope, SharingStarted.Eagerly, emptyList())
+        val runtimeUi: StateFlow<RuntimeUi> = combine(permissions, graph.runtimePrefs.usbAutoStart, usbFlow) { p, auto, usb ->
+            RuntimeUi(
+                permissionNotes = p?.let { RuntimePermissionPolicy.notes(it) } ?: emptyList(),
+                canRequestPermissions = p != null && RuntimePermissionPolicy.permissionsToRequest(p).isNotEmpty(),
+                usbAutoStart = auto,
+                usbStatus = usb,
+            )
+        }.stateIn(lifecycleScope, SharingStarted.Eagerly, RuntimeUi())
         val holder = MeterStateHolder(
             lifecycleScope,
             graph.session.snapshot,
@@ -42,6 +77,7 @@ class MainActivity : ComponentActivity() {
             spoolStats = spoolStatsFlow(),
             syncStatus = graph.sync.status,
             usbAttach = usbFlow,
+            cautions = cautions,
         )
         // Only "configured or not" reaches the UI, never the token itself.
         val tokenConfigured = MutableStateFlow(graph.tokenStore.getToken() != null)
@@ -62,8 +98,18 @@ class MainActivity : ComponentActivity() {
                         graph.saveToken(t.ifBlank { null })
                         tokenConfigured.value = graph.tokenStore.getToken() != null
                     },
-                    onStart = { graph.loggingStoppedByUser = false; graph.loggerControl.requestStart() },
+                    onStart = {
+                        graph.loggingStoppedByUser = false
+                        graph.usbAutoStart.onManualStart()
+                        graph.loggerControl.requestStart()
+                    },
                     onStop = { graph.loggingStoppedByUser = true; graph.loggerControl.requestStop() },
+                ),
+                runtime = runtimeUi,
+                runtimeCallbacks = RuntimeCallbacks(
+                    onRequestPermissions = { requestPermissions() },
+                    onOpenAppSettings = { startActivity(PermissionSnapshot.appSettingsIntent(this)) },
+                    onSetUsbAutoStart = { graph.runtimePrefs.setUsbAutoStart(it) },
                 ),
             )
         }
@@ -76,6 +122,46 @@ class MainActivity : ComponentActivity() {
             delay(2000)
         }
     }.flowOn(Dispatchers.IO).stateIn(lifecycleScope, SharingStarted.WhileSubscribed(5000), null)
+
+    override fun onResume() {
+        super.onResume()
+        refreshPermissions()
+    }
+
+    private fun refreshPermissions() {
+        permissions.value = PermissionSnapshot.read(this)
+    }
+
+    /** First user launch only; never from a USB-attach launch (may be while driving). */
+    private fun maybeAutoPromptPermissions(launchedByUsbAttach: Boolean) {
+        val p = permissions.value ?: return
+        val prefs = graph.runtimePrefs
+        if (!RuntimePermissionPolicy.shouldAutoPrompt(p, launchedByUsbAttach, prefs.permissionsAsked)) return
+        prefs.permissionsAsked = true
+        requestPermissions()
+    }
+
+    private fun requestPermissions() {
+        val p = permissions.value ?: PermissionSnapshot.read(this)
+        val wanted = RuntimePermissionPolicy.permissionsToRequest(p)
+        if (wanted.isNotEmpty()) permissionLauncher.launch(wanted.toTypedArray())
+    }
+
+    private fun isUsbAttach(i: Intent?) = i?.action == UsbManager.ACTION_USB_DEVICE_ATTACHED
+
+    /** elapsedRealtime once per second while visible (countdown texts); idle when stopped. */
+    private val elapsedTick = MutableStateFlow(SystemClock.elapsedRealtime())
+
+    private fun startElapsedTick() {
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    elapsedTick.value = SystemClock.elapsedRealtime()
+                    delay(1000)
+                }
+            }
+        }
+    }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)

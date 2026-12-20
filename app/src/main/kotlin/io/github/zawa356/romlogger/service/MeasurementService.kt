@@ -50,6 +50,15 @@ class MeasurementService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        // Keep the USB detach watch alive while measuring without UI (sticky restart,
+        // activity closed): a detach of the adapter can then still end an attach-started run.
+        try { graph.usbAutoStart } catch (e: RuntimeException) {
+            Log.w(TAG, "usb auto-start not bound: ${e.javaClass.simpleName}")
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // Always promote first: we may have been started via startForegroundService (also for
         // STOP when the app was in the background) and must call startForeground within 5 s.

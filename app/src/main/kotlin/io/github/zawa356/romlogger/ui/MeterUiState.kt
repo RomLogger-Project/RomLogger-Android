@@ -24,6 +24,8 @@ data class SyncUi(
     val authError: String?,
     val lastError: String?,
     val lastAckAtMs: Long?,
+    /** Age of the last ACK at build time; null when never acknowledged. */
+    val lastAckAgeMs: Long? = null,
 )
 
 /** Everything the meter screen renders. Built by [MeterUiStateBuilder]; pure data. */
@@ -44,6 +46,8 @@ data class MeterUiState(
     val sync: SyncUi,
     val usbAttach: String?,
     val notes: List<String>,
+    /** Runtime problems that reduce what is recorded (e.g. no location permission). */
+    val cautions: List<String> = emptyList(),
 )
 
 object MeterUiStateBuilder {
@@ -61,6 +65,7 @@ object MeterUiStateBuilder {
         usbAttach: String?,
         notes: List<String>,
         nowMs: Long,
+        cautions: List<String> = emptyList(),
     ): MeterUiState {
         val widgets = WidgetStateResolver.resolveAll(preset, snapshot.latest, nowMs)
         val anySynthetic = widgets.any { it.provenance == Provenance.SYNTHETIC } ||
@@ -75,6 +80,7 @@ object MeterUiStateBuilder {
             authError = if (syncStatus?.phase == SyncPhase.AUTH_FAILED) (syncStatus?.lastError ?: "認証失敗") else null,
             lastError = syncStatus?.lastError,
             lastAckAtMs = syncStatus?.lastAckAtMs,
+            lastAckAgeMs = syncStatus?.lastAckAtMs?.let { (nowMs - it).coerceAtLeast(0) },
         )
         return MeterUiState(
             loggerState = snapshot.loggerState,
@@ -91,6 +97,7 @@ object MeterUiStateBuilder {
             sync = sync,
             usbAttach = usbAttach,
             notes = notes,
+            cautions = cautions,
         )
     }
 }
