@@ -18,4 +18,4 @@
 ## 既知の制約・NOT RUN
 - 実機: 権限ダイアログ、USB attach→自動開始、切断/再接続、Doze 中のアラーム遅延、API 34 FGS 前提条件、X10/Beam Pro/S8 は NOT RUN。
 - Doze 中は inexact alarm がメンテナンス窓まで遅れ得る（充電中は Doze に入らない）。正確さが必要なら SCHEDULE_EXACT_ALARM（Manifest 変更・API 31+ 制限）を別途検討。
-- S2-A（PR #17）依頼: `usb_device_filter.xml` への PID CC4B/CC4C 追加、許可取得後の `UsbDescriptorMapper.assess` 利用は #17 統合後に対応（`UsbAttachHandler.KNOWN_ADAPTERS` とフィルタは試験で一致を確認しているため、追加時は両方を更新）。
+- S2-A（PR #17、統合済み）依頼: `usb_device_filter.xml` への PID CC4B/CC4C 追加、許可取得後の `UsbDescriptorMapper.assess` 利用は未対応（本PRの範囲外として残す。PID の根拠確認後に別作業）（`UsbAttachHandler.KNOWN_ADAPTERS` とフィルタは試験で一致を確認しているため、追加時は両方を更新）。
