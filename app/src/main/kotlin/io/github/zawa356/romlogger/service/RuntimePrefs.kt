@@ -27,10 +27,19 @@ class RuntimePrefs(context: Context) {
         get() = prefs.getBoolean(KEY_PERMISSIONS_ASKED, false)
         set(value) { prefs.edit().putBoolean(KEY_PERMISSIONS_ASKED, value).apply() }
 
+    /**
+     * The current run was started by USB attach (survives process death so that a sticky
+     * restart without the adapter still ends after the detach grace time).
+     */
+    var usbStartedRun: Boolean
+        get() = prefs.getBoolean(KEY_USB_STARTED_RUN, false)
+        set(value) { prefs.edit().putBoolean(KEY_USB_STARTED_RUN, value).apply() }
+
     companion object {
         const val FILE = "runtime_prefs"
         private const val KEY_USB_AUTO_START = "usb_auto_start"
         private const val KEY_PERMISSIONS_ASKED = "permissions_asked"
+        private const val KEY_USB_STARTED_RUN = "usb_started_run"
         /** Provisional default (user decision pending): attach = intent to log. */
         const val DEFAULT_USB_AUTO_START = true
     }

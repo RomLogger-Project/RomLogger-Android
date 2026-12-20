@@ -9,7 +9,10 @@ import io.github.zawa356.romlogger.service.RuntimePermissionPolicy
 import io.github.zawa356.romlogger.ui.RuntimeCallbacks
 import io.github.zawa356.romlogger.ui.RuntimeUi
 import io.github.zawa356.romlogger.usb.usbStatusText
-import kotlinx.coroutines.flow.Flow
+import android.os.SystemClock
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.combine
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -46,13 +49,14 @@ class MainActivity : ComponentActivity() {
         graph.usbAutoStart // bind attach -> auto start before the first attach intent is handled
         graph.usbAttach.handleIntent(intent)
         refreshPermissions()
+        startElapsedTick()
         if (savedInstanceState == null) maybeAutoPromptPermissions(launchedByUsbAttach = isUsbAttach(intent))
 
         val settingsFlow = graph.settings.settings
         val presetFlow = settingsFlow
             .map { BuiltInDisplayPresets.resolve(it.activeDisplayPresetId) }
             .stateIn(lifecycleScope, SharingStarted.Eagerly, BuiltInDisplayPresets.resolve(settingsFlow.value.activeDisplayPresetId))
-        val usbFlow: StateFlow<String?> = combine(graph.usbAttach.state, graph.usbAutoStart.status, tick1s()) { a, auto, now ->
+        val usbFlow: StateFlow<String?> = combine(graph.usbAttach.state, graph.usbAutoStart.status, elapsedTick) { a, auto, now ->
             usbStatusText(a, auto, now)
         }.stateIn(lifecycleScope, SharingStarted.Eagerly, null)
         val cautions: StateFlow<List<String>> = permissions
@@ -94,7 +98,11 @@ class MainActivity : ComponentActivity() {
                         graph.saveToken(t.ifBlank { null })
                         tokenConfigured.value = graph.tokenStore.getToken() != null
                     },
-                    onStart = { graph.loggingStoppedByUser = false; graph.loggerControl.requestStart() },
+                    onStart = {
+                        graph.loggingStoppedByUser = false
+                        graph.usbAutoStart.onManualStart()
+                        graph.loggerControl.requestStart()
+                    },
                     onStop = { graph.loggingStoppedByUser = true; graph.loggerControl.requestStop() },
                 ),
                 runtime = runtimeUi,
@@ -141,11 +149,17 @@ class MainActivity : ComponentActivity() {
 
     private fun isUsbAttach(i: Intent?) = i?.action == UsbManager.ACTION_USB_DEVICE_ATTACHED
 
-    /** Wall clock once per second, for countdown texts. */
-    private fun tick1s(): Flow<Long> = flow {
-        while (true) {
-            emit(System.currentTimeMillis())
-            delay(1000)
+    /** elapsedRealtime once per second while visible (countdown texts); idle when stopped. */
+    private val elapsedTick = MutableStateFlow(SystemClock.elapsedRealtime())
+
+    private fun startElapsedTick() {
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    elapsedTick.value = SystemClock.elapsedRealtime()
+                    delay(1000)
+                }
+            }
         }
     }
 

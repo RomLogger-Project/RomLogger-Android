@@ -38,10 +38,13 @@ class RuntimePermissionsTest {
         }
     }
 
-    @Test fun approximateLocationIsEnoughAndNotAskedAgain() {
+    @Test fun approximateOnlyMeansNoGnssAndFineIsStillRequested() {
+        // AndroidGnssSource needs FINE (GPS_PROVIDER); coarse alone records no GNSS.
         val s = snap(34, coarse = true, notif = true)
-        assertTrue(RuntimePermissionPolicy.permissionsToRequest(s).isEmpty())
-        assertEquals(listOf("位置: おおよそのみ（GNSS精度低下）"), RuntimePermissionPolicy.notes(s).map { it.text })
+        assertEquals(loc, RuntimePermissionPolicy.permissionsToRequest(s))
+        val n = RuntimePermissionPolicy.notes(s).single()
+        assertEquals(NoteLevel.CAUTION, n.level)
+        assertTrue(n.text.contains("GNSS未記録"))
     }
 
     @Test fun autoPromptOnlyOnUserLaunchAndOnce() {
@@ -74,6 +77,7 @@ class RuntimePermissionsTest {
         assertTrue(s.coarseLocation)
         assertFalse(s.fineLocation)
         assertTrue(s.postNotifications)
+        assertTrue(RuntimePermissionPolicy.permissionsToRequest(s).contains(Manifest.permission.ACCESS_FINE_LOCATION))
     }
 
     @Config(sdk = [28])
@@ -94,10 +98,13 @@ class RuntimePermissionsTest {
         val p = RuntimePrefs(ctx)
         assertEquals(RuntimePrefs.DEFAULT_USB_AUTO_START, p.usbAutoStart.value)
         assertFalse(p.permissionsAsked)
+        assertFalse(p.usbStartedRun)
         p.setUsbAutoStart(false)
         p.permissionsAsked = true
+        p.usbStartedRun = true
         val again = RuntimePrefs(ctx)
         assertFalse(again.usbAutoStart.value)
         assertTrue(again.permissionsAsked)
+        assertTrue(again.usbStartedRun)
     }
 }

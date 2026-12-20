@@ -62,14 +62,16 @@ object RuntimePermissionPolicy {
     private const val API_POST_NOTIFICATIONS = 33
 
     /**
-     * Permissions to ask in one system dialog. Fine and coarse are requested together so
-     * that on API 31+ the user can choose "approximate"; either one keeps GNSS usable.
+     * Permissions to ask in one system dialog. Fine and coarse are requested together
+     * (required on API 31+). GNSS needs FINE: AndroidGnssSource reads GPS_PROVIDER, which
+     * approximate location cannot use, so FINE stays requested while only coarse is held
+     * (API 31+ then offers "precise" as an upgrade).
      * Nothing is requested that is not needed for local measurement (no background
      * location, no boot permission). A denial never blocks ECU/IMU logging.
      */
     fun permissionsToRequest(s: PermissionSnapshot): List<String> {
         val out = ArrayList<String>(3)
-        if (!s.anyLocation) {
+        if (!s.fineLocation) {
             out += Manifest.permission.ACCESS_FINE_LOCATION
             out += Manifest.permission.ACCESS_COARSE_LOCATION
         }
@@ -93,7 +95,7 @@ object RuntimePermissionPolicy {
         val out = ArrayList<RuntimeNote>(4)
         when {
             !s.anyLocation -> out += RuntimeNote("位置権限なし: GNSS未記録（ECU/IMUは継続）", NoteLevel.CAUTION)
-            !s.fineLocation -> out += RuntimeNote("位置: おおよそのみ（GNSS精度低下）", NoteLevel.INFO)
+            !s.fineLocation -> out += RuntimeNote("位置: おおよそのみ→GNSS未記録（正確な位置の許可が必要）", NoteLevel.CAUTION)
         }
         if (!s.postNotifications || !s.notificationsEnabled) {
             out += RuntimeNote("通知オフ: 計測中表示が見えません（記録は継続）", NoteLevel.INFO)

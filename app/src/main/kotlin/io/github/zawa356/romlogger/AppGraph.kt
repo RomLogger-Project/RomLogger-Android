@@ -53,6 +53,7 @@ import io.github.zawa356.romlogger.sync.BackgroundCycle
 import io.github.zawa356.romlogger.service.RuntimePrefs
 import io.github.zawa356.romlogger.usb.UsbAttachHandler
 import io.github.zawa356.romlogger.usb.UsbAutoStartController
+import io.github.zawa356.romlogger.usb.AlarmStopTimer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -108,9 +109,17 @@ class AppGraph(context: Context) {
         UsbAutoStartController(
             appScope,
             enabled = { runtimePrefs.usbAutoStart.value },
-            start = { loggingStoppedByUser = false; loggerControl.requestStart() },
+            // Never auto-start after a user stop; the flag is also the remote safety gate's
+            // input, so only a manual start (MainActivity) clears it.
+            userStopped = { loggingStoppedByUser },
+            start = { loggerControl.requestStart() },
             stop = { loggerControl.requestStop() },
+            timer = AlarmStopTimer(appContext, appScope),
+            clock = android.os.SystemClock::elapsedRealtime,
+            persistedStartedByUsb = runtimePrefs.usbStartedRun,
+            persist = { runtimePrefs.usbStartedRun = it },
         ).also { c ->
+            usbAttach.scanAttached() // adopt an already attached + permitted adapter first
             c.bind(usbAttach.state, session.snapshot.map { it.loggerState }.stateIn(appScope, SharingStarted.Eagerly, session.snapshot.value.loggerState))
         }
     }

@@ -96,6 +96,19 @@ class UsbAttachHandler(context: Context) {
         }
     }
 
+    /**
+     * Process start (e.g. sticky service restart): adopt an adapter that is already
+     * attached AND already permitted. Never asks for permission here (no dialog without a
+     * user-visible attach). Matches the same IDs as res/xml/usb_device_filter.xml.
+     */
+    fun scanAttached() {
+        val mgr = usbManager ?: return
+        val devices = try { mgr.deviceList.values } catch (e: RuntimeException) { return }
+        val dev = devices.firstOrNull { UsbDeviceKey(it.vendorId, it.productId) in KNOWN_ADAPTERS && mgr.hasPermission(it) }
+            ?: return
+        onDeviceAttached(UsbDeviceKey(dev.vendorId, dev.productId), hasPermission = true) {}
+    }
+
     internal fun onNoDevice() {
         _device.value = null
         _state.value = UsbAttachState.NONE
@@ -105,6 +118,13 @@ class UsbAttachHandler(context: Context) {
         // The same attach can arrive twice (onCreate + onNewIntent after a config change):
         // do not show a second permission dialog for a request already in flight.
         if (!hasPermission && _device.value == key && _state.value == UsbAttachState.PERMISSION_PENDING) return
+        // Keep tracking the adapter that already holds permission: a second matching device
+        // must not hide the adapter's later detach (only one adapter is used at a time).
+        val current = _device.value
+        if (current != null && current != key && _state.value.isPermissionGranted()) {
+            Log.i(TAG, "ignoring attach of $key while $current is in use")
+            return
+        }
         _device.value = key
         Log.i(TAG, "USB device attached $key")
         if (hasPermission) {
@@ -160,6 +180,9 @@ class UsbAttachHandler(context: Context) {
     companion object {
         private const val TAG = "UsbAttachHandler"
         const val ACTION_USB_PERMISSION = "io.github.zawa356.romlogger.USB_PERMISSION"
+
+        /** Keep in sync with res/xml/usb_device_filter.xml. */
+        val KNOWN_ADAPTERS = setOf(UsbDeviceKey(0x0403, 0xcc4d), UsbDeviceKey(0x0403, 0x6001))
 
         /**
          * The system fills EXTRA_DEVICE / EXTRA_PERMISSION_GRANTED into this intent, so it
