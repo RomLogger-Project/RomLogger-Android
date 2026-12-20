@@ -47,7 +47,7 @@ xvfb-run -a ./gradlew -Pj2534.romraider=true :j2534-romraider-interop:test
 | `src/desktop/java/com/romraider/Version.java` | RomRaider の Ant が生成する `Version` の代替（文字列定数のみ） | 本プロジェクト |
 | `build/romraider/level1/`（生成） | RomRaider 30 ファイル: J2534 ISO9141 接続、SSM プロトコル、周辺 util | RomRaider（GPL、非コミット） |
 | `build/romraider/level2/`（生成） | RomRaider 23 ファイル: `SSMLoggerConnection`、`Settings`、`SettingsManager` ほか | RomRaider（GPL、非コミット） |
-| `src/test/java/...` | 合成 SSM ECU 付きの最小 `PassThruApi`（呼出し記録つき）と試験 | 本プロジェクト |
+| `src/test/java/...` | 合成 SSM ECU 付きの最小 `PassThruApi`（呼出し記録つき）と試験。`Level1OverPassThruDeviceTest` は `:j2534-compat` の `PassThruDevice` + `VirtualKLineBackend`（製品 allowlist）経由 | 本プロジェクト |
 
 - **level 1**（source set `main`）: `java.awt` / `javax.swing` / `com.sun.jna` への参照がないことを
   `verifyLevel1NoDesktop` タスクが class ファイルで検査します。

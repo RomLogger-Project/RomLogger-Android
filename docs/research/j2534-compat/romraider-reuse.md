@@ -134,7 +134,7 @@ xvfb-run -a ./gradlew -Pj2534.romraider=true :j2534-romraider-interop:test --rer
 | L2 `loggerConnectionInitAndAddressRead` | SKIP | PASS | RomRaider の `SSMLoggerConnection` 経由（`ProtocolFactory`・`J2534TransportFactory` のリフレクション込み）で init と読取 |
 | L2 `loggerConnectionEcuResetIsRefused` | SKIP | PASS | `SSMLoggerConnection.ecuReset()` が送信ポリシーで拒否される |
 
-J-B の `PassThruDevice` / `VirtualKLineBackend` との結合結果は §4.5。
+J-B の `PassThruDevice` / `VirtualKLineBackend` との結合結果（5 件 PASS）は §4.5。
 
 未実施:
 
@@ -163,7 +163,24 @@ J-B の `PassThruDevice` / `VirtualKLineBackend` との結合結果は §4.5。
 
 ### 4.5 J-B のデバイス層との結合
 
-（本節は結合試験の実施後に追記します。未追記の場合は NOT RUN です。）
+`experiment/j2534-task-b` の `af6099f`（`PassThruDevice`、`VirtualKLineBackend`、`VirtualSsmEcu`）を本ブランチへマージし、試験用スタブの代わりに実験スタック本体で level 1 を動かしました（`Level1OverPassThruDeviceTest`。J-B のファイルは変更していません）。
+
+```
+RomRaider J2534ConnectionISO9141 + SSM プロトコル（無改変）
+  → shim J2534Impl → PassThruJ2534Adapter → PassThruDevice → VirtualKLineBackend（製品の SsmRequestAllowlist）→ VirtualSsmEcu
+```
+
+| 試験 | 結果 | 内容 |
+| --- | --- | --- |
+| `initAndAddressReadThroughDeviceLayer` | PASS | 合成 ROM ID `005E5E5E5E`、0x000100-0x000101 = 8000（raw）、0x000102 = 125（raw）。RomRaider の `P1_MAX=1`・`P3_MIN=1`・`P4_MIN=0` が backend に届く（backend は受理するが回線モデルには反映しない）。close で channel と backend が各 1 回解放される |
+| `initSurvivesByteWiseDeliveryBecauseTheBackendFramesMessages` | PASS | ECU 応答が 1 バイトずつ届いても、backend が SSM フレーム単位にまとめて 1 メッセージで渡すので init が成立（§10 の 4 を満たしている） |
+| `silentEcuIsATimeout` | PASS | 無応答は `timeout expired`、値は欠測のまま |
+| `badChecksumNeverBecomesAValue` | PASS | チェックサム不正の応答は backend のフレーマーが捨てるので、RomRaider 側には `Invalid checksum` ではなく**タイムアウト**として見える。値は欠測のまま |
+| `productAllowlistRefusesRomRaiderWriteResetAndLineBreak` | PASS | 製品の allowlist が RomRaider の書込み・リセット・line break を拒否。回線にも合成 ECU にも届かない。line break の例外文言: `PassThruWriteMsgs error [10:ERR_INVALID_MSG], ERR_INVALID_MSG: PassThruWriteMsgs[0]: refused by transmit policy: not a single valid SSM frame (GARBAGE)` |
+
+全体の件数（`--rerun` で実行）: 画面なし 16 PASS / 2 SKIP / 0 FAIL、Xvfb あり 17 PASS / 1 SKIP / 0 FAIL。通常ビルド（フラグなし）の `:core:test` と `:j2534-compat:test` はマージ後も成功。
+
+実機の J2534 との違い（注意）: `ISO9141_NO_CHECKSUM` で接続した本物の J2534 デバイスは壊れた応答もそのままクライアントへ渡し、検証はクライアント（RomRaider）が行います。`VirtualKLineBackend` は SSM として正しいフレームだけを渡すので、不正応答の見え方が「不正応答の例外」ではなく「タイムアウト」になります。どちらでも値は捏造されませんが、J2534 の振る舞いとしては差があります。
 
 ## 5. 純 Java 部分と OS 依存部分
 
@@ -255,4 +272,5 @@ RomRaider の実コードを動かして分かった「J2534 デバイスが満�
 | 4 | K-Line の受信を**メッセージ単位に区切る**こと。RomRaider の ECU init は「エコー 1 件＋応答 1 件」を待つので、応答が複数メッセージに割れると失敗する。J2534 では P1_MAX（バイト間隔の上限、RomRaider は 1 = 0.5 ms を設定）で区切る取り決め。backend 側の区切り方（時間／SSM の長さバイト）を決めておく必要がある | 振る舞い（J-B へ） |
 | 5 | §3 の SET_CONFIG 6 項目と接続フラグ 0x0200、4800 baud、`pName = null` の open、1 バイト mask/pattern の PASS フィルターを受け付けること。どれか 1 つでもエラーだと RomRaider は open 全体を中止する | 振る舞い |
 | 6 | 送信ポリシーが拒否した場合の `ERR_INVALID_MSG` と `GetLastError` の文言は、RomRaider 側で `PassThruWriteMsgs error [10:ERR_INVALID_MSG], ...` という例外メッセージになって利用者に見える。理由を入れておく現在の形でよい | 確認 |
-| 7 | RomRaider の `clearLine()`（`00`×20 の送信）と fast poll（pad=0x01）は読み取り専用ポリシーで拒否される。RomRaider 互換を広げる目的でこれを緩めないこと | 安全上の注意 |
+| 7 | `VirtualKLineBackend` は SSM として正しいフレームだけをメッセージにする（#4 を満たす利点がある）一方、不正応答はクライアントに届かずタイムアウトに見える。本物の J2534（`ISO9141_NO_CHECKSUM`）は生バイトを渡すので、互換マトリクスでは「差異あり」と書いておくとよい | 振る舞い（J-B へ） |
+| 8 | RomRaider の `clearLine()`（`00`×20 の送信）と fast poll（pad=0x01）は読み取り専用ポリシーで拒否される。RomRaider 互換を広げる目的でこれを緩めないこと | 安全上の注意 |

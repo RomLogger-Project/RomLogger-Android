@@ -119,6 +119,8 @@ sourceSets {
 
 dependencies {
     implementation(project(":j2534-compat"))
+    // Clock / SystemClock used by the device layer constructor.
+    testImplementation(project(":core"))
     testImplementation(libs.junit)
 }
 
