@@ -1,0 +1,305 @@
+package io.github.zawa356.romlogger.j2534.kline
+
+import io.github.zawa356.romlogger.core.vehicle.ssm.SsmRequests
+import io.github.zawa356.romlogger.j2534.api.J2534Config
+import io.github.zawa356.romlogger.j2534.api.J2534ConnectFlags
+import io.github.zawa356.romlogger.j2534.api.J2534Filter
+import io.github.zawa356.romlogger.j2534.api.J2534Ioctl
+import io.github.zawa356.romlogger.j2534.api.J2534Protocol
+import io.github.zawa356.romlogger.j2534.api.J2534Status as S
+import io.github.zawa356.romlogger.j2534.api.PassThruMsg
+import io.github.zawa356.romlogger.j2534.api.PassThruVersion
+import io.github.zawa356.romlogger.j2534.api.SConfig
+import io.github.zawa356.romlogger.j2534.device.BackendFactory
+import io.github.zawa356.romlogger.j2534.device.PassThruDevice
+import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortCloseAck
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+private const val K = J2534Protocol.ISO9141
+private const val NOCS = J2534ConnectFlags.ISO9141_NO_CHECKSUM
+
+private fun ssmFrame(vararg data: Int): ByteArray {
+    // tester -> ECU frame with correct checksum, any command (for refusal tests)
+    val b = ByteArray(data.size + 5)
+    b[0] = 0x80.toByte(); b[1] = 0x10; b[2] = 0xF0.toByte(); b[3] = data.size.toByte()
+    data.forEachIndexed { i, v -> b[4 + i] = v.toByte() }
+    b[b.size - 1] = (b.take(b.size - 1).sumOf { it.toInt() and 0xFF } and 0xFF).toByte()
+    return b
+}
+
+/** Shared J2534 helper for both backends. */
+private class Harness(val dev: PassThruDevice) {
+    var d = 0
+    var ch = 0
+    fun openConnect(flags: Int = NOCS, baud: Int = 4800): Int {
+        val id = IntArray(1)
+        assertEquals(S.STATUS_NOERROR, dev.passThruOpen(null, id)); d = id[0]
+        val c = IntArray(1)
+        val st = dev.passThruConnect(d, K, flags, baud, c); ch = c[0]
+        return st
+    }
+    fun passAll() = assertEquals(S.STATUS_NOERROR,
+        dev.passThruStartMsgFilter(ch, J2534Filter.PASS_FILTER, PassThruMsg(K, data = byteArrayOf(0)), PassThruMsg(K, data = byteArrayOf(0)), null, IntArray(1)))
+    fun write(bytes: ByteArray): Int { val n = intArrayOf(1); return dev.passThruWriteMsgs(ch, arrayOf(PassThruMsg(K, data = bytes)), n, 100) }
+    fun read(timeout: Int): Pair<Int, PassThruMsg?> {
+        val a = arrayOfNulls<PassThruMsg>(1); val n = intArrayOf(1)
+        val st = dev.passThruReadMsgs(ch, a, n, timeout)
+        return st to a[0].takeIf { n[0] == 1 }
+    }
+}
+
+class VirtualKLineBackendTest {
+    private val clock = VirtualClock()
+    private val ecu = VirtualSsmEcu()
+    private val backend = VirtualKLineBackend(ecu, clock, clock)
+    private val h = Harness(PassThruDevice(BackendFactory { backend }, clock)).also {
+        assertEquals(S.STATUS_NOERROR, it.openConnect()); it.passAll()
+    }
+    private val readReq = SsmRequests.readAddresses(listOf(0x100, 0x101, 0x102)).toBytes()
+
+    @Test fun `init and read through J2534`() {
+        assertEquals(S.STATUS_NOERROR, h.write(SsmRequests.init().toBytes()))
+        val (st, m) = h.read(500)
+        assertEquals(S.STATUS_NOERROR, st)
+        assertEquals(0xFF.toByte(), m!!.data[4])
+        assertEquals(0, m.rxStatus)
+        assertEquals(S.STATUS_NOERROR, h.write(readReq))
+        val r = h.read(500).second!!
+        assertContentEquals(byteArrayOf(0xE8.toByte(), (8000 ushr 8).toByte(), (8000 and 0xFF).toByte(), 125), r.data.copyOfRange(4, 8))
+    }
+
+    @Test fun `loopback echo precedes the answer`() {
+        assertEquals(S.STATUS_NOERROR, h.dev.passThruIoctl(h.ch, J2534Ioctl.SET_CONFIG, arrayOf(SConfig(J2534Config.LOOPBACK, 1)), null))
+        h.write(readReq)
+        val echo = h.read(500).second!!
+        assertTrue(echo.rxStatus and 1 == 1)
+        assertContentEquals(readReq, echo.data)
+        assertEquals(0xE8.toByte(), h.read(500).second!!.data[4])
+    }
+
+    @Test fun `allowlist refusals never reach the backend`() {
+        val refused = listOf(
+            ssmFrame(0xB0, 0x00, 0x01, 0x00, 0x00), // write memory
+            ssmFrame(0xB8, 0x00, 0x01, 0x00, 0x00), // write single address
+            ssmFrame(0xA0, 0x00, 0x00, 0x01, 0x00, 0x04), // block read
+            ssmFrame(0xA8, 0x01, 0x00, 0x01, 0x00), // continuous-mode read
+            ssmFrame(0xBF, 0x00), // init with extra data
+            ssmFrame(0x10), // unknown command
+            byteArrayOf(0x01, 0x02, 0x03), // not SSM at all
+            readReq.copyOf().also { it[it.size - 1] = (it[it.size - 1] + 1).toByte() }, // bad checksum
+        )
+        for (b in refused) assertEquals(S.ERR_INVALID_MSG, h.write(b), b.joinToString { "%02X".format(it) })
+        assertTrue(backend.transmitted.isEmpty())
+        assertTrue(ecu.requests.isEmpty())
+    }
+
+    @Test fun `connect restrictions`() {
+        val b2 = VirtualKLineBackend(VirtualSsmEcu(), clock, clock)
+        val h2 = Harness(PassThruDevice(BackendFactory { b2 }, clock))
+        assertEquals(S.ERR_INVALID_BAUDRATE, h2.openConnect(baud = 10400))
+        val c = IntArray(1)
+        assertEquals(S.ERR_INVALID_PROTOCOL_ID, h2.dev.passThruConnect(h2.d, J2534Protocol.CAN, 0, 500000, c))
+        assertEquals(S.ERR_INVALID_IOCTL_VALUE,
+            h.dev.passThruIoctl(h.ch, J2534Ioctl.SET_CONFIG, arrayOf(SConfig(J2534Config.DATA_RATE, 10400)), null))
+        assertEquals(S.ERR_INVALID_IOCTL_VALUE,
+            h.dev.passThruIoctl(h.ch, J2534Ioctl.SET_CONFIG, arrayOf(SConfig(J2534Config.PARITY, J2534Config.EVEN_PARITY)), null))
+        assertEquals(S.STATUS_NOERROR, h.dev.passThruIoctl(h.ch, J2534Ioctl.SET_CONFIG, arrayOf(SConfig(J2534Config.P1_MAX, 2)), null))
+        assertEquals(2, backend.unmodelledConfig[J2534Config.P1_MAX])
+    }
+
+    // ---- fault list ---------------------------------------------------------------------
+
+    private fun faultRead(f: VirtualSsmEcu.Fault): Pair<Int, PassThruMsg?> {
+        ecu.inject(f)
+        assertEquals(S.STATUS_NOERROR, h.write(readReq))
+        return h.read(300)
+    }
+
+    @Test fun `no reply times out`() {
+        val t0 = clock.now
+        val (st, m) = faultRead(VirtualSsmEcu.Fault.NO_REPLY)
+        assertEquals(S.ERR_TIMEOUT, st); assertEquals(null, m)
+        assertTrue(clock.now - t0 >= 300)
+    }
+
+    @Test fun `short frame never completes`() = assertEquals(S.ERR_TIMEOUT, faultRead(VirtualSsmEcu.Fault.SHORT_FRAME).first)
+
+    @Test fun `bad checksum is dropped and counted`() {
+        assertEquals(S.ERR_TIMEOUT, faultRead(VirtualSsmEcu.Fault.BAD_CHECKSUM).first)
+        assertTrue(backend.lastRxDiagnostics!!.checksumErrors >= 1)
+    }
+
+    @Test fun `corrupt header is dropped`() {
+        assertEquals(S.ERR_TIMEOUT, faultRead(VirtualSsmEcu.Fault.CORRUPT_HEADER).first)
+        assertTrue(backend.lastRxDiagnostics!!.discardedBytes > 0)
+    }
+
+    @Test fun `garbage before answer is skipped`() {
+        val (st, m) = faultRead(VirtualSsmEcu.Fault.GARBAGE_PREFIX)
+        assertEquals(S.STATUS_NOERROR, st); assertEquals(0xE8.toByte(), m!!.data[4])
+    }
+
+    @Test fun `split delivery is reassembled into one message`() {
+        val (st, m) = faultRead(VirtualSsmEcu.Fault.SPLIT_DELIVERY)
+        assertEquals(S.STATUS_NOERROR, st); assertEquals(9, m!!.data.size)
+    }
+
+    @Test fun `wrong length and unexpected code arrive as valid frames`() {
+        assertEquals(8, faultRead(VirtualSsmEcu.Fault.WRONG_LENGTH).second!!.data.size)
+        assertEquals(0x7F.toByte(), faultRead(VirtualSsmEcu.Fault.UNEXPECTED_CODE).second!!.data[4])
+    }
+
+    @Test fun `unsupported address is silent`() {
+        h.write(SsmRequests.readAddresses(listOf(0x100, 0x7777)).toBytes())
+        assertEquals(S.ERR_TIMEOUT, h.read(300).first)
+    }
+
+    @Test fun `disconnect mid session reports device not connected and close still releases once`() {
+        ecu.inject(VirtualSsmEcu.Fault.DISCONNECT)
+        assertEquals(S.STATUS_NOERROR, h.write(readReq))
+        assertEquals(S.ERR_DEVICE_NOT_CONNECTED, h.read(300).first)
+        assertEquals(S.ERR_DEVICE_NOT_CONNECTED, h.write(readReq))
+        assertEquals(S.STATUS_NOERROR, h.dev.passThruClose(h.d))
+        assertEquals(S.ERR_INVALID_DEVICE_ID, h.dev.passThruClose(h.d))
+        assertEquals(1, backend.closeCalls)
+        assertEquals(1, backend.channelCloseCalls)
+    }
+
+    @Test fun `clear rx drops a late answer`() {
+        h.write(readReq)
+        assertEquals(S.STATUS_NOERROR, h.dev.passThruIoctl(h.ch, J2534Ioctl.CLEAR_RX_BUFFER, null, null))
+        assertEquals(S.ERR_TIMEOUT, h.read(100).first)
+    }
+}
+
+class OpenPortKLineBackendTest {
+    private val clock = VirtualClock()
+    private val ecu = VirtualSsmEcu()
+    private val ios = mutableListOf<FakeOpenPortIo>()
+    private var configure: (FakeOpenPortIo) -> Unit = {}
+    private val backend = OpenPortKLineBackend(UsbBulkIoFactory { FakeOpenPortIo(clock, ecu).also { configure(it); ios += it } }, clock)
+    private val h = Harness(PassThruDevice(BackendFactory { backend }, clock))
+    private val readReq = SsmRequests.readAddresses(listOf(0x100, 0x101, 0x102)).toBytes()
+
+    private val allowedLine = Regex("^(ati|atr 16 \\d+|ata \\d+|ato3 4608 4800 0 \\d+|atf3 1 0 1 \\d+|att3 \\d+ 0 \\d+ \\d+|atc3 \\d+)$")
+
+    private fun roundTrip() {
+        assertEquals(S.STATUS_NOERROR, h.openConnect())
+        h.passAll()
+        assertEquals(S.STATUS_NOERROR, h.write(SsmRequests.init().toBytes()))
+        assertEquals(0xFF.toByte(), h.read(1000).second!!.data[4])
+        assertEquals(S.STATUS_NOERROR, h.write(readReq))
+        val r = h.read(1000)
+        assertEquals(S.STATUS_NOERROR, r.first)
+        assertEquals(125.toByte(), r.second!!.data[7])
+        val mv = IntArray(1)
+        assertEquals(S.STATUS_NOERROR, h.dev.passThruIoctl(h.d, J2534Ioctl.READ_VBATT, null, mv)); assertEquals(130, mv[0])
+        val v = PassThruVersion()
+        h.dev.passThruReadVersion(h.d, v)
+        assertTrue(v.firmwareVersion.contains("1."))
+        assertEquals(S.STATUS_NOERROR, h.dev.passThruClose(h.d))
+        val report = assertNotNull(backend.lastCloseReport)
+        assertTrue(report.confirmed, report.summary())
+        assertTrue(ios.all { it.closed == 1 })
+        assertTrue(ios.flatMap { it.lines }.all { allowedLine.matches(it) }, ios.flatMap { it.lines }.toString())
+    }
+
+    @Test fun `fw 1_17 numbered replies round trip`() = roundTrip()
+
+    @Test fun `fw 1_15 unnumbered replies round trip`() {
+        configure = { it.omitSeq = true; it.firmware = "main code version : 1.15.4340" }
+        roundTrip()
+        assertFalse(backend.lastDiagnostics!!.adapterNumbersReplies)
+    }
+
+    @Test fun `answer split over several records`() {
+        configure = { it.recordChunk = 2 }
+        roundTrip()
+    }
+
+    @Test fun `pin 16 above 3000 mV refuses the channel and surfaces the reason`() {
+        configure = { it.batteryMillivolts = 12_400 }
+        assertEquals(S.ERR_FAILED, h.openConnect())
+        val err = h.dev.passThruGetLastError()
+        assertTrue(err.contains("12400 mV") && err.contains("open:vbatt_too_high"), err)
+        assertTrue(ios.flatMap { it.lines }.none { it.startsWith("ato") })
+        assertEquals(OpenPortCloseAck.ACKED, backend.lastCloseReport!!.all)
+        h.dev.passThruClose(h.d)
+        assertTrue(ios.all { it.closed == 1 })
+    }
+
+    @Test fun `unreadable pin 16 refuses the channel`() {
+        configure = { it.batteryMillivolts = null }
+        assertEquals(S.ERR_FAILED, h.openConnect())
+        assertTrue(h.dev.passThruGetLastError().contains("unreadable"))
+    }
+
+    @Test fun `only ISO9141 4800 with NO_CHECKSUM`() {
+        assertEquals(S.ERR_INVALID_FLAGS, h.openConnect(flags = 0))
+        val c = IntArray(1)
+        assertEquals(S.ERR_INVALID_BAUDRATE, h.dev.passThruConnect(h.d, K, NOCS, 10400, c))
+        assertEquals(S.ERR_INVALID_PROTOCOL_ID, h.dev.passThruConnect(h.d, J2534Protocol.ISO15765, 0, 500000, c))
+        assertEquals(S.ERR_INVALID_PROTOCOL_ID, h.dev.passThruConnect(h.d, J2534Protocol.ISO14230, NOCS, 10400, c))
+        assertTrue(ios.flatMap { it.lines }.none { it.startsWith("ato") })
+    }
+
+    @Test fun `timing config is refused honestly`() {
+        assertEquals(S.STATUS_NOERROR, h.openConnect())
+        assertEquals(S.ERR_NOT_SUPPORTED, h.dev.passThruIoctl(h.ch, J2534Ioctl.SET_CONFIG, arrayOf(SConfig(J2534Config.P1_MAX, 2)), null))
+        assertEquals(S.STATUS_NOERROR, h.dev.passThruIoctl(h.ch, J2534Ioctl.SET_CONFIG, arrayOf(SConfig(J2534Config.LOOPBACK, 1)), null))
+        assertTrue(ios.flatMap { it.lines }.none { it.startsWith("ats") })
+    }
+
+    @Test fun `allowlist refusals send nothing to the adapter`() {
+        assertEquals(S.STATUS_NOERROR, h.openConnect())
+        val before = ios.flatMap { it.lines }.size
+        assertEquals(S.ERR_INVALID_MSG, h.write(ssmFrame(0xB0, 0x00, 0x01, 0x00, 0x00)))
+        assertEquals(S.ERR_INVALID_MSG, h.write(ssmFrame(0xA0, 0x00, 0x00, 0x01, 0x00, 0x04)))
+        assertEquals(S.ERR_INVALID_MSG, h.write(byteArrayOf(0x41, 0x54, 0x5A)))
+        assertEquals(before, ios.flatMap { it.lines }.size)
+        assertTrue(ecu.requests.isEmpty())
+    }
+
+    @Test fun `identify failure at open is surfaced and USB closed`() {
+        configure = { it.unplug() }
+        assertEquals(S.ERR_DEVICE_NOT_CONNECTED, h.dev.passThruOpen(null, IntArray(1)))
+        assertTrue(h.dev.passThruGetLastError().contains("identify failed"))
+        assertTrue(ios.all { it.closed == 1 })
+        assertFalse(h.dev.isOpen)
+    }
+
+    @Test fun `unplug mid session gives device not connected and close stays safe`() {
+        assertEquals(S.STATUS_NOERROR, h.openConnect())
+        h.passAll()
+        ios.last().unplug()
+        assertEquals(S.ERR_DEVICE_NOT_CONNECTED, h.write(readReq))
+        assertEquals(S.ERR_DEVICE_NOT_CONNECTED, h.read(100).first)
+        assertEquals(S.STATUS_NOERROR, h.dev.passThruClose(h.d))
+        assertEquals(OpenPortCloseAck.NOT_SENT, backend.lastCloseReport!!.all)
+        assertTrue(ios.all { it.closed == 1 })
+    }
+
+    @Test fun `adapter refusal of transmit maps to failure`() {
+        configure = { it.errorFor = "att3" to 7 }
+        assertEquals(S.STATUS_NOERROR, h.openConnect())
+        assertEquals(S.ERR_FAILED, h.write(readReq))
+        assertTrue(h.dev.passThruGetLastError().contains("refused by adapter"))
+    }
+
+    @Test fun `disconnect then reconnect opens a new session`() {
+        assertEquals(S.STATUS_NOERROR, h.openConnect())
+        assertEquals(S.STATUS_NOERROR, h.dev.passThruDisconnect(h.ch))
+        assertTrue(backend.lastCloseReport!!.confirmed)
+        val c = IntArray(1)
+        assertEquals(S.STATUS_NOERROR, h.dev.passThruConnect(h.d, K, NOCS, 4800, c))
+        assertEquals(2, backend.sessionsOpened)
+        assertEquals(2, ios.size)
+        h.dev.passThruClose(h.d)
+        assertTrue(ios.all { it.closed == 1 })
+    }
+}
