@@ -128,6 +128,25 @@ Server 側 DB の内訳（MOCK のため全て synthetic）: observation ecu/gns
 - 指示どおり深追いはしていない。S3-B で切り分けるための候補（いずれも未検証）: 互換機のファームが純正と応答形式・初期化手順が違う（例: 最初の `ata` に応答しない、`ati` を先に要求する）、CDC の line state（DTR/RTS）や line coding の前提の違い。代替は s3-openport-transport.md §6（KKL＋usb-serial-for-android。新規依存は要承認）。
 - 付記（A-2 の再確認）: 抜き差しの attach でアプリが起動し、`measurement started by USB attach`（intent は2回届いたが開始は1回）。OS の確認ダイアログ（UsbConfirmActivity）は今回も出て、利用者が OK した後に開始した（1回目の所見と同じ）。この記録は手動で停止してから probe を実行した。
 
+### A-3 再実行（診断版）
+- 基準: `sprint/s3-android-hardware` a9d31d4（#41 診断版 probe）。JDK17 の `:core:test`（299件、失敗0、skip 1）と `:app:assembleDebug` は PASS。debug APK の sha256 `8b4620360c15baccab495c81a23a4dd92aeaa405850449363e001385b2c94acc` を `adb install -r` で導入。
+- OBD 側に何もつながっていないことは利用者が確認済み（17:41 JST）。その後、状態は変わっていない。
+- 実行は open_channel=false の1回だけ。identify が成功しなかったので、open_channel=true は実行していない（成功したときだけ実行する条件）。
+
+| 項目 | 値 |
+| --- | --- |
+| failed_step | `identify:ata` |
+| firmware | `main code version : 1.15.4340` |
+| pin16_mV | -（アプリは読めなかった扱い。ただし下記の未照合応答に `arr 16 283` があり、283 mV 相当で 3,000 mV を大きく下回る） |
+| unmatched_replies（全件） | `arr 16 283`、`aro` |
+| discarded_bytes | 0 |
+| result | STOPPED（チャネルは開いていない。`ato3`・`atf3`・`att3` は送っていない。クラッシュなし） |
+
+読み取れること【推測、実機1回分】:
+- `ati` には応答した（ファーム 1.15.4340。bisak の実測は 1.17.4877）。
+- `atr 16 <番号>` への応答 `arr 16 283` と、`ata <番号>` への応答 `aro` には、**末尾の番号が付いていない**。そのため transport が番号の不一致として破棄し、ata が2秒でタイムアウトした。1回目・2回目の「no reply to CloseAll」も同じ原因と考えられる。
+- このファーム（または互換機）は、番号付きコマンドの応答に番号を返さない可能性が高い。transport が番号なしの応答を受け入れるかどうか（たとえば同時に1コマンドだけ待つ前提で verb が一致すれば受け入れる）は S3-B の判断事項。`arr` の形を検査する車両未接続判定も、番号なしの形に対応させる必要がある。
+
 ## 3. N-1〜N-5（debug 限定の利用者導入 CA）
 CA は Lab の Caddy `tls internal` ルート（公開鍵側）。SHA-256 指紋は ~/lab-notes に記録。端末への導入・削除は利用者が手動で行った。
 
@@ -176,7 +195,7 @@ MOCK（合成 GNSS）で実施。
 
 ## 後片付け
 - 2回目で自分が作ったものだけを削除した: Lab の試験用スクリプトと loopback 転送（`~/lab-work/lab2`）、端末の spool コピー、release 相当 APK、`adb reverse`、端末の Download に置いた CA ファイルと UI ダンプ。
-- 端末の CA: 削除を利用者に依頼中（確認後に更新）。
+- 端末の CA: 利用者の判断で削除を省略し、端末に残した（Lab 専用の検証端末。debug ビルドだけがユーザー CA を信頼し、release は信頼しないことを N-4 で確認済み）。
 - 端末の設定: 【debug】実測スイッチ OFF、GNSS 送信 ON、位置権限は許可、Server URL とトークンは1回目と同じ設定に戻した。端末には 8e555d6 の debug APK を入れたまま（アンインストールもデータ消去もしていない）。
 - 1回目の隔離 Compose 環境（lab-s3c）と、そこに入った2回目の合成データ・IMU 実測値（位置は含まない）は1回目の担当の資源なので削除していない。削除手順は1回目のメモ（~/lab-notes）にある。
 - ADB ロックは解放した。1回目の担当の logcat（読取のみ）は止めていない。
