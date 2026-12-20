@@ -100,7 +100,8 @@ class VehicleAdapterTest {
     @Test
     fun catalogClassifiesKnownAdapters() {
         assertEquals(VehicleAdapterKind.OPENPORT2, UsbAdapterCatalog.classify(0x0403, 0xCC4D))
-        assertEquals(VehicleAdapterKind.OPENPORT2, UsbAdapterCatalog.classify(0x0403, 0xCC4B))
+        assertEquals(VehicleAdapterKind.UNKNOWN, UsbAdapterCatalog.classify(0x0403, 0xCC4B), "bootloader mode: fail closed")
+        assertEquals(VehicleAdapterKind.UNKNOWN, UsbAdapterCatalog.classify(0x0403, 0xCC4C), "storage mode: fail closed")
         assertEquals(VehicleAdapterKind.KKL_FTDI, UsbAdapterCatalog.classify(0x0403, 0x6001))
         assertEquals(VehicleAdapterKind.UNKNOWN, UsbAdapterCatalog.classify(0x0403, 0x6015))
         assertEquals(VehicleAdapterKind.UNKNOWN, UsbAdapterCatalog.classify(0x1A86, 0x7523))
