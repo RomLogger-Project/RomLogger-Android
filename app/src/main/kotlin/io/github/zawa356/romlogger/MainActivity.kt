@@ -101,6 +101,11 @@ class MainActivity : ComponentActivity() {
         )
         // Only "configured or not" reaches the UI, never the token itself.
         val tokenConfigured = MutableStateFlow(graph.tokenStore.getToken() != null)
+        // Issue #27: enrollment state for settings (never the code or token).
+        val enrollmentUi: StateFlow<io.github.zawa356.romlogger.ui.EnrollmentUi> =
+            combine(graph.enrollment.state, settingsFlow, tokenConfigured) { st, s, _ ->
+                io.github.zawa356.romlogger.ui.EnrollmentUi(st, s.vehicleDisplayName, graph.connectionScope() != null)
+            }.stateIn(lifecycleScope, SharingStarted.Eagerly, io.github.zawa356.romlogger.ui.EnrollmentUi())
 
         setContent {
             RomLoggerRoot(
@@ -109,13 +114,14 @@ class MainActivity : ComponentActivity() {
                 tokenConfigured,
                 BuiltInProfiles.IDS.toList(),
                 RomLoggerCallbacks(
+                    // A failed commit (StorageWriteException) keeps the previous values live; never crash the UI.
                     onSaveSettings = { s ->
-                        graph.saveSettings(s)
+                        runCatching { graph.saveSettings(s) }.onFailure { android.util.Log.w("RomLogger", "settings save failed: ${it.javaClass.simpleName}") }
                         tokenConfigured.value = graph.tokenStore.getToken() != null
                     },
                     // The token is bound to the server URL saved at this moment.
                     onSaveToken = { t ->
-                        graph.saveToken(t.ifBlank { null })
+                        runCatching { graph.saveToken(t.ifBlank { null }) }.onFailure { android.util.Log.w("RomLogger", "token save failed: ${it.javaClass.simpleName}") }
                         tokenConfigured.value = graph.tokenStore.getToken() != null
                     },
                     onStart = {
@@ -124,6 +130,12 @@ class MainActivity : ComponentActivity() {
                         graph.loggerControl.requestStart()
                     },
                     onStop = { graph.loggingStoppedByUser = true; graph.loggerControl.requestStop() },
+                    onEnroll = { url, code ->
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            graph.enrollment.submit(url, code)
+                            tokenConfigured.value = graph.tokenStore.getToken() != null
+                        }
+                    },
                 ),
                 runtime = runtimeUi,
                 runtimeCallbacks = RuntimeCallbacks(
@@ -133,6 +145,7 @@ class MainActivity : ComponentActivity() {
                     onSetGnssUpload = { graph.setGnssUpload(it) },
                     onSetDeviceSensorMode = { graph.setDeviceSensorMode(it) },
                 ),
+                enrollment = enrollmentUi,
             )
         }
     }

@@ -18,6 +18,8 @@ data class RomLoggerCallbacks(
     val onSaveToken: (String) -> Unit,
     val onStart: () -> Unit,
     val onStop: () -> Unit,
+    /** Pairing enrollment (Issue #27); the integrator runs it off the main thread. */
+    val onEnroll: (url: String, code: String) -> Unit = { _, _ -> },
 )
 
 enum class RomLoggerScreen { METER, SETTINGS }
@@ -33,6 +35,7 @@ fun RomLoggerRoot(
     displayPresets: List<DisplayPreset> = BuiltInDisplayPresets.all,
     runtime: RuntimeUi = RuntimeUi(),
     runtimeCallbacks: RuntimeCallbacks = RuntimeCallbacks(),
+    enrollment: EnrollmentUi = EnrollmentUi(),
 ) {
     var screen by rememberSaveable { mutableStateOf(RomLoggerScreen.METER) }
     RomLoggerTheme {
@@ -53,6 +56,8 @@ fun RomLoggerRoot(
                     onBack = { screen = RomLoggerScreen.METER },
                     runtime = runtime,
                     runtimeCallbacks = runtimeCallbacks,
+                    enrollment = enrollment.copy(pendingRecords = meter.sync.pendingRecords),
+                    enrollmentCallbacks = EnrollmentCallbacks(callbacks.onEnroll),
                 )
             }
         }
@@ -70,10 +75,12 @@ fun RomLoggerRoot(
     displayPresets: List<DisplayPreset> = BuiltInDisplayPresets.all,
     runtime: StateFlow<RuntimeUi>? = null,
     runtimeCallbacks: RuntimeCallbacks = RuntimeCallbacks(),
+    enrollment: StateFlow<EnrollmentUi>? = null,
 ) {
     val m by meter.collectAsStateWithLifecycle()
     val s by settings.collectAsStateWithLifecycle()
     val t by tokenConfigured.collectAsStateWithLifecycle()
     val r = runtime?.collectAsStateWithLifecycle()?.value ?: RuntimeUi()
-    RomLoggerRoot(m, s, t, measurementProfileIds, callbacks, displayPresets, r, runtimeCallbacks)
+    val e = enrollment?.collectAsStateWithLifecycle()?.value ?: EnrollmentUi()
+    RomLoggerRoot(m, s, t, measurementProfileIds, callbacks, displayPresets, r, runtimeCallbacks, e)
 }
