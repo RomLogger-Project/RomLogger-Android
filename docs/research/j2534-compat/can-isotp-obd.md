@@ -225,7 +225,7 @@ K-Line と CAN の違い: K-Line（ISO 9141 / 14230）はバイト列にヘッ�
 
 1. `PassThruConnect(ISO15765/CAN)` → `backend.connect(protocolId, flags, baud)`。例外の status をそのまま返す。
 2. `PassThruStartMsgFilter(FLOW_CONTROL_FILTER)`: flowControl が null なら `ERR_NULL_PARAMETER`。ISO15765 以外のチャネルでは拒否。ID を割り当て、`channel.startFlowControlFilter(id, mask, pattern, fc)` を呼び、NOERROR 以外ならその status を返して ID を解放。FC フィルタはバックエンド側で最大10本（PASS/BLOCK とは別枠）。
-3. **ISO15765 チャネルでは PASS フィルタなしでも FC フィルタに一致したメッセージを配信すること**（FC フィルタが受信の許可を兼ねる、という解釈）。PASS/BLOCK を適用する場合も、indication（0x02、0x09）と ループバック（0x01）は落とさない方が安全。
+3. **ISO15765 チャネルでは PASS フィルタなしでも FC フィルタに一致したメッセージを配信すること**（FC フィルタが受信の許可を兼ねる、という解釈）。PASS/BLOCK を適用する場合も、indication（0x02、0x09）と ループバック（0x01）は落とさない方が安全。→ 2026-12-20 J-F で実装: `TX_MSG_TYPE` 付き（0x01、0x09）は照合なしで配信、受信（0x02 を含む）は FC/PASS 一致で配信。エコーは `NativeLoopback` によりチャネル側の1件のみ。`VirtualCanBackend` は既定で `Obd2ReadOnlyPolicy` を提示。E2E 試験 `integration/Iso15765ObdEndToEndTest`。詳細は `jb-notes.md`。
 4. `PassThruStopMsgFilter` → `stopFlowControlFilter(id)`。`CLEAR_MSG_FILTERS` では FC フィルタもすべて止める。
 5. `SET_CONFIG` → パラメータごとに `applyConfig`。NOERROR のときだけ値表を更新。`GET_CONFIG` の既定値: ISO15765_BS=0、ISO15765_STMIN=0、BS_TX=0xFFFF、STMIN_TX=0xFFFF、ISO15765_WFT_MAX=0、LOOPBACK=0、DATA_RATE=接続ボーレート。
 6. `PassThruWriteMsgs`: チャネルの `TransmitPolicy`（OBD なら `Obd2ReadOnlyPolicy`）→ `channel.transmit(msg, timeout)`。例外を status に変換し、`numMsgs` を実際の送信数にする。ISO15765 では送信完了後に 0x09 の indication が受信側に入る。
@@ -237,7 +237,7 @@ K-Line と CAN の違い: K-Line（ISO 9141 / 14230）はバイト列にヘッ�
 
 ## 10. 今後の候補（未着手）
 
-- ISO15765 拡張アドレッシング、`timeout 0` の非同期書込み、N_As/N_Ar。
+- ISO15765 拡張アドレッシング、`timeout 0` の非同期書込み（現状は最大1 s 待って ERR_TIMEOUT、J-F）、N_As/N_Ar。
 - K-Line の汎用 OBD-II（ISO 9141-2 / 14230-4）を J-B の K-Line バックエンドに配線し、仮想 K-Line ECU で合成試験（5-baud init / fast init を含む）。
 - 実アダプター: OpenPort の CAN を Android で使う場合は、USB 上のコマンド体系の調査と安全レビューが先。車両未接続のアダプター単体でも、CAN フレームの実送信は指示書 §4 により不可。
 - 実車試験案（別途オーナー判断）: CAN 世代の車両で、モード01 のビットマップと PID 0C/0D の読み取りのみ、`Obd2ReadOnlyPolicy` を必須にして実施。BP5 は K-Line 世代のため CAN の実車試験対象ではない。
