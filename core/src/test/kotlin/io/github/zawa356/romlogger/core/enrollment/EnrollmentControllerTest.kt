@@ -93,6 +93,7 @@ class EnrollmentControllerTest {
 
     @Test fun failuresLeaveTheExistingConfigurationUntouched() {
         for (r in listOf(ExchangeResult.CodeRejected, ExchangeResult.BadRequest, ExchangeResult.NotReached,
+                ExchangeResult.HttpsRequired, ExchangeResult.Unavailable,
                 ExchangeResult.TlsFailure, ExchangeResult.OutcomeUnknown("x"), ExchangeResult.RateLimited(null))) {
             configureExisting()
             clock.advance(3_600_000)
@@ -174,6 +175,42 @@ class EnrollmentControllerTest {
         next = success()
         c.submit(url, "01234567")
         assertIs<EnrollmentState.Succeeded>(c.state.value)
+    }
+
+    @Test fun outcomeUnknownAllowsExactlyOneResendOfTheSameCode() {
+        configureExisting()
+        val calls = AtomicInteger()
+        var next: ExchangeResult = ExchangeResult.OutcomeUnknown("io")
+        val c = controller { _, _ -> calls.incrementAndGet(); next }
+        c.submit(url, "01234567")
+        assertEquals(EnrollmentFailure.OUTCOME_UNKNOWN, (c.state.value as EnrollmentState.Failed).failure)
+        c.submit(url, "0123 4567") // same code, normalized
+        assertEquals(EnrollmentFailure.OUTCOME_UNKNOWN_FINAL, (c.state.value as EnrollmentState.Failed).failure)
+        next = success()
+        c.submit(url, "01234567") // refused locally: no third send
+        assertEquals(EnrollmentFailure.OUTCOME_UNKNOWN_FINAL, (c.state.value as EnrollmentState.Failed).failure)
+        assertEquals(2, calls.get())
+        assertEquals(oldDevice, settings.settings.value.deviceId) // existing credentials kept
+        assertEquals(oldToken, creds.current()!!.token)
+        c.submit(url, "76543210") // a new code works
+        assertIs<EnrollmentState.Succeeded>(c.state.value)
+        assertEquals(3, calls.get())
+    }
+
+    @Test fun resendAfterUnknownCanSucceedOrBeRejected() {
+        var next: ExchangeResult = ExchangeResult.OutcomeUnknown("io")
+        val c = controller { _, _ -> next }
+        c.submit(url, "01234567")
+        next = success()
+        c.submit(url, "01234567")
+        assertIs<EnrollmentState.Succeeded>(c.state.value)
+
+        val d = controller { _, _ -> next }
+        next = ExchangeResult.OutcomeUnknown("503")
+        d.submit(url, "11112222")
+        next = ExchangeResult.CodeRejected // already committed on the Server
+        d.submit(url, "11112222")
+        assertEquals(EnrollmentFailure.CODE_REJECTED, (d.state.value as EnrollmentState.Failed).failure)
     }
 
     @Test fun applyFailureNeverLeavesNewIdsWithOldToken() {

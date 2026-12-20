@@ -21,23 +21,16 @@ import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 
 /**
- * Device enrollment (pairing-code exchange) client.
- *
- * CONTRACT STATUS: PROVISIONAL. Server #101's canonical contract
- * (docs/interfaces/device_enrollment_v1.md, Server task P-A) did not exist when this was
- * written (2026-12-20). The shape below follows the P-A recommendation in the Server
- * instruction docs/instructions/2026-12-20_pairing_enrollment.md:
+ * Device enrollment (pairing-code exchange) client for Server contract
+ * docs/interfaces/device_enrollment_v1.md v1.0 (RomRaiderServer main a1733b2, 2026-12-20):
  *
  *   POST {base}/api/agent/v1/enrollment/exchange   (no Authorization header)
- *   request  {"code":"01234567"}
- *   success  200 or 201 {"device_id","vehicle_id","vehicle_display_name","device_token"}
- *   failure  existing wire v1 error body; invalid/expired/used share one response; 429 + Retry-After
- *
- * Status-code mapping is in [OkHttpEnrollmentApi.classify]; adjust it (and the tests) once
- * the Server contract is fixed.
+ *   request  {"code":"01234567"}   (^[0-9]{8}$; client normalizes separators/full-width)
+ *   success  201 only {"device_id","vehicle_id","vehicle_display_name","device_token"}
+ *   failure  wire v1 error body; branch on HTTP status + error.code (see [OkHttpEnrollmentApi.classify])
  */
 object EnrollmentContract {
-    const val STATUS = "provisional-2026-12-20"
+    const val VERSION = "1.0"
     val PATH: List<String> = API_PREFIX.trim('/').split('/') + listOf("enrollment", "exchange")
 }
 
@@ -71,11 +64,17 @@ class EnrolledCredentials(
 sealed class ExchangeResult {
     data class Success(val credentials: EnrolledCredentials) : ExchangeResult()
 
-    /** Code unknown, expired or already used (Server answers these identically). Needs a new code. */
+    /** 400 ENROLLMENT_CODE_REJECTED: invalid, expired, used or revoked (not distinguished). Do not resend. */
     object CodeRejected : ExchangeResult()
 
-    /** Request rejected as malformed (should not happen after [PairingCode.parse]). */
+    /** 422 / 413 / other 4xx body errors (should not happen after [PairingCode.parse]). */
     object BadRequest : ExchangeResult()
+
+    /** 403 HTTPS_REQUIRED: the request reached the API without HTTPS (proxy setup / wrong URL). */
+    object HttpsRequired : ExchangeResult()
+
+    /** 503 ENROLLMENT_UNAVAILABLE (pairing disabled on the Server) or 404 (no such endpoint). Contact the admin. */
+    object Unavailable : ExchangeResult()
 
     /** Too many attempts. [retryAfterSec] from Retry-After when present. */
     data class RateLimited(val retryAfterSec: Long?) : ExchangeResult()
@@ -87,9 +86,10 @@ sealed class ExchangeResult {
     object TlsFailure : ExchangeResult()
 
     /**
-     * The Server may or may not have consumed the code and created a device (timeout after
-     * sending, 5xx, malformed 2xx, redirect). Credentials are NOT applied; the user needs a
-     * new code, and the administrator can revoke an orphaned device with the existing CLI.
+     * The Server may or may not have consumed the code and created a device (timeout or
+     * disconnect after sending, 503 STORAGE_UNAVAILABLE, other 5xx, malformed 2xx, redirect).
+     * Credentials are NOT applied. Contract §6: the same code may be resent once by the user;
+     * the administrator revokes an orphaned device with the existing CLI.
      */
     data class OutcomeUnknown(val reason: String) : ExchangeResult()
 }
@@ -190,25 +190,27 @@ class OkHttpEnrollmentApi(
     }
 
     internal fun classify(base: String, resp: Response): ExchangeResult {
-        val code = resp.code
+        val status = resp.code
         val text = readCapped(resp)
+        val errorCode = if (status in 200..299) null else text?.let { parseError(it) }?.error?.code
         return when {
-            code == 200 || code == 201 -> {
+            status == 201 -> {
                 val parsed = text?.let {
                     try { WireJson.response.decodeFromString(WireEnrollmentResponse.serializer(), it) } catch (e: Exception) { null }
                 }
                 val creds = parsed?.let { EnrollmentResponseValidator.validate(base, it) }
                 if (creds != null) ExchangeResult.Success(creds) else ExchangeResult.OutcomeUnknown("invalid_success_body")
             }
-            code in 300..399 -> ExchangeResult.OutcomeUnknown("redirect_refused")
-            code == 429 -> ExchangeResult.RateLimited(OkHttpAgentApi.parseRetryAfter(resp.header("Retry-After"), nowMs()))
-            code == 400 || code == 422 -> {
-                // A well-formed but unknown code may also come back as 400 with a code-specific error.
-                val err = text?.let { parseError(it) }
-                if (err?.error?.code in CODE_REJECTED_ERRORS) ExchangeResult.CodeRejected else ExchangeResult.BadRequest
-            }
-            code in CODE_REJECTED_STATUS -> ExchangeResult.CodeRejected
-            else -> ExchangeResult.OutcomeUnknown("http_$code")
+            status in 200..299 -> ExchangeResult.OutcomeUnknown("unexpected_$status")
+            status in 300..399 -> ExchangeResult.OutcomeUnknown("redirect_refused")
+            status == 400 && errorCode == E_CODE_REJECTED -> ExchangeResult.CodeRejected
+            status == 400 || status == 413 || status == 422 -> ExchangeResult.BadRequest
+            status == 429 -> ExchangeResult.RateLimited(OkHttpAgentApi.parseRetryAfter(resp.header("Retry-After"), nowMs()))
+            status == 403 && errorCode == E_HTTPS_REQUIRED -> ExchangeResult.HttpsRequired
+            status == 503 && errorCode == E_UNAVAILABLE -> ExchangeResult.Unavailable
+            status == 404 -> ExchangeResult.Unavailable
+            // 503 STORAGE_UNAVAILABLE, other 5xx and anything unexpected: the code may have been consumed.
+            else -> ExchangeResult.OutcomeUnknown("http_$status")
         }
     }
 
@@ -228,8 +230,8 @@ class OkHttpEnrollmentApi(
 
     companion object {
         private val JSON_MEDIA = "application/json".toMediaType()
-        /** Provisional: statuses meaning "this code cannot be used" (unknown/expired/used/disabled). */
-        val CODE_REJECTED_STATUS = setOf(401, 403, 404, 409, 410)
-        val CODE_REJECTED_ERRORS = setOf("ENROLLMENT_CODE_INVALID", "INVALID_ENROLLMENT_CODE", "CODE_INVALID")
+        const val E_CODE_REJECTED = "ENROLLMENT_CODE_REJECTED"
+        const val E_HTTPS_REQUIRED = "HTTPS_REQUIRED"
+        const val E_UNAVAILABLE = "ENROLLMENT_UNAVAILABLE"
     }
 }

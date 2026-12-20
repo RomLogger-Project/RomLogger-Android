@@ -4,22 +4,21 @@
 - 関連: Android #27 / Server #101（Issue。Server 側の契約正本は未作成）
 - ブランチ: `task/android-device-enrollment`（main 向け Draft PR）
 
-## 契約の扱い（暫定）
+## 契約
 
-Server P-A の正本 `docs/interfaces/device_enrollment_v1.md` は 2026-12-20 時点で RomRaiderServer の main（`faf34fc`）にもブランチにも存在しない。
-Android 側は Server 指示書（`docs/instructions/2026-12-20_pairing_enrollment.md`、`faf34fc`）の P-A 推奨案を **暫定契約** として実装した。コード上は `EnrollmentContract.STATUS = "provisional-2026-12-20"`。
+正本: RomRaiderServer `docs/interfaces/device_enrollment_v1.md` **v1.0**（main `a1733b2`、Server PR #103）。
+当初は正本が未作成だったため Server 指示書の推奨案で暫定実装し（`62dc41a`）、v1.0 確定後に以下へ合わせた。
 
-| 項目 | 暫定で採用した内容 | 正本確定時に確認すること |
-| --- | --- | --- |
-| エンドポイント | `POST {base}/api/agent/v1/enrollment/exchange`、Authorization なし | パス |
-| 要求 | `{"code":"01234567"}`（8桁数字の文字列、先頭ゼロ保持） | キー名・桁数 |
-| 成功 | 200 または 201、`device_id` / `vehicle_id` / `vehicle_display_name` / `device_token`。未知キーは無視 | 200/201 のどちらに固定するか、表示名の最大長（暫定100） |
-| 無効・期限切れ・使用済み | 401/403/404/409/410、または 400 + `error.code` が `ENROLLMENT_CODE_INVALID` 等 → 「新しいコードが必要」 | 実際のステータスと error.code |
-| 形式不正 | 400/422（上記以外） | — |
-| 試行制限 | 429 + `Retry-After`（秒/HTTP-date）。端末側でも待機時間まで再送しない（既定30秒） | Retry-After の有無 |
-| 5xx・通信断・不正な2xx・3xx | 「結果不明」。資格情報は適用しない。自動再試行しない。利用者が同じコードで再試行でき、使用済みなら新コードを案内 | 応答喪失時の Server 側手順（孤立端末の失効） |
-
-契約が確定したら `EnrollmentApi.kt` の `OkHttpEnrollmentApi.classify` と `OkHttpEnrollmentApiTest` を合わせる。
+| HTTP / error.code | Android の扱い |
+| --- | --- |
+| 201（成功はこれのみ） | 4フィールドを検証し、すべて有効なときだけ切替。200 など他の 2xx は「結果不明」 |
+| 400 `ENROLLMENT_CODE_REJECTED` | 無効・期限切れ・使用済み・失効（区別しない）。同じコードは送らない |
+| 422 / 413 / その他の 400 | 入力・要求の不正 |
+| 429 `ENROLLMENT_RATE_LIMITED` | `Retry-After` 秒（無ければ30秒）まで端末側でも送信しない。自動再試行なし |
+| 403 `HTTPS_REQUIRED` | URL・プロキシ設定を確認するよう案内 |
+| 503 `ENROLLMENT_UNAVAILABLE` / 404 | Server でペアリング無効（または未対応）。管理者へ連絡 |
+| 503 `STORAGE_UNAVAILABLE`、その他 5xx、送信後の切断・タイムアウト、3xx | 結果不明。同じ URL＋コードで**手動再送を1回だけ**許可し、それでも不明なら新しいコードを案内（§6）。資格情報は変更しない |
+| 接続前の失敗（DNS・接続拒否）、TLS 検証失敗 | コード未送信。再試行可 |
 
 ## 実装の要点
 
@@ -41,3 +40,16 @@ Android 側は Server 指示書（`docs/instructions/2026-12-20_pairing_enrollme
 ## 検証
 
 結果は PR 本文に記載する（PASS / FAIL / NOT RUN）。
+
+### クラウド隔離 Server での結合（LiveEnrollmentTest）
+
+Server `a1733b2` を使い捨てで起動し、合成データだけで `core/src/test/.../e2e/LiveEnrollmentTest.kt` を実行する。環境変数が無ければ skip。
+
+1. PostgreSQL 16 に使い捨て role/DB を作り、Server の worktree で `python -m product_v1.migrate upgrade`（0008 まで）
+2. `ROMLOGGER_ENROLLMENT_SECRET` を生成（ファイルに置き、ログに出さない）
+3. openssl で私設 CA と `localhost` 証明書を作り、`uvicorn product_v1.api:app --ssl-keyfile ... --ssl-certfile ... --forwarded-allow-ips ''` を 127.0.0.1 で起動（HTTPS を直接終端、`ALLOW_HTTP` は使わない）
+4. `python -m product_v1.admin --vehicle-only --display-name "合成テスト車両"` で車両を作成
+5. 環境変数 `ROMLOGGER_LIVE_ENROLL_URL` / `_CA` / `_ISSUE_CMD`（`enrollment issue --vehicle-id ...`）/ `_REVOKE_CMD`（`credentials revoke --device-id`）を設定して `./gradlew :core:test --tests '*LiveEnrollmentTest*'`
+6. 終了後、uvicorn・worktree・role/DB・一時ディレクトリを削除
+
+確認項目: 私設 CA を信頼しない既定クライアントは TLS 失敗（コード未送信）、無効コードで既存設定保持、区切り入力の有効コードで 201→切替、同じコードの再送は 400、旧登録の run は送られず新登録の run は HTTPS で送信・ACK、`credentials revoke` 後は 401 で AUTH_FAILED・以後 ACK されない。

@@ -64,7 +64,7 @@ class EnrollmentSectionComposeTest {
 
     @Test fun failureMessageIsShown() {
         show(EnrollmentUi(state = EnrollmentState.Failed(EnrollmentFailure.CODE_REJECTED)))
-        compose.onNodeWithText("コードが無効か期限切れです。管理者に新しいコードを発行してもらってください").assertExists()
+        compose.onNodeWithText(io.github.zawa356.romlogger.core.enrollment.EnrollmentMessages.text(EnrollmentState.Failed(EnrollmentFailure.CODE_REJECTED))!!).assertExists()
     }
 
     @Test fun replaceWarningMentionsCount() {
