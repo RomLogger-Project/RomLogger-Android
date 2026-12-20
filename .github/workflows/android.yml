@@ -135,6 +135,8 @@ jobs:
           IMG="system-images;android-${API};google_apis;x86_64"
           yes | "$SDKM" --licenses > /dev/null || true
           "$SDKM" --install "platform-tools" "emulator" "$IMG" > sdk-install.log
+          "$SDKM" --list_installed | grep -E "emulator|platform-tools|system-images" || true
+          ls -l /dev/kvm
           echo "no" | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n smoke -k "$IMG" -d pixel_6 --force
           echo "- system image: $IMG (install $((SECONDS - T0))s)" >> "$GITHUB_STEP_SUMMARY"
       - name: Boot emulator
@@ -161,6 +163,8 @@ jobs:
             echo "- emulator boot: ${BOOT_S}s (limit ${BOOT_TIMEOUT_S}s)" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "--- adb devices ---"; adb devices -l || true
+            echo "--- emulator.log (tail) ---"; tail -80 emulator.log || true
             echo "::warning::emulator did not boot within ${BOOT_TIMEOUT_S}s: smoke NOT RUN"
             echo "- emulator boot: timeout after ${BOOT_S}s -> smoke **NOT RUN**" >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -179,11 +183,13 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           exit $rc
       - name: Upload smoke results (synthetic screenshots and logs)
-        if: always() && steps.boot.outputs.ok == 'true'
+        if: always() && steps.kvm.outputs.available == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: emulator-smoke-api${{ env.API }}-${{ github.sha }}
           path: |
             smoke-out/
             emulator.log
+            sdk-install.log
+          if-no-files-found: ignore
           retention-days: 14
