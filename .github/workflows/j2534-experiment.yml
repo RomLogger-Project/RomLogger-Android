@@ -38,3 +38,174 @@ jobs:
             t=$(cat $d/build/test-results/test/*.xml 2>/dev/null | grep -o 'tests="[0-9]*"' | head -n 1000 | sed 's/[^0-9]//g' | paste -sd+ | bc 2>/dev/null || echo 0)
             echo "- $d: $f files, tests=$t" >> "$GITHUB_STEP_SUMMARY"
           done
+
+  harness:
+    # Isolated Android debug harness (J-E): JVM unit tests of the harness logic + debug APK.
+    # Separate applicationId; the product APK is not built or changed here.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Harness unit tests (synthetic suite on JVM)
+        run: ./gradlew --no-daemon :j2534-harness:testDebugUnitTest
+      - name: Assemble harness debug APK
+        run: ./gradlew --no-daemon :j2534-harness:assembleDebug
+      - name: APK facts
+        if: always()
+        run: |
+          APK=$(ls experiments/j2534-harness/build/outputs/apk/debug/*.apk 2>/dev/null | head -1 || true)
+          {
+            echo "## J2534 harness"
+            for f in experiments/j2534-harness/build/test-results/testDebugUnitTest/*.xml; do
+              [ -f "$f" ] && echo "- $(basename "$f"): $(grep -o 'tests="[0-9]*" skipped="[0-9]*" failures="[0-9]*" errors="[0-9]*"' "$f" | head -1)"
+            done
+            if [ -n "$APK" ]; then
+              AAPT2=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)aapt2
+              echo "- head: ${GITHUB_SHA}"
+              echo "- file: $(basename "$APK")"
+              echo "- size_bytes: $(stat -c %s "$APK")"
+              echo "- sha256: $(sha256sum "$APK" | cut -d' ' -f1)"
+              echo '```'
+              "$AAPT2" dump badging "$APK" | grep -E "^(package|sdkVersion|minSdkVersion|targetSdkVersion|uses-permission|launchable-activity)" || true
+              echo '```'
+              echo "- uses-permission lines above must be empty (no INTERNET); no launcher activity."
+              echo "- Debug key of this runner: \`adb install -r\` of a later run's APK may need the harness (only) uninstalled first."
+            else
+              echo "- no APK"
+            fi
+          } > harness-facts.md
+          cat harness-facts.md
+          cat harness-facts.md >> "$GITHUB_STEP_SUMMARY"
+          [ -n "$APK" ] && cp harness-facts.md experiments/j2534-harness/build/outputs/apk/debug/ || true
+      - name: Guard (no attach filter, no INTERNET, distinct applicationId)
+        run: |
+          # Note: `! cmd` does not trip `bash -e`, so every check fails explicitly.
+          M=experiments/j2534-harness/src/main/AndroidManifest.xml
+          fail() { echo "::error::$1"; exit 1; }
+          if grep -q "USB_DEVICE_ATTACHED" "$M"; then fail "harness must not register a USB attach filter"; fi
+          if grep -q "android.permission.INTERNET" "$M"; then fail "harness must not request INTERNET"; fi
+          if [ -d experiments/j2534-harness/src/main/res ]; then fail "harness has no resources (no device_filter.xml)"; fi
+          grep -q 'applicationId = "io.github.zawa356.romlogger.j2534lab"' experiments/j2534-harness/build.gradle.kts || fail "applicationId changed"
+          if grep -q "j2534" app/build.gradle.kts; then fail ":app must not reference the J2534 experiment"; fi
+          echo "guard OK"
+      - name: Upload harness APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: j2534-harness-debug
+          path: experiments/j2534-harness/build/outputs/apk/debug/
+          retention-days: 30
+      - name: Upload harness test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: j2534-harness-test-results
+          path: experiments/j2534-harness/build/test-results/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  harness-emulator:
+    # Runs the harness APK on an API 33 emulator (ART): synthetic suite must PASS; enumerate and
+    # adapter must report (no OpenPort on an emulator -> NO_DEVICE). No KVM / no boot = NOT RUN.
+    needs: harness
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      API: "33"
+      BOOT_TIMEOUT_S: "600"
+      ANDROID_AVD_HOME: ${{ github.workspace }}/.avd
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download harness APK
+        uses: actions/download-artifact@v4
+        with:
+          name: j2534-harness-debug
+          path: apk
+      - name: Check KVM
+        id: kvm
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+            sudo udevadm settle --timeout=10 || true
+            [ -w /dev/kvm ] || sudo chmod a+rw /dev/kvm
+          fi
+          if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::/dev/kvm not usable: harness emulator run NOT RUN"
+            echo "- KVM: not available -> harness emulator **NOT RUN**" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Install emulator and system image
+        if: steps.kvm.outputs.available == 'true'
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          IMG="system-images;android-${API};google_apis;x86_64"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" --install "platform-tools" "emulator" "$IMG" > sdk-install.log
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "no" | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n harness -k "$IMG" -d pixel_6 --force
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -qx harness
+      - name: Boot emulator
+        id: boot
+        if: steps.kvm.outputs.available == 'true'
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          T0=$SECONDS
+          nohup emulator -avd harness -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect -camera-back none -camera-front none \
+            -memory 3072 -accel on > emulator.log 2>&1 &
+          EMU_PID=$!
+          booted=false
+          while [ $((SECONDS - T0)) -lt "$BOOT_TIMEOUT_S" ]; do
+            if ! kill -0 "$EMU_PID" 2>/dev/null; then echo "emulator process exited"; break; fi
+            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then booted=true; break; fi
+            sleep 5
+          done
+          if [ "$booted" = true ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+            echo "- emulator API ${API} boot: $((SECONDS - T0))s" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            tail -80 emulator.log || true
+            echo "::warning::emulator did not boot: harness emulator run NOT RUN"
+            echo "- emulator boot timeout -> harness emulator **NOT RUN**" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Harness modes on ART (synthetic, enumerate, adapter)
+        if: steps.boot.outputs.ok == 'true'
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          APK=$(ls apk/*.apk | head -1)
+          rc=0
+          bash experiments/j2534-harness/scripts/run-modes.sh "$APK" harness-out synthetic enumerate adapter || rc=$?
+          {
+            echo "## J2534 harness on emulator API ${API} (ART)"
+            echo "- apk sha256: $(sha256sum "$APK" | cut -d' ' -f1)"
+            echo
+            cat harness-out/summary.md 2>/dev/null || echo "no summary"
+            echo
+            echo '<details><summary>synthetic cases</summary>'
+            echo
+            echo '```'
+            grep -F '"type":"case"' harness-out/logcat-synthetic.txt 2>/dev/null | cut -c1-400 || true
+            echo '```'
+            echo '</details>'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+      - name: Upload harness emulator results
+        if: always() && steps.kvm.outputs.available == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: j2534-harness-emulator-api33
+          path: |
+            harness-out/
+            emulator.log
+          if-no-files-found: ignore
+          retention-days: 14
