@@ -47,7 +47,8 @@ import kotlin.test.assertTrue
  * Optional contract test against a REAL, isolated RomRaiderServer (product_v1) on loopback.
  * Skipped unless ROMLOGGER_LIVE_SERVER_URL / _TOKEN / _DEVICE_ID / _VEHICLE_ID are set.
  * Never point it at production: it writes synthetic runs (points near 0°N 0°E, open sea).
- * See docs/progress/S2-B-sensor-wire.md for the throwaway Server/PostgreSQL setup.
+ * Start/stop a throwaway Server + PostgreSQL with docs/testing/scripts/live-server-up.sh / -down.sh
+ * (docs/testing/s3-live-server-test.md).
  *
  * Flow: mock ECU + synthetic GNSS/IMU + "measured" fake GNSS/IMU -> SessionManager ->
  * SqliteSpool (file) -> offline attempts -> process restart -> SyncEngine -> real Server ->
@@ -75,7 +76,8 @@ class LiveServerSensorContractTest {
     }
 
     @Test fun androidCoreTalksToRealServerSensorContract() {
-        assumeTrue("live server not configured", listOf(url, token, deviceId, vehicleId).all { !it.isNullOrBlank() })
+        assumeTrue("SKIP: ROMLOGGER_LIVE_SERVER_URL/_TOKEN/_DEVICE_ID/_VEHICLE_ID not set " +
+            "(see docs/testing/s3-live-server-test.md)", listOf(url, token, deviceId, vehicleId).all { !it.isNullOrBlank() })
         var settings = AppSettings(serverBaseUrl = "http://127.0.0.1:9", deviceId = deviceId, vehicleId = vehicleId) // offline
         fun engine(sp: SqliteSpool) = SyncEngine(sp, OkHttpAgentApi({ settings.serverBaseUrl }, { token }),
             { settings }, MemTokenStore(token), clock, UuidGenerator)
