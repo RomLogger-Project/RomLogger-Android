@@ -85,3 +85,97 @@ Server 側 DB の内訳（MOCK のため全て synthetic）: observation ecu/gns
 - C-6: 実測 GNSS/IMU モード追加後に権限許可/拒否・取得/欠測・source_kind/sensor_kind を再試験（室内 fix 不可なら NOT RUN と理由を記録、位置は公開記録に残さない）。
 - GNSS 送信 OFF: S3-D 統合後。
 - 後片付け（Lab 内）: 試験終了時に Compose project・volume・試験 credential・試験データを削除（グローバル prune なし）。
+
+---
+
+# 2回目（2026-12-20 JST 17:29〜）
+
+- 依頼: Sprint 3 Lab 2回目。1回目の担当から ADB ロックを引き継いだ（利用者が判断カードで承認。1回目は完了扱い）。
+- 対象外（未実施）: 実車・X10・ECU 接続、`att3`・書込み・ファーム・電圧設定。端末の初期化・アンインストール・データ消去もしていない。
+- 公開方針: 1回目と同じ。IP・シリアル・ID・トークン・CA 指紋・位置は書かず、件数・型・有無だけを書く。
+
+## 基準
+| 項目 | 値 |
+| --- | --- |
+| Android | `sprint/s3-android-hardware` 8e555d6（#37/#38 統合済み） |
+| Server | RomRaiderServer acbdbf6（1回目の隔離 Compose 環境をそのまま使用。#78 GNSS/IMU wire を含む） |
+| JDK | Temurin 17.0.21.1+2 |
+| 端末 | Beam Pro（Android 14 / API 34）、Wireless ADB |
+| network security config | コミット済みの debug 設定（`debug-overrides` + `src="user"`）。1回目の未コミット overlay は使用していない |
+
+## 1. ビルド（Lab, JDK17）
+| 対象 | 結果 |
+| --- | --- |
+| `:core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug` | PASS（tests 383 / failures 0 / errors 0 / skipped 1、lint Error・Fatal 0・Warning 19、4分55秒） |
+| debug APK（Lab 鍵） | sha256 `6b5f224e5ac2ca6db685d130c2cffc7d6f532ef7a8a6b77666a4b1541c4161b8` |
+| release 相当 APK（`assembleRelease` を Lab の debug 鍵で署名。非 debuggable、`debug-overrides` を含まないことを aapt2 で確認） | sha256 `5f119dcc76534f779b14b8fe98b590facc491010af257d6606ca105fa8657da1` |
+
+インストールはすべて `adb install -r`。debug → release → debug の上書きでも端末のデータは残った。
+
+## 2. A-3 OpenPortProbe（車両未接続を利用者が確認済み）
+起動は `adb -s <端末> shell am start -n io.github.zawa356.romlogger/.debug.OpenPortProbeActivity [--ez open_channel true]`（s3-openport-transport.md §5）。記録はアプリを止め、`force-stop` してから実行した。
+
+| 実行 | layout | firmware | pin16 mV | 結果 | 所要時間 |
+| --- | --- | --- | --- | --- | --- |
+| identify（open_channel=false） | `0403:cc4d` IF0 CDC Comm（81 intr 16）/ IF1 CDC Data（02/82 bulk 64） | 取得できず | 取得できず | STOPPED: `identify: no reply to CloseAll within 2000ms` | 約6秒 |
+| open_channel=true | 同上 | 取得できず | 取得できず | STOPPED（同じエラー。チャネルは開いていない） | 約6秒 |
+| 抜き差し後の identify | 同上 | 取得できず | 取得できず | STOPPED（同じエラー） | 約6秒 |
+| 抜き差し後の open_channel=true | 同上 | 取得できず | 取得できず | STOPPED（同じエラー） | 約6秒 |
+
+- 判定: **BLOCKED（互換機との差の疑い）**。USB の列挙と interface の claim まではできたが、最初のコマンド `ata`（全チャネルを閉じる）に応答がなかった。`ati`・`atr 16` までは進まず、`ato3`・`atf3`・`att3` は一度も送っていない。pin16 を読めていないので、チャネルは開いていない（安全側で停止）。
+- アプリのクラッシュはなし（crash buffer 0 件）。シリアル番号は読んでいない。
+- 指示どおり深追いはしていない。S3-B で切り分けるための候補（いずれも未検証）: 互換機のファームが純正と応答形式・初期化手順が違う（例: 最初の `ata` に応答しない、`ati` を先に要求する）、CDC の line state（DTR/RTS）や line coding の前提の違い。代替は s3-openport-transport.md §6（KKL＋usb-serial-for-android。新規依存は要承認）。
+- 付記（A-2 の再確認）: 抜き差しの attach でアプリが起動し、`measurement started by USB attach`（intent は2回届いたが開始は1回）。OS の確認ダイアログ（UsbConfirmActivity）は今回も出て、利用者が OK した後に開始した（1回目の所見と同じ）。この記録は手動で停止してから probe を実行した。
+
+## 3. N-1〜N-5（debug 限定の利用者導入 CA）
+CA は Lab の Caddy `tls internal` ルート（公開鍵側）。SHA-256 指紋は ~/lab-notes に記録。端末への導入・削除は利用者が手動で行った。
+
+| # | 条件 | 結果 |
+| --- | --- | --- |
+| N-1 | debug・CA 未導入 | PASS（UI「同期:再試行待ち」、Server API への到達 0 件） |
+| N-2 | debug・CA 導入後、正しいホスト名 | PASS（導入前に溜まっていた run が自動で送信され、8,587 件全件 ACK。端末の ACKED 件数と Server の件数が一致、sequence 0..8586 は連続・一意、重複なし） |
+| N-3 | debug・CA 導入後、証明書と異なるホスト名 | PASS（Lab の loopback 転送＋`adb reverse` で `https://127.0.0.1:<port>` から同じ Server に接続。TCP 接続は届いたが API 到達 0 件、「同期:再試行待ち」） |
+| N-4 | release 相当・CA 導入済み | PASS（トークン設定済みのまま「同期:再試行待ち」、API 到達 0 件。release の設定画面に【debug】スイッチなし。この間の記録は端末に残り、debug ビルドに戻した後で全件 ACK） |
+| N-5 | release 相当・公開 CA の正常な HTTPS | NOT RUN（公開 CA 証明書を持つ試験用 Server が Lab にない。本番や外部ホストにトークンを送る試験はしない） |
+
+所見:
+- Server URL を変えると端末トークンは「未設定」になる（トークンは Server の origin に紐づく）。元の URL に戻した後もトークンの再入力が必要だった。設計どおりの挙動。
+- run は Server URL ではなく端末/車両 ID に紐づく。N-3 中に記録した run は URL を戻した後に同じ Lab Server へ送られた。
+
+## 4. C-6 端末 GNSS/IMU 実測（設定「【debug】端末のGNSS/IMUを実測で記録」ON）
+| 項目 | 結果 |
+| --- | --- |
+| UI | 「ECU:非対応 / GNSS:利用不可 / IMU:取得中」 |
+| IMU 実測 | PASS（Server 上は `source_kind=device_sensor` / `sensor_kind=imu`、加速度・ジャイロとも記録。端末と Server で全件 ACK） |
+| ECU | PASS（`source_state` UNSUPPORTED のイベントだけ。ECU の観測は 0 件で、アダプターへの送信なし） |
+| GNSS 実測 | NOT RUN（端末の制約。Beam Pro には GPS ハードウェアがない: `android.hardware.location.gps` の feature も GPS provider もない。アプリは `source_state` UNAVAILABLE「no GPS provider」を記録し、GNSS の観測は 0 件。値を補ったり合成で埋めたりはしていない） |
+| 位置権限の拒否（`pm revoke`） | PASS（UI「GNSS:権限なし」と「位置権限なし: GNSS未記録（ECU/IMUは継続）」、`source_state` PERMISSION_DENIED、IMU は継続して全件 ACK）。試験後に `pm grant` で権限を戻した |
+| 位置権限の許可 | PASS（許可していれば GNSS は provider がないことによる UNAVAILABLE になり、権限エラーにはならない） |
+
+所見（要判断）: **Beam Pro は GNSS を持たない**。実車で位置を記録するには、別の手段が必要（GPS 付きの端末、外付け GNSS、fused/network provider の採用など）。network/fused provider は粗い位置しか出さず、現状の実装（GPS_PROVIDER のみ）では使っていない。製品方針として S4 前に判断が必要。
+
+## 5. GNSS 送信 OFF / #38
+MOCK（合成 GNSS）で実施。
+
+| 項目 | 結果 |
+| --- | --- |
+| OFF 中に記録した GNSS 観測 | PASS（端末で LOCAL_ONLY、Server への到達 0 件） |
+| OFF 中も ECU/IMU は送る | PASS（ECU/IMU の観測は全件 ACK） |
+| 座標を含まない GNSS 関連イベントは送る | PASS（GNSS チャネルの `logging_start`・`segment_start`・`source_state`・`values_missing` が Server に届いた。イベント本文に緯度経度なし） |
+| 記録中に ON に戻しても遡及送信しない | PASS（ON にする前の GNSS 87 件は LOCAL_ONLY のまま。Server には ON 後の GNSS だけが届いた。ON 直後 0.4〜1.4 秒の 2 件も LOCAL_ONLY のまま残った。設定確定の非同期による保守側の挙動で、送りすぎにはならない） |
+| #38 記録停止後に未送信分を即時同期 | PASS（記録中に API を約2分停止 → 復旧直後に記録停止。即時の drain は停止の約30秒後に開始し、Server が戻っていても同期エンジンのバックオフ中は RETRY となった。停止から約3分半後に送信が始まり、約5分後に未送信 0。3,838 件が全件 ACK、Server の件数と一致、重複なし。以前は最大15分待ちだった） |
+
+所見（P3 候補）: #38 の即時 drain は、同期エンジン内部のバックオフが残っていると WorkManager の再試行（1分・2分）まで送信しない。15分待ちは解消しているので、リリースを阻害しない。
+
+## 2回目の未完了・次の判断
+- A-3: 互換機が `ata` に応答しない。S3-B 側で初期化手順や line state の違いを机上で切り分けるか、KKL 案に切り替えるかを判断する（実機での深追いはしていない）。
+- GNSS: Beam Pro は GPS ハードウェアを持たない。実車で位置を取る手段を S4 の前に決める。
+- N-5: 公開 CA の試験用 Server を用意するまで NOT RUN。
+- P3 候補: #38 の即時 drain が同期エンジンのバックオフに引きずられる（最大で数分）。
+
+## 後片付け
+- 2回目で自分が作ったものだけを削除した: Lab の試験用スクリプトと loopback 転送（`~/lab-work/lab2`）、端末の spool コピー、release 相当 APK、`adb reverse`、端末の Download に置いた CA ファイルと UI ダンプ。
+- 端末の CA: 削除を利用者に依頼中（確認後に更新）。
+- 端末の設定: 【debug】実測スイッチ OFF、GNSS 送信 ON、位置権限は許可、Server URL とトークンは1回目と同じ設定に戻した。端末には 8e555d6 の debug APK を入れたまま（アンインストールもデータ消去もしていない）。
+- 1回目の隔離 Compose 環境（lab-s3c）と、そこに入った2回目の合成データ・IMU 実測値（位置は含まない）は1回目の担当の資源なので削除していない。削除手順は1回目のメモ（~/lab-notes）にある。
+- ADB ロックは解放した。1回目の担当の logcat（読取のみ）は止めていない。
