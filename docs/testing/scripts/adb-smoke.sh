@@ -116,7 +116,8 @@ LAUNCH=$(adb shell am start -W -n $ACT 2>&1 | tr -d '\r')
 echo "$LAUNCH" > "$OUT/launch.txt"
 TOTAL=$(echo "$LAUNCH" | sed -n 's/^TotalTime: //p')
 # The first user launch shows the runtime permission prompt (S2-C) over the meter, one dialog per
-# group (location, then notifications). Deny each one so step 2 runs without permissions as
+# group (location, then notifications). Deny each one (tap "Don't allow", or BACK when that button
+# is not in the dump) so step 2 runs without permissions as
 # intended; step 5 grants them with `pm grant`. Whether the prompt appears before the first UI
 # dump is timing-dependent, which made launch fail intermittently (#39).
 PROMPTS_DENIED=0
@@ -128,6 +129,12 @@ wait_meter() { # wait_meter <timeout_s>: 0 when the meter is shown
       if pos=$(find_node regex "^Don.t allow$"); then
         adb shell input tap $pos
         PROMPTS_DENIED=$((PROMPTS_DENIED + 1))
+      elif grep -q 'package="com[.a-z]*android.permissioncontroller"' "$OUT/ui-last.xml"; then
+        # The deny button can be outside the dump (only the title and the first options were
+        # dumped on the CI emulator); BACK dismisses the prompt as a denial.
+        adb shell input keyevent KEYCODE_BACK
+        PROMPTS_DENIED=$((PROMPTS_DENIED + 1))
+        sleep 1
       fi
     fi
     sleep 1
