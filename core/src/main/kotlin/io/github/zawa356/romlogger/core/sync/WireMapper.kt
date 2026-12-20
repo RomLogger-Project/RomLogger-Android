@@ -2,7 +2,6 @@ package io.github.zawa356.romlogger.core.sync
 
 import io.github.zawa356.romlogger.core.model.ChannelKind
 import io.github.zawa356.romlogger.core.model.ProfileRevision
-import io.github.zawa356.romlogger.core.model.Provenance
 import io.github.zawa356.romlogger.core.model.RecordKind
 import io.github.zawa356.romlogger.core.model.StoredRecord
 import io.github.zawa356.romlogger.core.model.SyncEligibility
@@ -15,16 +14,16 @@ object WireMapper {
 
     sealed class Mapping {
         data class Mapped(val record: WireRecord) : Mapping()
-        /** Must never leave the device (LOCAL_ONLY, GNSS/IMU observation). Skipped, not quarantined. */
+        /** Must never leave the device (LOCAL_ONLY, e.g. pre-S2 GNSS/IMU). Skipped, not quarantined. */
         data class NotSendable(val reason: String) : Mapping()
         /** Structurally impossible to send; quarantine locally (never delete). */
         data class Invalid(val reason: String) : Mapping()
     }
 
-    /** True if wire v1 (b9f97cd) can carry this record at all. */
+    /** True if wire v1 (+ §4.5 GNSS/IMU, Server acbdbf6) can carry this record at all. */
     fun isSendable(r: StoredRecord): Boolean =
         r.eligibility == SyncEligibility.SENDABLE &&
-            (r.kind != RecordKind.OBSERVATION || r.channel == ChannelKind.ECU)
+            (r.kind != RecordKind.OBSERVATION || SensorWireContract.sourceKind(r.channel, r.provenance) != null)
 
     fun toWire(r: StoredRecord): Mapping {
         if (r.eligibility != SyncEligibility.SENDABLE) return Mapping.NotSendable("local-only record")
@@ -35,8 +34,10 @@ object WireMapper {
     }
 
     private fun observation(r: StoredRecord): Mapping {
-        // Server observations accept source_kind ecu|synthetic only; GNSS/IMU stay local.
-        if (r.channel != ChannelKind.ECU) return Mapping.NotSendable("non-ECU observation is local-only")
+        // ECU -> ecu, GNSS/IMU -> device_sensor, any SYNTHETIC -> synthetic (§4.5). GNSS/IMU are
+        // only SENDABLE when recorded into a gnss/imu profile revision (SessionManager, S2-B).
+        val sourceKind = SensorWireContract.sourceKind(r.channel, r.provenance)
+            ?: return Mapping.Invalid("observation on channel ${r.channel} cannot be sent")
         val segment = r.segmentId ?: return Mapping.Invalid("observation without segment")
         val profile = r.profileRevisionId ?: return Mapping.Invalid("observation without profile revision")
         if (r.values.isEmpty()) return Mapping.Invalid("observation without values")
@@ -45,10 +46,7 @@ object WireMapper {
             return Mapping.Invalid("observation repeats a parameter")
         }
         if (r.sequence < 0) return Mapping.Invalid("negative sequence")
-        val sourceKind = when (r.provenance) {
-            Provenance.MEASURED -> "ecu"
-            Provenance.SYNTHETIC -> "synthetic"
-        }
+        SensorWireContract.valueProblem(r.channel, r.values)?.let { return Mapping.Invalid("sensor values: $it") }
         return Mapping.Mapped(
             WireRecord(
                 kind = "observation",
@@ -90,11 +88,19 @@ object WireMapper {
         )
     }
 
-    /** Only ECU-channel parameters are registered; null if the revision has none. */
+    /**
+     * Profile revision registration.
+     * - Every parameter GNSS (or every parameter IMU): a §4.5 sensor revision with
+     *   `sensor_kind` gnss/imu. Definitions come from StandardParameters, which tests pin to
+     *   [SensorWireContract.CATALOG]; a Server refusal (422) is surfaced by SyncEngine.
+     * - Otherwise (ECU revisions, and pre-S2 mixed revisions): only the ECU parameters, no
+     *   `sensor_kind` (= ecu, byte-identical to S1 requests); null if there is none.
+     */
     fun toProfileRequest(rev: ProfileRevision, deviceId: String, vehicleId: String): WireProfileRevisionRequest? {
-        val params = rev.parameters.filter { it.channel == ChannelKind.ECU }
-            .distinctBy { it.parameterId }
-            .map { WireProfileParameter(it.parameterId, it.name, it.unit) }
+        val channels = rev.parameters.map { it.channel }.toSet()
+        val sensorChannel = channels.singleOrNull()?.takeIf { SensorWireContract.isDeviceSensor(it) }
+        val defs = if (sensorChannel != null) rev.parameters else rev.parameters.filter { it.channel == ChannelKind.ECU }
+        val params = defs.distinctBy { it.parameterId }.map { WireProfileParameter(it.parameterId, it.name, it.unit) }
         if (params.isEmpty()) return null
         return WireProfileRevisionRequest(
             deviceId = deviceId,
@@ -102,6 +108,7 @@ object WireMapper {
             profileRevisionId = rev.profileRevisionId,
             loggerDefinitionFingerprint = rev.fingerprint,
             parameters = params,
+            sensorKind = sensorChannel?.let { SensorWireContract.sensorKind(it) },
         )
     }
 

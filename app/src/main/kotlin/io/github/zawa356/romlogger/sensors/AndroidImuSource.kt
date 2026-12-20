@@ -23,7 +23,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * MEASURED IMU source: accelerometer (TYPE_ACCELEROMETER, m/s2, includes gravity) and
+ * MEASURED IMU source: accelerometer (TYPE_ACCELEROMETER, m/s^2, includes gravity) and
  * gyroscope (TYPE_GYROSCOPE, rad/s), raw SensorManager units.
  *
  * Coordinate system: Android *device* coordinates (X to the right of the natural screen

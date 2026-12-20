@@ -42,7 +42,7 @@ class MeasurementProfileTest {
     @Test fun validatorReportsReasons() {
         val bad = base.copy(
             schemaVersion = 2, profileId = "Bad ID", version = 0, name = "",
-            ecuParameters = listOf("ecu.boost", "ecu.boost", "ecu.nope", "gnss.lat"),
+            ecuParameters = listOf("ecu.boost", "ecu.boost", "ecu.nope", "gnss.latitude"),
             ecuTargetHz = 50.0, gnssHz = 0.1, imuHz = 500.0,
         )
         val codes = validator.validate(bad).codes()
