@@ -23,10 +23,21 @@ import kotlin.concurrent.withLock
  */
 class GnssUploadGate(
     initial: Boolean,
-    private val spool: Spool,
+    /**
+     * Resolved lazily so that building the gate (e.g. for the UI on the main thread) never opens
+     * the database. Startup withholding of a persisted OFF is the spool owner's job (AppGraph).
+     */
+    spoolProvider: () -> Spool,
     /** Durable write of the setting (SharedPreferences.commit); false = not persisted. */
     private val persist: (Boolean) -> Boolean = { true },
 ) {
+    /** Core/tests: also withholds leftovers when OFF is persisted (process killed between save and spool update). */
+    constructor(initial: Boolean, spool: Spool, persist: (Boolean) -> Boolean = { true }) :
+        this(initial, { spool }, persist) {
+        if (!initial && spool.isGnssUploadEnabled()) spool.setGnssUploadEnabled(false)
+    }
+
+    private val spool: Spool by lazy(spoolProvider)
     private val lock = ReentrantLock(true)
     private val _enabled = MutableStateFlow(initial)
     /** Value the user chose last (shown in the UI, used by the send check). */
@@ -38,11 +49,6 @@ class GnssUploadGate(
     private val _failed = MutableStateFlow(false)
     /** The last commit could not persist the setting or update the spool (shown in the UI). */
     val failed: StateFlow<Boolean> = _failed
-
-    init {
-        // Startup with OFF persisted: withhold leftovers (process killed between save and spool update).
-        if (!initial) spool.setGnssUploadEnabled(false)
-    }
 
     fun request(enabled: Boolean) {
         _enabled.value = enabled

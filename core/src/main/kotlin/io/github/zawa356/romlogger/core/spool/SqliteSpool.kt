@@ -33,6 +33,8 @@ class SqliteSpool(private val driver: SqlDriver, private val clock: Clock) : Spo
 
     /** Guarded by this monitor together with [append], so no GNSS observation can slip in as PENDING after OFF. */
     private var gnssUploadEnabled = true
+    /** An OFF was applied but its withhold UPDATE has not succeeded yet. */
+    private var gnssWithholdPending = false
 
     init {
         synchronized(this) { migrate() }
@@ -177,15 +179,22 @@ class SqliteSpool(private val driver: SqlDriver, private val clock: Clock) : Spo
 
     @Synchronized
     override fun setGnssUploadEnabled(enabled: Boolean): Int = write("setGnssUploadEnabled") {
-        gnssUploadEnabled = enabled
         if (enabled) {
-            0 // never LOCAL_ONLY -> PENDING
+            // A failed OFF withhold must succeed before ON, or GNSS queued at OFF would be sent.
+            val withheld = if (gnssWithholdPending) withholdPendingGnss() else 0
+            gnssWithholdPending = false
+            gnssUploadEnabled = true
+            withheld // never LOCAL_ONLY -> PENDING
         } else {
-            driver.update(
-                "UPDATE records SET state = 'LOCAL_ONLY' WHERE state = 'PENDING' AND kind = 'OBSERVATION' AND channel = 'GNSS'",
-            )
+            gnssUploadEnabled = false // new GNSS appends are LOCAL_ONLY from now, even if the UPDATE fails
+            gnssWithholdPending = true
+            withholdPendingGnss().also { gnssWithholdPending = false }
         }
     }
+
+    private fun withholdPendingGnss(): Int = driver.update(
+        "UPDATE records SET state = 'LOCAL_ONLY' WHERE state = 'PENDING' AND kind = 'OBSERVATION' AND channel = 'GNSS'",
+    )
 
     @Synchronized
     override fun isGnssUploadEnabled(): Boolean = gnssUploadEnabled

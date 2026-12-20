@@ -134,7 +134,7 @@ class AppGraph(context: Context) {
 
     /** S3-D(1) device-local GNSS upload switch (default ON); see [setGnssUpload]. */
     val gnssUploadGate: GnssUploadGate by lazy {
-        GnssUploadGate(runtimePrefs.gnssUpload.value, spool, runtimePrefs::commitGnssUpload)
+        GnssUploadGate(runtimePrefs.gnssUpload.value, { spool }, runtimePrefs::commitGnssUpload)
     }
     private val gnssUploadCommits = Executors.newSingleThreadExecutor()
 

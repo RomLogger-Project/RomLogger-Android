@@ -140,6 +140,33 @@ class SqliteSpoolGnssUploadTest {
         assertEquals(setOf(after.recordId), s.candidateIds())
     }
 
+    @Test fun failedOffWithholdIsRetriedBeforeOnSoQueuedGnssStaysLocal() {
+        val failWithhold = AtomicBoolean(false)
+        val jdbc = JdbcSqlDriver()
+        val driver = object : io.github.zawa356.romlogger.core.db.SqlDriver by jdbc {
+            override fun update(sql: String, args: List<Any?>): Int {
+                if (failWithhold.get() && sql.contains("SET state = 'LOCAL_ONLY'")) error("injected")
+                return jdbc.update(sql, args)
+            }
+        }
+        val s = newSpool(jdbc).let { SqliteSpool(driver, clock) }
+        val queued = gnss()
+        s.append(listOf(queued))
+        failWithhold.set(true)
+        kotlin.test.assertFails { s.setGnssUploadEnabled(false) }
+        assertFalse(s.isGnssUploadEnabled())
+        val during = gnss()
+        s.append(listOf(during))
+        assertEquals(SyncState.LOCAL_ONLY, s.stateOf(during.recordId))
+        kotlin.test.assertFails { s.setGnssUploadEnabled(true) } // withhold still failing -> stays OFF
+        assertFalse(s.isGnssUploadEnabled())
+        failWithhold.set(false)
+        assertEquals(1, s.setGnssUploadEnabled(true))
+        assertTrue(s.isGnssUploadEnabled())
+        assertEquals(SyncState.LOCAL_ONLY, s.stateOf(queued.recordId))
+        assertEquals(SyncState.LOCAL_ONLY, s.stateOf(during.recordId))
+    }
+
     @Test fun withheldGnssProfileRevisionIsNotOfferedForRegistration() {
         val s = SqliteSpool(JdbcSqlDriver(), clock)
         s.saveRun(RunInfo(run, 0, null, dev, veh))
