@@ -126,3 +126,17 @@ root なしでは adb から付与できないので、`adapter` を通すには
 - `harness-emulator`: API 33 エミュレーター（ART）に APK を入れ、`run-modes.sh` で
   `synthetic`（PASS 必須）・`enumerate`・`adapter`（エミュレーターに OpenPort はないので `NO_DEVICE`）を実行。
   KVM がない・起動しない場合は NOT RUN（警告のみ）。
+
+## 7. CI 結果（2026-12-20、合成データのみ）
+
+| run | head | jvm | harness（unit / assemble / guard） | harness-emulator（API 33, ART） |
+| --- | --- | --- | --- | --- |
+| [50639529045](https://github.com/zawa356/RomLogger_AndroidApp/actions/runs/50639529045) | `f6e991f` | PASS | unit 8/8 PASS、assemble PASS、guard FAIL（コメント中の語に誤反応） | skipped |
+| [50640087969](https://github.com/zawa356/RomLogger_AndroidApp/actions/runs/50640087969) | `30d6710` | PASS | PASS | FAIL：3 モードとも summary 未検出（`logcat -T` の時刻指定で拾えず）→ 実行タグ方式に変更 |
+| [50641946175](https://github.com/zawa356/RomLogger_AndroidApp/actions/runs/50641946175) | `036cdf0` | PASS | PASS | FAIL：synthetic 12/13（`can.obd_mode09_vin_multiframe` のみ FAIL、JVM では PASS）、enumerate/adapter は `NO_DEVICE` |
+| [50642982155](https://github.com/zawa356/RomLogger_AndroidApp/actions/runs/50642982155) | `bedf086` | PASS | PASS（APK 2,733,352 B、sha256 `ee64d4c5…c741f4`） | **PASS**：synthetic 13/13（`runtime":"Dalvik 2.1.0 (API 33)`、total 154 ms）、enumerate `NO_DEVICE`、adapter `NO_DEVICE` |
+
+- VIN 複数フレームの失敗は、CAN 応答待ち（Obd2Client の P2）を 300 ms → 1,500 ms に延ばした後は再現していない。
+  失敗時の case 詳細はジョブログに残っていなかったため、原因は「低速エミュレーターでの初回 ISO-TP 交換の遅れ」と
+  **推定**（未確認）。以後は失敗 case の行をジョブログにも出すようにした。再発したらその行を確認する。
+- エミュレーターには OpenPort がないので、enumerate/adapter の `NO_DEVICE` は正しい結果。実アダプターの列挙は Lab で行う。
