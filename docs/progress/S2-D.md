@@ -24,7 +24,7 @@
 | ファイル | 内容 |
 | --- | --- |
 | `RemoteConfigModels.kt` | `RemoteConfigFlags`（既定・本番とも OFF）、#84 の draft 形の `DraftMeasurementPlan` と厳格デコーダ（未知キー拒否・64KiB/200件上限）、`RemoteApplyResult` |
-| `MeasurementPlanTranslator.kt` | 計画→`MeasurementProfile`。ECU 項目は渡された `ParameterCatalog`（ユーザー提供 XML 定義の `LoggerDefinition.catalog()` を想定）で存在・チャネル・単位を検証。GNSS/IMU は Android 語彙。周期の混在拒否。最終的に `MeasurementProfileValidator`（K-Line 20項目ガード・周期範囲）を必ず通す |
+| `MeasurementPlanTranslator.kt` | 計画→`MeasurementProfile`。ECU 項目は必須引数の `ParameterCatalog`（ユーザー提供 XML 定義の `LoggerDefinition.catalog()` を想定、mock 時のみ StandardParameterCatalog）で存在・チャネル・単位を検証。GNSS/IMU は StandardParameters の語彙（S2-B 統合後は Server カタログ名 `gnss.latitude` 等）。周期の混在拒否。最終的に `MeasurementProfileValidator`（K-Line 20項目ガード・周期範囲）を必ず通す |
 | `RemoteConfigApplier.kt` | `RemoteConfigApplier`（計測: 内容ハッシュが変わる時だけ新 `ProfileRevision`→新 segment、同一なら維持。表示: preset のみ差替え、計測 profile 不変）、`ApplyMeasurementPlanHandler`（フラグ OFF なら disabled）、`RemoteDisplayPresetReceiver`（wire action なし、フラグ OFF） |
 | `RemoteModels.kt` / `RemoteCommandProcessor.kt` | `CommandHandler.requiresCurrentPlanMatch`（既定 true）を追加。新しい計画を入れる action だけ false にでき、その場合 handler の precheck が版規則を持つ。既存 action の挙動は不変 |
 
@@ -34,6 +34,7 @@
 - 適用済み計画の別 command → `plan_already_applied`／現行計画と同一 → `plan_already_current`
 - 期限切れ → `expired`／`suspend_ai_changes` 後・利用者停止・遠隔変更一時停止 → `local_safety_gate:*`
 - payload 欠落・不正・版不一致 → `plan_payload_missing` / `plan_malformed` / `plan_revision_mismatch`
+- reconcile で現行計画が未採用 → `no_current_plan`
 - 未知項目・単位不一致・未対応 sensor・周期混在・上限超過 → `plan_rejected:<code>`
 - 受付後に端末/車両の割当が変わった → `failed: scope_changed`
 - 切替拒否 → `failed: profile_switch_refused`（直前 revision を維持）
@@ -48,6 +49,9 @@
 
 | 待ち | 対象 | 再開条件 |
 | --- | --- | --- |
+| **版規則の再導出** | RomRaiderServer#84（#71）| 現在の「lease は新しい計画を運ぶので current と一致不要（ただし reconcile で current を採用済みであることは必須、`no_current_plan`）」は #84 由来の暫定規則。Server main の claim（`commands.py:157`）は `plan_revision_id == current_plan_revision_id` の lease しか返さないため、main 相手では全 lease が `plan_already_current` で拒否される（フラグ OFF なので無害）。Server 契約統合後に版規則を再導出する |
+| `content_hash` 照合・`capability_snapshot_id` | 同上 | **延期**。Server の正規化ハッシュ方式が契約に無く、Agent は capability snapshot ID を保持していないため照合しない。契約で方式が定まったら照合を追加 |
+| 表示 preset 受信の期限・対象端末/車両・重複指示の検査 | Server に契約なし | **欠落**（検査できる項目が無い）。現状は同一 preset・同 ID の非新版のみ拒否。フラグを ON にする前に契約と同時に追加すること |
 | 計画 payload の wire 契約 | RomRaiderServer#84（#71）| Server main に統合され、wire v1/OpenAPI に `measurement_plan` が確定したら、`WireCommandLease`（core/sync、共有）へ任意項目を追加し `ApplyMeasurementPlanHandler.planPayload` に接続。schema 名・項目名を再照合 |
 | Server 側 parameter ID と Android ID の対応 | S2-B / Server capability | ECU は capability snapshot の ID、GNSS/IMU は #78 の ID。対応表が決まるまで Android 語彙で検証 |
 | 適用後の profile revision 登録 | #84 は `applied_unverified`/`verified` に登録済み `observed_profile_revision_id` を要求 | app 側 switcher 実装時、verified 報告前に新 revision を `putProfileRevision` 済みにする |
