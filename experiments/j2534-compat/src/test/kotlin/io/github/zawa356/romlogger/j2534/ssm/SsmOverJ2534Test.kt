@@ -4,7 +4,9 @@ import io.github.zawa356.romlogger.core.vehicle.SsmMissingReasons
 import io.github.zawa356.romlogger.core.vehicle.SsmParameterAddress
 import io.github.zawa356.romlogger.core.vehicle.SsmReader
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmOutcome
+import io.github.zawa356.romlogger.j2534.api.J2534Ioctl
 import io.github.zawa356.romlogger.j2534.api.J2534Status as S
+import io.github.zawa356.romlogger.j2534.api.PassThruApi
 import io.github.zawa356.romlogger.j2534.device.BackendFactory
 import io.github.zawa356.romlogger.j2534.device.PassThruDevice
 import io.github.zawa356.romlogger.j2534.kline.FakeOpenPortIo
@@ -52,6 +54,18 @@ class SsmOverJ2534Test {
         c.close(); c.close()
         assertEquals(1, backend.closeCalls)
         assertFalse(api.isOpen)
+    }
+
+    @Test fun `failing CLEAR_RX_BUFFER is noted once and the read continues`() {
+        val failingClear = object : PassThruApi by api {
+            override fun passThruIoctl(id: Int, ioctlId: Int, input: Any?, output: Any?): Int =
+                if (ioctlId == J2534Ioctl.CLEAR_RX_BUFFER) S.ERR_FAILED else api.passThruIoctl(id, ioctlId, input, output)
+        }
+        val c = SsmOverJ2534(failingClear, clock).also { assertEquals(S.STATUS_NOERROR, it.open()) }
+        assertIs<SsmJ2534Init.Ok>(c.init())
+        assertEquals(2000.0, c.read(listOf(RPM)).of("rpm")!!.value)
+        assertEquals(1, c.notes.count { it.contains("CLEAR_RX_BUFFER") && it.contains("ERR_FAILED") }, "${c.notes}")
+        c.close()
     }
 
     @Test fun `same values as product SsmReader on the same synthetic ECU`() {

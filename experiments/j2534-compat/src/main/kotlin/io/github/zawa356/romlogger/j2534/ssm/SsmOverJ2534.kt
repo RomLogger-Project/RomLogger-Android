@@ -146,7 +146,12 @@ class SsmOverJ2534 @JvmOverloads constructor(
     private fun exchange(request: SsmRequest, expectedDataLength: Int?): Ex {
         if (!isOpen) return Ex.Silent(true, "not open")
         // Drop late answers of an earlier request before sending.
-        api.passThruIoctl(channelId, J2534Ioctl.CLEAR_RX_BUFFER, null, null)
+        val cst = api.passThruIoctl(channelId, J2534Ioctl.CLEAR_RX_BUFFER, null, null)
+        if (cst != S.STATUS_NOERROR) {
+            // Not fatal: a stale frame is still rejected by the decoder/expected length. Noted once per status.
+            val note = "CLEAR_RX_BUFFER returned ${S.name(cst)}; stale frames from earlier requests may remain"
+            if (note !in notes0) notes0 += note
+        }
         val out = request.toBytes()
         val n = intArrayOf(1)
         val wst = api.passThruWriteMsgs(channelId, arrayOf(PassThruMsg(J2534Protocol.ISO9141, data = out)), n, 300)
