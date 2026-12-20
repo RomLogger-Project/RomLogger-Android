@@ -31,6 +31,9 @@ import kotlinx.serialization.json.Json
  */
 class SqliteSpool(private val driver: SqlDriver, private val clock: Clock) : Spool {
 
+    /** Guarded by this monitor together with [append], so no GNSS observation can slip in as PENDING after OFF. */
+    private var gnssUploadEnabled = true
+
     init {
         synchronized(this) { migrate() }
     }
@@ -133,7 +136,8 @@ class SqliteSpool(private val driver: SqlDriver, private val clock: Clock) : Spo
             driver.transaction {
                 for (rec in records) {
                     val valuesJson = if (rec.values.isEmpty()) null else encodeValues(rec.values)
-                    val state = if (rec.eligibility == SyncEligibility.LOCAL_ONLY) SyncState.LOCAL_ONLY else SyncState.PENDING
+                    val withheld = !gnssUploadEnabled && rec.kind == RecordKind.OBSERVATION && rec.channel == ChannelKind.GNSS
+                    val state = if (rec.eligibility == SyncEligibility.LOCAL_ONLY || withheld) SyncState.LOCAL_ONLY else SyncState.PENDING
                     val bytes = RECORD_OVERHEAD_BYTES + (valuesJson?.length ?: 0) + (rec.dataJson?.length ?: 0) +
                         (rec.eventType?.length ?: 0)
                     driver.execute(
@@ -169,6 +173,32 @@ class SqliteSpool(private val driver: SqlDriver, private val clock: Clock) : Spo
             ::mapRecord,
         )
         return if (preferNewest) rows.reversed() else rows
+    }
+
+    @Synchronized
+    override fun setGnssUploadEnabled(enabled: Boolean): Int = write("setGnssUploadEnabled") {
+        gnssUploadEnabled = enabled
+        if (enabled) {
+            0 // never LOCAL_ONLY -> PENDING
+        } else {
+            driver.update(
+                "UPDATE records SET state = 'LOCAL_ONLY' WHERE state = 'PENDING' AND kind = 'OBSERVATION' AND channel = 'GNSS'",
+            )
+        }
+    }
+
+    @Synchronized
+    override fun isGnssUploadEnabled(): Boolean = gnssUploadEnabled
+
+    @Synchronized
+    override fun pendingSubset(recordIds: Collection<String>): Set<String> {
+        val out = HashSet<String>()
+        recordIds.distinct().chunked(IN_CHUNK).forEach { chunk ->
+            out += driver.query(
+                "SELECT record_id FROM records WHERE state = 'PENDING' AND record_id IN (${marks(chunk.size)})", chunk,
+            ) { it.string("record_id") }
+        }
+        return out
     }
 
     @Synchronized
