@@ -50,7 +50,15 @@ import io.github.zawa356.romlogger.sensors.AndroidGnssSource
 import io.github.zawa356.romlogger.sensors.AndroidImuSource
 import io.github.zawa356.romlogger.service.ServiceLoggerControl
 import io.github.zawa356.romlogger.sync.BackgroundCycle
+import io.github.zawa356.romlogger.service.RuntimePrefs
 import io.github.zawa356.romlogger.usb.UsbAttachHandler
+import io.github.zawa356.romlogger.usb.UsbAutoStartController
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import java.util.concurrent.Executors
 
 /**
@@ -86,6 +94,26 @@ class AppGraph(context: Context) {
     fun connectionScope(): ConnectionScope? = credentials.current()
     val loggerControl: LoggerControl by lazy { ServiceLoggerControl(appContext) }
     val usbAttach: UsbAttachHandler by lazy { UsbAttachHandler(appContext) }
+
+    /** Process-lifetime main scope for UI-independent runtime glue (USB auto-start). */
+    private val appScope: CoroutineScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
+
+    val runtimePrefs: RuntimePrefs by lazy { RuntimePrefs(appContext) }
+
+    /**
+     * USB attach -> start, detach -> delayed stop (S2-C). Touched by MainActivity and
+     * MeasurementService so it is bound whenever the process has UI or a running service.
+     */
+    val usbAutoStart: UsbAutoStartController by lazy {
+        UsbAutoStartController(
+            appScope,
+            enabled = { runtimePrefs.usbAutoStart.value },
+            start = { loggingStoppedByUser = false; loggerControl.requestStart() },
+            stop = { loggerControl.requestStop() },
+        ).also { c ->
+            c.bind(usbAttach.state, session.snapshot.map { it.loggerState }.stateIn(appScope, SharingStarted.Eagerly, session.snapshot.value.loggerState))
+        }
+    }
 
     val spool: Spool by lazy { SqliteSpool(sqlDriver, SystemClock) }
 

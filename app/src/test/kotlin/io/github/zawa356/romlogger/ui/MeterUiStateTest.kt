@@ -105,4 +105,17 @@ class SettingsFormTest {
         assertTrue(SettingsForm.tokenError("a b") != null)
         assertNull(SettingsForm.tokenError("dummy-token-for-tests"))
     }
+
+    @Test fun cautionsAndLastAckAgeAreShown() {
+        val s = MeterUiStateBuilder.build(
+            MeterUiStateBuilder.emptySnapshot(), null, SyncStatus(SyncPhase.IDLE, lastAckAtMs = 4_000), preset,
+            "USB許可待ち", emptyList(), 10_000, cautions = listOf("位置権限なし"),
+        )
+        assertEquals(listOf("位置権限なし"), s.cautions)
+        assertEquals(6_000L, s.sync.lastAckAgeMs)
+        assertEquals("USB許可待ち", s.usbAttach)
+        val never = MeterUiStateBuilder.build(MeterUiStateBuilder.emptySnapshot(), null, null, preset, null, emptyList(), 0)
+        assertNull(never.sync.lastAckAgeMs)
+        assertTrue(never.cautions.isEmpty())
+    }
 }

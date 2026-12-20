@@ -1,0 +1,103 @@
+package io.github.zawa356.romlogger.service
+
+import android.Manifest
+import android.app.Application
+import androidx.test.core.app.ApplicationProvider
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+class RuntimePermissionsTest {
+    private fun snap(sdk: Int, fine: Boolean = false, coarse: Boolean = false, notif: Boolean = false,
+                     enabled: Boolean = true, usb: Boolean = true) =
+        PermissionSnapshot(sdk, fine, coarse, if (sdk >= 33) notif else true, enabled, usb)
+
+    private val loc = listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+
+    @Test fun requestsPerApiLevel() {
+        // API 26..32: location only (notifications are install-time).
+        for (sdk in 26..32) assertEquals("sdk $sdk", loc, RuntimePermissionPolicy.permissionsToRequest(snap(sdk)))
+        // API 33..35: location + POST_NOTIFICATIONS.
+        for (sdk in 33..35) {
+            assertEquals("sdk $sdk", loc + Manifest.permission.POST_NOTIFICATIONS,
+                RuntimePermissionPolicy.permissionsToRequest(snap(sdk)))
+        }
+    }
+
+    @Test fun neverRequestsBackgroundLocationOrAnythingWhenGranted() {
+        for (sdk in 26..35) {
+            val all = RuntimePermissionPolicy.permissionsToRequest(snap(sdk))
+            assertFalse(all.contains("android.permission.ACCESS_BACKGROUND_LOCATION"))
+            assertTrue(RuntimePermissionPolicy.permissionsToRequest(snap(sdk, fine = true, notif = true)).isEmpty())
+        }
+    }
+
+    @Test fun approximateLocationIsEnoughAndNotAskedAgain() {
+        val s = snap(34, coarse = true, notif = true)
+        assertTrue(RuntimePermissionPolicy.permissionsToRequest(s).isEmpty())
+        assertEquals(listOf("位置: おおよそのみ（GNSS精度低下）"), RuntimePermissionPolicy.notes(s).map { it.text })
+    }
+
+    @Test fun autoPromptOnlyOnUserLaunchAndOnce() {
+        val s = snap(33)
+        assertTrue(RuntimePermissionPolicy.shouldAutoPrompt(s, launchedByUsbAttach = false, alreadyAsked = false))
+        assertFalse(RuntimePermissionPolicy.shouldAutoPrompt(s, launchedByUsbAttach = true, alreadyAsked = false))
+        assertFalse(RuntimePermissionPolicy.shouldAutoPrompt(s, launchedByUsbAttach = false, alreadyAsked = true))
+        assertFalse(RuntimePermissionPolicy.shouldAutoPrompt(snap(33, fine = true, notif = true), false, false))
+    }
+
+    @Test fun notesExplainConsequencesWithoutBlockingLogging() {
+        val n = RuntimePermissionPolicy.notes(snap(33, usb = false))
+        assertEquals(
+            listOf(NoteLevel.CAUTION, NoteLevel.INFO, NoteLevel.CAUTION),
+            n.map { it.level },
+        )
+        assertTrue(n[0].text.contains("ECU/IMUは継続"))
+        assertTrue(RuntimePermissionPolicy.notes(snap(30, fine = true, enabled = false)).single().text.startsWith("通知オフ"))
+        assertTrue(RuntimePermissionPolicy.notes(snap(35, fine = true, notif = true)).isEmpty())
+    }
+
+    @Config(sdk = [33])
+    @Test fun readsGrantedPermissionsOnApi33() {
+        val app: Application = ApplicationProvider.getApplicationContext()
+        val ctx = app
+        assertFalse(PermissionSnapshot.read(ctx).anyLocation)
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.POST_NOTIFICATIONS)
+        val s = PermissionSnapshot.read(ctx)
+        assertEquals(33, s.sdkInt)
+        assertTrue(s.coarseLocation)
+        assertFalse(s.fineLocation)
+        assertTrue(s.postNotifications)
+    }
+
+    @Config(sdk = [28])
+    @Test fun notificationsAreInstallTimeBeforeApi33() {
+        val s = PermissionSnapshot.read(ApplicationProvider.getApplicationContext())
+        assertTrue(s.postNotifications)
+        assertFalse(RuntimePermissionPolicy.permissionsToRequest(s).contains(Manifest.permission.POST_NOTIFICATIONS))
+    }
+
+    @Test fun appSettingsIntentTargetsThisPackage() {
+        val ctx: Application = ApplicationProvider.getApplicationContext()
+        val i = PermissionSnapshot.appSettingsIntent(ctx)
+        assertEquals("package:${ctx.packageName}", i.data.toString())
+    }
+
+    @Test fun prefsDefaultsAndPersistence() {
+        val ctx: Application = ApplicationProvider.getApplicationContext()
+        val p = RuntimePrefs(ctx)
+        assertEquals(RuntimePrefs.DEFAULT_USB_AUTO_START, p.usbAutoStart.value)
+        assertFalse(p.permissionsAsked)
+        p.setUsbAutoStart(false)
+        p.permissionsAsked = true
+        val again = RuntimePrefs(ctx)
+        assertFalse(again.usbAutoStart.value)
+        assertTrue(again.permissionsAsked)
+    }
+}

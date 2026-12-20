@@ -72,4 +72,31 @@ class UsbAttachHandlerTest {
         assertEquals(ctx.packageName, UsbAttachHandler.permissionIntent(ctx).`package`)
         assertEquals("0403:cc4d", key.toString())
     }
+
+    @Test fun detachOfAnotherDeviceIsIgnored() {
+        val h = UsbAttachHandler(ctx)
+        h.onDeviceAttached(key, true) {}
+        h.onDetached(UsbDeviceKey(0x1234, 0x5678))
+        assertEquals(UsbAttachState.ATTACHED_UNSUPPORTED, h.state.value)
+        h.onDetached(key)
+        assertEquals(UsbAttachState.NONE, h.state.value)
+    }
+
+    @Test fun duplicateAttachWhilePendingDoesNotAskTwice() {
+        val h = UsbAttachHandler(ctx)
+        var requested = 0
+        h.onDeviceAttached(key, false) { requested++ }
+        h.onDeviceAttached(key, false) { requested++ }
+        assertEquals(1, requested)
+        assertEquals(UsbAttachState.PERMISSION_PENDING, h.state.value)
+    }
+
+    @Test fun systemDetachBroadcastIsReceivedWithoutActivity() {
+        val h = UsbAttachHandler(ctx)
+        h.onDeviceAttached(key, true) {}
+        ctx.sendBroadcast(Intent(UsbManager.ACTION_USB_DEVICE_DETACHED))
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        assertEquals(UsbAttachState.NONE, h.state.value)
+        h.close()
+    }
 }

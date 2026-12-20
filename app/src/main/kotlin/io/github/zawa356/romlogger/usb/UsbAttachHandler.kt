@@ -23,7 +23,8 @@ data class UsbDeviceKey(val vendorId: Int, val productId: Int) {
 }
 
 /**
- * Handles USB_DEVICE_ATTACHED / DETACHED for the (future) ECU adapter.
+ * Handles USB_DEVICE_ATTACHED / DETACHED for the (future) ECU adapter. Owns attach and
+ * permission only; the byte transport (S2-A) starts after a granted state.
  *
  * Sprint 1: no adapter is supported, so a device that obtains permission ends in
  * ATTACHED_UNSUPPORTED. No interface is claimed and no bytes are sent to the device.
@@ -40,6 +41,26 @@ class UsbAttachHandler(context: Context) {
     val device: StateFlow<UsbDeviceKey?> = _device.asStateFlow()
 
     private var receiverRegistered = false
+
+    /**
+     * USB_DEVICE_DETACHED is only delivered as a broadcast (never to the activity), so it is
+     * received at runtime for the lifetime of the process (the handler is a process
+     * singleton in AppGraph). System broadcasts reach a NOT_EXPORTED receiver.
+     */
+    private val detachReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == UsbManager.ACTION_USB_DEVICE_DETACHED) handleIntent(intent)
+        }
+    }
+
+    init {
+        try {
+            ContextCompat.registerReceiver(appContext, detachReceiver,
+                IntentFilter(UsbManager.ACTION_USB_DEVICE_DETACHED), ContextCompat.RECEIVER_NOT_EXPORTED)
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "detach receiver not registered: ${e.javaClass.simpleName}")
+        }
+    }
     private val permissionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action != ACTION_USB_PERMISSION) return
@@ -67,7 +88,10 @@ class UsbAttachHandler(context: Context) {
                     requestPermission(mgr, dev)
                 }
             }
-            UsbManager.ACTION_USB_DEVICE_DETACHED -> onDetached()
+            UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+                val dev = IntentCompat.getParcelableExtra(intent, UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                onDetached(dev?.let { UsbDeviceKey(it.vendorId, it.productId) })
+            }
             else -> Unit
         }
     }
@@ -78,6 +102,9 @@ class UsbAttachHandler(context: Context) {
     }
 
     internal fun onDeviceAttached(key: UsbDeviceKey, hasPermission: Boolean, request: () -> Unit) {
+        // The same attach can arrive twice (onCreate + onNewIntent after a config change):
+        // do not show a second permission dialog for a request already in flight.
+        if (!hasPermission && _device.value == key && _state.value == UsbAttachState.PERMISSION_PENDING) return
         _device.value = key
         Log.i(TAG, "USB device attached $key")
         if (hasPermission) {
@@ -102,7 +129,13 @@ class UsbAttachHandler(context: Context) {
         Log.i(TAG, "USB permission ${if (granted) "granted" else "denied"} for $current")
     }
 
-    internal fun onDetached() {
+    /**
+     * [key] null = unknown device (treated as ours). A detach of another USB device (e.g. a
+     * charger hub port or a different peripheral) leaves the adapter state untouched.
+     */
+    internal fun onDetached(key: UsbDeviceKey? = null) {
+        val current = _device.value
+        if (key != null && current != null && key != current) return
         _device.value = null
         _state.value = UsbAttachState.NONE
     }
