@@ -67,3 +67,28 @@ bash docs/testing/scripts/live-server-down.sh /tmp/romlogger-live.XXXXXX
 3. `unauthorized`/ペアリング失効など、端末画面での操作が要る場合だけユーザーに依頼する（`docs/testing/s2-local-lab.md` §3.1 の `adb pair` 手順、§5 の切り分け表）。
 4. Android 9 端末（TCP ADB）の初期接続と終了は `docs/testing/s2-local-lab.md` §3.2。
 5. ADB/実機は一度に一担当だけ（Lab の共有ロック）。`adb kill-server` は他の担当の接続も切るので、ロックを持っている時だけ行う。
+
+## 7. 実機から Lab の HTTPS Server へ接続する（debug 限定の私設 CA 信頼）
+
+方針（2026-12-20 ユーザー採用、PR #35 の ChatGPT 技術判断）: Android 標準の Network Security Configuration `debug-overrides` で、検証端末に**利用者が明示的にインストールした CA（`src="user"`）を debug ビルドのみ**追加で信頼する。#27（端末ペアリング登録）の P-E もこの設定を共用する。
+
+- 設定: `app/src/debug/res/xml/network_security_config.xml`（main と同一＋`debug-overrides`、`overridePins="false"`）。release は `app/src/main/res/xml/network_security_config.xml`（system CA のみ、cleartext は loopback 以外禁止）のままで、debug 側のファイルを含まない。`debug-overrides` は `android:debuggable=true` のときだけ有効。
+- CI ガード: `docs/testing/scripts/check-network-security-config.sh`（main に user CA・debug-overrides がないこと、debug が main と debug-overrides 以外で一致すること）。
+- 注意: debug では端末にある**すべての**ユーザー追加 CA を信頼する。Lab 専用 APK・検証端末・合成データに限る。TrustAll、緩い HostnameVerifier、製品版への例外、CA 秘密鍵のコミットは禁止。リポジトリに CA を入れない。
+
+### CA の導入と削除（Lab、利用者の明示許可の範囲で）
+1. Lab の CA 証明書（公開鍵側のみ。例: Caddy `tls internal` のルート証明書）の SHA-256 指紋を Lab 上で記録する: `openssl x509 -in root.crt -noout -fingerprint -sha256`。指紋は ~/lab-notes に残し、GitHub には書かない。
+2. 端末へ転送し（`adb -s <端末> push root.crt /sdcard/Download/`）、端末の「設定 → セキュリティ → 暗号化と認証情報 → 証明書のインストール → CA 証明書」から利用者が手動でインストールする（Android 11 以降はアプリや adb から無操作でインストールできない）。
+3. 端末の「信頼できる認証情報 → ユーザー」で指紋（または発行者名と有効期限）が 1. と一致することを確認する。
+4. 試験後は同じ画面から当該 CA を削除し、削除したことを ~/lab-notes に記録する。
+
+### 最小受入条件
+| # | 条件 | 期待 |
+| --- | --- | --- |
+| N-1 | debug・CA 未導入で Lab HTTPS | 拒否（同期: 再試行待ち、Server 到達 0） |
+| N-2 | debug・CA 導入後、正しいホスト名で登録・送信 | 成功・ACK |
+| N-3 | debug・CA 導入後、証明書と異なるホスト名 | 拒否 |
+| N-4 | release 相当（非 debuggable）・CA 導入済みで Lab HTTPS | 拒否 |
+| N-5 | release 相当で公開 CA の正常な HTTPS | 成功 |
+
+release 相当の確認は、debug 鍵で署名した release ビルド（`isDebuggable=false`）を Lab 内だけで使う。既存アプリと署名が異なり上書きできない場合はアンインストールせず報告する。

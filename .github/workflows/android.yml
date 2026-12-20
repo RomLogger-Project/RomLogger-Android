@@ -34,6 +34,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Validate Gradle wrapper
         uses: gradle/actions/wrapper-validation@v4
+      - name: Network security config guard (release system CA only, debug user CA)
+        run: docs/testing/scripts/check-network-security-config.sh
       - name: Core unit tests (pure JVM)
         run: ./gradlew --no-daemon :core:test
       - name: App unit tests (Robolectric)
