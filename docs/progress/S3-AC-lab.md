@@ -230,3 +230,25 @@ MOCK（合成 GNSS）で実施。
 - 端末の設定: 【debug】実測スイッチ OFF、GNSS 送信 ON、位置権限は許可、Server URL とトークンは1回目と同じ設定に戻した。端末には 8e555d6 の debug APK を入れたまま（アンインストールもデータ消去もしていない）。
 - 1回目の隔離 Compose 環境（lab-s3c）と、そこに入った2回目の合成データ・IMU 実測値（位置は含まない）は1回目の担当の資源なので削除していない。削除手順は1回目のメモ（~/lab-notes）にある。
 - ADB ロックは解放した。1回目の担当の logcat（読取のみ）は止めていない。
+
+---
+
+# A-3 close 確認（#47 後）（2026-12-20 JST 20:05〜）
+
+- 依頼: ChatGPT 再レビュー P1 を受けて、#47（タイムアウト後は通常コマンドを拒否し、close の ACK 結果を probe に出す）の後で、アダプター単体の識別とチャネルの開閉をもう一度確認する。
+- 対象外（未実施）: 実車・X10・ECU への接続、`att3`、書込み・フラッシュ・ファーム更新・消去。端末の初期化・アンインストール・データ消去もしていない。OBD 側は未接続のまま（利用者が確認済みで、その後も変わっていない）。
+- 基準: `sprint/s3-android-hardware` 8bf3e40（#47・#48 を統合済み）。JDK 17.0.21.1+2 で `:core:test`（311 件、失敗 0、skip 1）と `:app:assembleDebug` が PASS。
+- debug APK（Lab の鍵）: sha256 `f91afd6c672fa86b5c2cadcdc5d39f8823ca457efbca97b319bb6a6aae624022`。`adb install -r` で導入した。
+- 8c91965 からの差分で、アダプターに送るコマンドが増えていないことを確認した（close の結果の記録、タイムアウト後の通常コマンドの拒否、probe の出力項目の追加だけ）。
+
+| 機材 | 実行 | firmware | pin16_mV | close | close_confirmed | out_of_sync | channel_opened_and_released | reply_numbers_echoed | unmatched / discarded | result |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 互換機 | open_channel=false | main code version : 1.17.4877 | 326 | `ata=ACKED` | true | false | false（開閉は要求していない） | true | 0 / 0 | PASS |
+| 互換機 | open_channel=true | 同上 | 326 | `atc3=ACKED ata=ACKED` | true | false | true | true | 0 / 0 | PASS |
+| 純正と思われる OpenPort 2.0 | open_channel=false | main code version : 1.15.4340 | 283 | `ata=ACKED` | true | false | false（開閉は要求していない） | false | 0 / 0 | PASS |
+| 純正と思われる OpenPort 2.0 | open_channel=true | 同上 | 283 | `atc3=ACKED ata=ACKED` | true | false | true | false | 0 / 0 | PASS |
+
+- 判定: **PASS**（両方の機材で、identify 成功、チャネルを開いた場合の close は `atc3=ACKED ata=ACKED`、close_confirmed true、out_of_sync false）。failed_step と stale_replies_dropped は4回とも `-` と 0。
+- クラッシュ・ANR: なし（crash buffer と dropbox の data_app_crash/anr はどちらも 0 件）。
+- 差し替え: 純正に差し替えたとき、attach で USB 自動開始が働き記録が始まった。設定画面の「記録停止」で止め、`force-stop` してから probe を実行した。
+- ECU との通信（`att3`）は未検証のまま（S4 の許可待ち）。
