@@ -68,6 +68,8 @@ class FakeAgentServer(
     val statusReports = ArrayList<JsonObject>()
     /** Record IDs rejected with 422 and no details (forces bisection). */
     val opaqueRejectIds = HashSet<String>()
+    /** Runs already owned by another device/vehicle on this Server: 409 RUN_CONFLICT (b2c46fc `_ensure_run`). */
+    val foreignRuns = HashSet<String>()
     /** Forget all profiles before the next batch (server lost registrations). */
     var forgetProfilesOnce = false
     var batchCount = 0
@@ -218,6 +220,7 @@ class FakeAgentServer(
         scope(p)?.let { return it }
         if (forgetProfilesOnce) { profiles.clear(); forgetProfilesOnce = false }
         val runId = str(p, "run_id")
+        if (runId in foreignRuns) return error(409, "RUN_CONFLICT", "Run belongs to another device or vehicle")
         val ids = recs.map { str(it, "record_id") }
         if (ids.size != ids.toSet().size) return error(422, "DUPLICATE_RECORD_IN_BATCH", "Repeated record ID")
 

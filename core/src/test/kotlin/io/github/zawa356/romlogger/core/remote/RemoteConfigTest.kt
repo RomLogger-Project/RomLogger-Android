@@ -26,8 +26,9 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 /**
- * S2-D: Server-driven measurement plan / display preset receiving. All plans here are
- * SYNTHETIC fixtures in the DRAFT shape of RomRaiderServer #84 (not a production contract).
+ * S2-D / S4-A3: Server-driven measurement plan / display preset receiving. All plans here are
+ * SYNTHETIC fixtures in the wire v1.2 lease shape (RomRaiderServer main b2c46fc,
+ * measurement_plan_v1.md §4). Display presets still have no Server contract.
  */
 class RemoteConfigTest {
     private val dbFile: File = File.createTempFile("remote-config", ".db").also { it.deleteOnExit() }
@@ -52,6 +53,7 @@ class RemoteConfigTest {
         var active: ProfileRevision = initial
         var switches = 0
         var refuse = false
+        var dieOnSwitch = false
         val segments = mutableListOf(uuidStatic() to initial.profileRevisionId)
         val samples = mutableListOf<Pair<String, Int>>() // segmentId to sample no
 
@@ -60,6 +62,7 @@ class RemoteConfigTest {
         override fun activeRevision(): ProfileRevision = active
         override fun switchTo(profile: MeasurementProfile, revision: ProfileRevision): Boolean {
             if (refuse) return false
+            if (dieOnSwitch) throw ProcessDeath()
             switches++
             active = revision
             segments += uuidStatic() to revision.profileRevisionId
@@ -68,6 +71,8 @@ class RemoteConfigTest {
 
         companion object { fun uuidStatic() = UUID.randomUUID().toString() }
     }
+
+    class ProcessDeath : Error("simulated process death")
 
     private class FakeDisplay(var preset: DisplayPreset?) : DisplayPresetSink {
         var applied = 0
@@ -139,7 +144,7 @@ class RemoteConfigTest {
     // ------------------------------------------------------------ translator
 
     @Test fun translatorBuildsProfileFromPlan() {
-        val plan = DraftMeasurementPlanJson.decode(planJson(uuid()))
+        val plan = MeasurementPlanJson.decode(planJson(uuid()))
         val r = assertIs<MeasurementPlanTranslator.Result.Ok>(MeasurementPlanTranslator(StandardParameterCatalog).translate(plan))
         assertEquals(listOf("ecu.engine_speed", "ecu.boost"), r.profile.ecuParameters)
         assertEquals(8.0, r.profile.ecuTargetHz)
@@ -148,7 +153,7 @@ class RemoteConfigTest {
     }
 
     private fun rejectCode(json: String): String {
-        val plan = DraftMeasurementPlanJson.decode(json)
+        val plan = MeasurementPlanJson.decode(json)
         return assertIs<MeasurementPlanTranslator.Result.Rejected>(MeasurementPlanTranslator(StandardParameterCatalog).translate(plan)).code
     }
 
@@ -179,7 +184,7 @@ class RemoteConfigTest {
                 parameterId, parameterId, "x", io.github.zawa356.romlogger.core.model.ChannelKind.ECU) else null
         }
         val params = ids.joinToString(",") { """{"parameter_id":"$it","sensor_kind":"ecu"}""" }
-        val plan = DraftMeasurementPlanJson.decode(planJson(uuid(), params))
+        val plan = MeasurementPlanJson.decode(planJson(uuid(), params))
         val r = assertIs<MeasurementPlanTranslator.Result.Rejected>(MeasurementPlanTranslator(catalog).translate(plan))
         assertEquals("profile_invalid:TOO_MANY_ECU_PARAMETERS", r.code)
     }
@@ -188,17 +193,17 @@ class RemoteConfigTest {
         val xml = javaClass.getResource("/definitions/synthetic_logger_definition.xml")!!
         val def = LoggerDefinitionParser().parse(xml.openStream())
         val t = MeasurementPlanTranslator(def.catalog("SSM"))
-        val ok = DraftMeasurementPlanJson.decode(planJson(uuid(), """{"parameter_id":"T1","unit":"rpm","sensor_kind":"ecu"}"""))
+        val ok = MeasurementPlanJson.decode(planJson(uuid(), """{"parameter_id":"T1","unit":"rpm","sensor_kind":"ecu"}"""))
         assertIs<MeasurementPlanTranslator.Result.Ok>(t.translate(ok))
         // A parameter the loaded definition does not contain is not applicable.
-        val missing = DraftMeasurementPlanJson.decode(planJson(uuid(), """{"parameter_id":"ecu.boost","sensor_kind":"ecu"}"""))
+        val missing = MeasurementPlanJson.decode(planJson(uuid(), """{"parameter_id":"ecu.boost","sensor_kind":"ecu"}"""))
         assertEquals("unknown_parameter", assertIs<MeasurementPlanTranslator.Result.Rejected>(t.translate(missing)).code)
     }
 
     @Test fun draftDecoderRejectsUnknownKeysAndOversize() {
-        assertFailsWith<IllegalArgumentException> { DraftMeasurementPlanJson.decode(planJson(uuid(), extra = ""","ecu_write":true""")) }
-        assertFailsWith<IllegalArgumentException> { DraftMeasurementPlanJson.decode("x".repeat(70_000)) }
-        assertFailsWith<IllegalArgumentException> { DraftMeasurementPlanJson.decode("{not json") }
+        assertFailsWith<IllegalArgumentException> { MeasurementPlanJson.decode(planJson(uuid(), extra = ""","ecu_write":true""")) }
+        assertFailsWith<IllegalArgumentException> { MeasurementPlanJson.decode("x".repeat(70_000)) }
+        assertFailsWith<IllegalArgumentException> { MeasurementPlanJson.decode("{not json") }
     }
 
     // ------------------------------------------------------------ applier
@@ -289,8 +294,14 @@ class RemoteConfigTest {
         server.queue.clear()
         // a different command for the same plan revision
         val again = lease(planRev = l.planRevisionId)
-        assertEquals(PollOutcome.Processed(again.commandId, CommandState.REJECTED, "plan_already_applied"), poll(n2, again))
+        assertEquals(PollOutcome.Processed(again.commandId, CommandState.REJECTED, "plan_already_current"), poll(n2, again))
         assertEquals(1, logger.switches)
+        // after another plan, the first plan is still never applied again
+        val other = lease()
+        assertEquals(CommandState.VERIFIED, processed(poll(n2, other)).state)
+        val back = lease(planRev = l.planRevisionId)
+        assertEquals(PollOutcome.Processed(back.commandId, CommandState.REJECTED, "plan_already_applied"), poll(n2, back))
+        assertEquals(2, logger.switches)
     }
 
     @Test fun expiredPlanIsNotApplied() {
@@ -322,11 +333,13 @@ class RemoteConfigTest {
 
     @Test fun malformedOrMismatchedPayloadsRejected() {
         val n = start()
+        val applied = uuid()
+        n.journal.appliedPlanRevisionId = applied
         val cases = listOf(
             lease(payload = null) to "plan_payload_missing",
             lease(payload = "{broken") to "plan_malformed",
             lease(payload = planJson(uuid())) to "plan_revision_mismatch",
-            lease(planRev = currentPlan) to "plan_already_current",
+            lease(planRev = applied) to "plan_already_current",
         )
         for ((l, reason) in cases) {
             assertEquals(PollOutcome.Processed(l.commandId, CommandState.REJECTED, reason), poll(n, l), reason)
@@ -364,18 +377,127 @@ class RemoteConfigTest {
         assertEquals(before, logger.active)
     }
 
-    @Test fun planRejectedWithoutAdoptedCurrentPlan() {
+    @Test fun planRejectedWhileServerStateNotAligned() {
+        server.reconcileStatus = "action_required"
+        val n = start()
+        val l = lease()
+        assertEquals(PollOutcome.Processed(l.commandId, CommandState.REJECTED, "server_state_not_aligned"), poll(n, l))
+        assertEquals(0, logger.switches)
+    }
+
+    @Test fun planIsAppliedWithoutAnyServerPlanAdopted() {
+        // Server b2c46fc: before the first approval reconcile reports no expected plan.
         server.planRevisionId = null
         val n = start()
         val l = lease()
-        assertEquals(PollOutcome.Processed(l.commandId, CommandState.REJECTED, "no_current_plan"), poll(n, l))
-        assertEquals(0, logger.switches)
+        assertEquals(CommandState.VERIFIED, processed(poll(n, l)).state)
+        assertEquals(l.planRevisionId, n.journal.appliedPlanRevisionId)
+    }
+
+    @Test fun claimReportsLocallyAppliedPlanOnlyWhenApplyEnabled() {
+        val n = start()
+        n.p.pollOnce()
+        assertEquals(null, server.claims.last().currentPlanRevisionId, "nothing applied yet")
+        val l = lease()
+        assertEquals(CommandState.VERIFIED, processed(poll(n, l)).state)
+        n.p.pollOnce()
+        assertEquals(l.planRevisionId, server.claims.last().currentPlanRevisionId)
+        // production: unchanged behaviour (adopted Server plan, used by suspend_ai_changes)
+        val prod = start(RemoteConfigFlags.PRODUCTION)
+        prod.p.pollOnce()
+        assertEquals(currentPlan, server.claims.last().currentPlanRevisionId)
+    }
+
+    @Test fun leasePayloadIsReadFromWireMeasurementPlanByDefault() {
+        val d = JdbcSqlDriver(dbFile.absolutePath).also { drivers += it }
+        val journal = CommandJournal(d, clock)
+        journal.lastReconcileStatus = "aligned"
+        val h = ApplyMeasurementPlanHandler(RemoteConfigFlags(applyMeasurementPlan = true), journal,
+            translator = MeasurementPlanTranslator(StandardParameterCatalog), applier = applier, switcher = logger, scope = { scope })
+        val planRev = uuid()
+        val raw = lease(planRev = planRev, payload = null)
+        assertEquals("plan_payload_missing", h.precheck(raw))
+        val json = kotlinx.serialization.json.Json.parseToJsonElement(planJson(planRev)) as kotlinx.serialization.json.JsonObject
+        val withPlan = raw.copy(commandId = uuid(), measurementPlan = json)
+        assertEquals(null, h.precheck(withPlan))
+        // the wire model round-trips the optional object; unknown keys inside are refused
+        val bad = kotlinx.serialization.json.Json.parseToJsonElement(planJson(planRev, extra = ",\"x\":1")) as kotlinx.serialization.json.JsonObject
+        assertEquals("plan_malformed", h.precheck(raw.copy(commandId = uuid(), measurementPlan = bad)))
+    }
+
+    @Test fun applyReportWaitsUntilObservedProfileIsRegistered() {
+        val n = start()
+        val l = lease()
+        // the switch creates the new revision; the Server does not know it yet
+        server.unregisteredProfiles += "*"
+        val o = processed(poll(n, l))
+        assertEquals(CommandState.VERIFIED, o.state)
+        val newRev = logger.active.profileRevisionId
+        server.unregisteredProfiles.clear(); server.unregisteredProfiles += newRev
+        server.reports.clear()
+        n.p.pollOnce() // still unknown: kept pending, not undeliverable
+        assertTrue(n.journal.pendingReports().any { it.state == CommandState.APPLIED_UNVERIFIED })
+        server.unregisteredProfiles.clear() // SyncEngine registered it
+        n.p.pollOnce()
+        assertEquals(listOf("applied_unverified", "verified"), server.statesFor(l.commandId))
+        assertTrue(n.journal.pendingReports().isEmpty())
+    }
+
+    @Test fun applyReportBecomesUndeliverableAfterBoundedWait() {
+        val n = start()
+        val l = lease()
+        assertEquals(CommandState.VERIFIED, processed(poll(n, l)).state)
+        // (all reports were delivered above; re-queue scenario with a never-registered profile)
+        val rev = uuid()
+        n.journal.insert(uuid(), RemoteActions.APPLY_MEASUREMENT_PLAN, uuid(), "{}", CommandState.APPLIED_UNVERIFIED,
+            null, rev, rfc3339(now), UuidGenerator::newId)
+        server.unregisteredProfiles += rev
+        repeat(RemoteCommandProcessor.MAX_PROFILE_WAIT_ATTEMPTS + 2) { n.p.pollOnce() }
+        assertTrue(n.journal.pendingReports().isEmpty(), "bounded: no endless retry")
+        assertEquals(RemoteCommandProcessor.MAX_PROFILE_WAIT_ATTEMPTS, server.rejectedReports)
+    }
+
+    @Test fun stopSwitchSendsNothing() {
+        var on = false
+        val d = JdbcSqlDriver(dbFile.absolutePath).also { drivers += it }
+        val journal = CommandJournal(d, clock)
+        val p = RemoteCommandProcessor(server, journal, { settings }, clock, UuidGenerator,
+            mapOf(RemoteActions.SUSPEND_AI_CHANGES to SuspendAiChangesHandler(RemoteFlags(journal))),
+            DefaultLocalSafetyGate({ false }, { false }), enabled = { on })
+        assertEquals(PollOutcome.NotConfigured(RemoteCommandProcessor.DISABLED_REASON), p.pollOnce())
+        assertEquals(ReconcileOutcome.NotConfigured(RemoteCommandProcessor.DISABLED_REASON), p.reconcile())
+        assertEquals(0, server.calls)
+        on = true
+        assertEquals(PollOutcome.NoCommand, p.pollOnce())
+        assertTrue(server.calls > 0)
+    }
+
+    @Test fun restartDuringApplyIsReportedUnknownAndNeverReapplied() {
+        val n = start()
+        val l = lease()
+        // Simulate process death inside apply: an Error escapes the handler wrapper with the
+        // journal already at `applying`.
+        logger.dieOnSwitch = true
+        server.queue.addLast(l)
+        assertFailsWith<ProcessDeath> { n.p.pollOnce() }
+        assertEquals(CommandState.APPLYING, n.journal.get(l.commandId)!!.state)
+        logger.dieOnSwitch = false
+        server.redeliverAlways = true
+        val n2 = start()
+        // Listed in reconcile -> Server withholds claims; the outcome is reported as unknown.
+        assertEquals(PollOutcome.NoCommand, n2.p.pollOnce())
+        assertEquals(CommandState.UNKNOWN, n2.journal.get(l.commandId)!!.state)
+        assertTrue("unknown" in server.statesFor(l.commandId))
+        // Even after the user closes it locally, a redelivered lease is not executed again.
+        assertTrue(n2.p.acknowledgeUnknownByUser(l.commandId))
+        assertEquals(PollOutcome.Duplicate(l.commandId, CommandState.UNKNOWN), n2.p.pollOnce())
+        assertEquals(0, logger.switches, "unknown outcome never re-executed")
     }
 
     @Test fun acceptedEntryFromEarlierLeaseIsNeverApplied() {
         val d = JdbcSqlDriver(dbFile.absolutePath).also { drivers += it }
         val journal = CommandJournal(d, clock)
-        journal.currentPlanRevisionId = currentPlan
+        journal.lastReconcileStatus = "aligned"
         val h = ApplyMeasurementPlanHandler(RemoteConfigFlags(applyMeasurementPlan = true), journal,
             { payloads[it.commandId] }, MeasurementPlanTranslator(StandardParameterCatalog), applier, logger, { scope })
         val first = lease()
