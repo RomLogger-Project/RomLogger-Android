@@ -22,6 +22,30 @@ SHOT=0
 . "$(dirname "$0")/adb-ui-lib.sh"
 
 adb logcat -c 2>/dev/null || true
+# Small, slow steps: the shared swipe (55 %, 300 ms) can fling past a short section, which made
+# the settings search miss the definition buttons on one run (7f65d38 push run). 25 % per step at
+# 900 ms does not fling, so every node passes through the visible window.
+step_scroll() { # step_scroll up|down
+  local wh w h
+  dump_ui >/dev/null 2>&1; wh=$(screen_box); w=${wh% *}; h=${wh#* }
+  if [ "$1" = up ]; then adb shell input swipe $((w / 2)) $((h * 3 / 4)) $((w / 2)) $((h / 2)) 900
+  else adb shell input swipe $((w / 2)) $((h / 2)) $((w / 2)) $((h * 3 / 4)) 900; fi
+  sleep 1
+}
+find_in_settings() { # find_in_settings <mode> <text>: scan down from the current position, then from the top
+  local i pos
+  for i in $(seq 0 30); do
+    if dump_ui && pos=$(find_node "$1" "$2"); then echo "$pos"; return 0; fi
+    step_scroll up
+  done
+  scroll_top
+  for i in $(seq 0 40); do
+    if dump_ui && pos=$(find_node "$1" "$2"); then echo "$pos"; return 0; fi
+    step_scroll up
+  done
+  return 1
+}
+
 adb uninstall "$PKG" >/dev/null 2>&1 || true
 if adb install -r "$APK" >/dev/null 2>&1; then record install PASS "$(basename "$APK")"; else record install FAIL "adb install failed"; fi
 
@@ -47,10 +71,10 @@ screenshot daily-openport-refused
 
 # 2. Settings: synthetic SSM source + bundled synthetic definition.
 tap_text exact "設定" 10 || record open_settings FAIL "設定 not found"
-if pos=$(scroll_find exact "合成SSM（試験用・合成データ）" 14); then adb shell input tap $pos; sleep 1; record mode_synthetic PASS "合成SSM selected"
+if pos=$(find_in_settings exact "合成SSM（試験用・合成データ）"); then adb shell input tap $pos; sleep 1; record mode_synthetic PASS "合成SSM selected"
 else record mode_synthetic FAIL "合成SSM option not found"; fi
 texts() { grep -o 'text="[^"]*"' "$OUT/ui-last.xml" | sed 's/^text=//' | grep -v '""' | tr '\n' ' ' | cut -c1-1500; }
-pos=$(scroll_find exact "合成デモ定義を読込（合成）" 8) || { scroll_top; pos=$(scroll_find exact "合成デモ定義を読込（合成）" 20); } || pos=
+pos=$(find_in_settings exact "合成デモ定義を読込（合成）") || pos=
 if [ -n "$pos" ]; then adb shell input tap $pos; record load_synthetic PASS "synthetic definition requested"
 else record load_synthetic FAIL "合成デモ定義 button not found; screen texts: $(texts)"; fi
 # The definition line may already be scrolled above the buttons: accept the import message or the
@@ -61,7 +85,7 @@ else
   record definition_loaded FAIL "synthetic definition not shown as loaded; screen texts: $(texts)"
 fi
 screenshot daily-settings-definition
-if pos=$(scroll_find prefix "▶ 項目の対応状況" 6); then adb shell input tap $pos; sleep 1; screenshot daily-settings-params; record param_list PASS "parameter support list opened"
+if pos=$(find_in_settings prefix "▶ 項目の対応状況"); then adb shell input tap $pos; sleep 1; screenshot daily-settings-params; record param_list PASS "parameter support list opened"
 else record param_list INFO "parameter list toggle not found"; fi
 scroll_top
 tap_text prefix "← メーター" 10 >/dev/null || adb shell input keyevent KEYCODE_BACK
