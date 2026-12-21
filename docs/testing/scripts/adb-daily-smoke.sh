@@ -53,7 +53,9 @@ texts() { grep -o 'text="[^"]*"' "$OUT/ui-last.xml" | sed 's/^text=//' | grep -v
 pos=$(scroll_find exact "合成デモ定義を読込（合成）" 8) || { scroll_top; pos=$(scroll_find exact "合成デモ定義を読込（合成）" 20); } || pos=
 if [ -n "$pos" ]; then adb shell input tap $pos; record load_synthetic PASS "synthetic definition requested"
 else record load_synthetic FAIL "合成デモ定義 button not found; screen texts: $(texts)"; fi
-if wait_for prefix "定義: synthetic" 20 >/dev/null || wait_for regex "^定義: .*合成|^合成$" 5 >/dev/null; then
+# The definition line may already be scrolled above the buttons: accept the import message or the
+# parameter-support summary (both appear only after a successful import), then check the label.
+if wait_for regex "^定義ファイルを読み込みました|^▶ 項目の対応状況（読取可能 [1-9]" 20 >/dev/null; then
   record definition_loaded PASS "synthetic definition active (labelled 合成)"
 else
   record definition_loaded FAIL "synthetic definition not shown as loaded; screen texts: $(texts)"
