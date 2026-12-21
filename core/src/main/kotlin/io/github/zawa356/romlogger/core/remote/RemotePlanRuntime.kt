@@ -53,6 +53,7 @@ class RemotePlanRuntime(
         scope = scope,
         sessionEnabled = { testSession.isActive() },
         environmentCheck = ::environmentProblem,
+        currentRunId = { session.snapshot.value.let { if (it.loggerState == LoggerState.LOGGING) it.runId else null } },
     )
 
     /** Claim/reconcile may run for this feature (OR-ed by the app with the build constant). */
@@ -77,12 +78,11 @@ class RemotePlanRuntime(
     }
 
     fun summary(): RemotePlanSummary {
-        val applied = journal.appliedPlanRevisionId
-        val target = applied?.let { journal.meta("applied_plan:$it") }
-        val active = session.snapshot.value.let { it.loggerState == LoggerState.LOGGING && target != null && it.profileRevisionId == target }
+        val active = handler.currentAppliedPlan()
+        val applied = active ?: journal.appliedPlanRevisionId
         val last = journal.lastCommandId?.let { journal.get(it) }?.let {
             LastRemoteCommand(it.commandId, it.action, it.planRevisionId, it.state, it.resultReason, it.updatedAtMs)
         }
-        return RemotePlanSummary(handler.enabled, applied, active, last)
+        return RemotePlanSummary(handler.enabled, applied, active != null, last)
     }
 }

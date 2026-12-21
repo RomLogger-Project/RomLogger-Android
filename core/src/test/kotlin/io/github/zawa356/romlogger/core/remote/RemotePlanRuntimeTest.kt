@@ -271,12 +271,57 @@ class RemotePlanRuntimeTest {
         val second = lease()
         server.queue += second
         val claims = server.claims.size
-        assertEquals(PollOutcome.ReportsPending, p.pollOnce())
+        assertEquals(PollOutcome.ReportsPending(failed = false, retryAfterSec = null), p.pollOnce())
         assertEquals(claims, server.claims.size, "no claim while the earlier report is pending")
         server.unregisteredProfiles.clear()
         val out = assertIs<PollOutcome.Processed>(p.pollOnce())
         assertEquals(second.commandId, out.commandId)
         assertEquals(CommandState.VERIFIED, out.state, out.reason)
+    }
+
+    @Test fun reportDeliveryErrorIsSurfacedForBackoff() {
+        val (rt, p) = runtime()
+        startLogging(); rt.testSession.enableByOwner()
+        server.failReports = true
+        server.queue += lease()
+        assertEquals(CommandState.VERIFIED, assertIs<PollOutcome.Processed>(p.pollOnce()).state)
+        val o = assertIs<PollOutcome.ReportsPending>(p.pollOnce())
+        assertTrue(o.failed)
+        val sched = RemotePollScheduler()
+        sched.onPolled(0, o)
+        assertFalse(sched.due(1_999, true)); assertEquals(1, sched.consecutiveFailures)
+    }
+
+    @Test fun notAlignedReconcileTakesNoLease() {
+        val (rt, p) = runtime()
+        startLogging(); rt.testSession.enableByOwner()
+        server.reconcileStatus = "action_required"
+        val l = lease()
+        server.queue += l
+        assertEquals(PollOutcome.NotAligned("action_required"), p.pollOnce())
+        assertTrue(server.claims.isEmpty(), "no claim, so the approved command is not used up")
+        server.reconcileStatus = null
+        assertEquals(CommandState.VERIFIED, assertIs<PollOutcome.Processed>(p.pollOnce()).state)
+    }
+
+    @Test fun samePlanCanBeAppliedAgainInANewRunButNotTwiceInOneRun() {
+        val (rt, p) = runtime()
+        startLogging(); rt.testSession.enableByOwner()
+        val l = lease()
+        server.queue += l
+        assertEquals(CommandState.VERIFIED, assertIs<PollOutcome.Processed>(p.pollOnce()).state)
+        val again = lease(planRev = l.planRevisionId)
+        server.queue += again
+        assertEquals("plan_already_current", assertIs<PollOutcome.Processed>(p.pollOnce()).reason)
+        // New run: device profile again; the old plan is not reported as in effect.
+        session.stop(); startLogging(); rt.testSession.enableByOwner()
+        assertNull(rt.summary().takeIf { it.appliedPlanActive })
+        val third = lease(planRev = l.planRevisionId)
+        server.queue += third
+        val out = assertIs<PollOutcome.Processed>(p.pollOnce())
+        assertEquals(third.commandId, out.commandId)
+        assertEquals(CommandState.VERIFIED, out.state, out.reason)
+        assertTrue(server.claims.dropLast(1).last().currentPlanRevisionId == null, "claim in the new run did not report the old plan")
     }
 
     @Test fun resolvedListIsIgnoredWithLegacyFeatures() {

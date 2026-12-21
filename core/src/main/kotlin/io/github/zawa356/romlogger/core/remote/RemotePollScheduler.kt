@@ -38,6 +38,8 @@ class RemotePollScheduler(
             is PollOutcome.ClaimFailed -> outcome.retryAfterSec ?: -1
             is PollOutcome.ReconcileFailed -> outcome.retryAfterSec ?: -1
             is ReconcileOutcome.Failed -> outcome.retryAfterSec ?: -1
+            is PollOutcome.ReportsPending -> if (outcome.failed) (outcome.retryAfterSec?.takeIf { it > 0 } ?: -1) else null
+            is PollOutcome.NotAligned -> -1
             null -> -1 // exception in the poll: treat as failure
             else -> null
         }

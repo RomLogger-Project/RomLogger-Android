@@ -41,10 +41,10 @@ class RemoteTestSession(
     }
 
     /** Local user action, logging stop, or any safety stop. */
-    fun end() { active = null }
+    @Synchronized fun end() { active = null }
 
     /** True only while the bound run is the current run and the time limit has not passed. */
-    fun isActive(): Boolean {
+    @Synchronized fun isActive(): Boolean {
         val a = active ?: return false
         if (!buildAllowed || nowMs() >= a.untilMs || currentRunId() != a.runId) {
             active = null
@@ -54,7 +54,7 @@ class RemoteTestSession(
     }
 
     /** Remaining time while active (for the UI), else null. */
-    fun remainingMs(): Long? = if (isActive()) active?.let { (it.untilMs - nowMs()).coerceAtLeast(0) } else null
+    @Synchronized fun remainingMs(): Long? = if (isActive()) active?.let { (it.untilMs - nowMs()).coerceAtLeast(0) } else null
 
     companion object {
         /** Upper bound of one test session (stopped-vehicle acceptance). */

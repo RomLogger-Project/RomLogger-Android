@@ -86,10 +86,15 @@ class RemoteCommandProcessor(
         if (!enabled()) return PollOutcome.NotConfigured(DISABLED_REASON)
         recoverInterrupted()
         val cfg = configured() ?: return PollOutcome.NotConfigured("device_not_provisioned")
+        reportFailure = null
         flushReports(cfg)
         // S5: while an earlier report is still undelivered (e.g. waiting for the new profile's
         // registration) the device state is not settled on the Server: do not take a new lease.
-        if (journal.pendingReports().isNotEmpty()) return PollOutcome.ReportsPending
+        // A delivery error (network/5xx/429) is surfaced so the poll scheduler backs off.
+        if (journal.pendingReports().isNotEmpty()) {
+            return reportFailure?.let { PollOutcome.ReportsPending(failed = true, retryAfterSec = it) }
+                ?: PollOutcome.ReportsPending(failed = false, retryAfterSec = null)
+        }
         val snap = journal.reconcileSnapshot()
         val revision: String
         // With apply enabled, a lease is only accepted after an `aligned` reconcile; re-send the
@@ -98,7 +103,12 @@ class RemoteCommandProcessor(
         if (snap == null || !snap.acknowledged || snap.fingerprint != fingerprint(buildReconcile(cfg, "", "")) ||
             (applyEnabled && journal.lastReconcileStatus != "aligned")) {
             when (val r = sendReconcile(cfg)) {
-                is ReconcileOutcome.Ok -> revision = r.clientStateRevision
+                is ReconcileOutcome.Ok -> {
+                    // S5: a lease must only be taken in a settled (aligned) state when apply is
+                    // enabled; otherwise the precheck would reject (and use up) an approved command.
+                    if (applyEnabled && r.status != "aligned") return PollOutcome.NotAligned(r.status.take(32))
+                    revision = r.clientStateRevision
+                }
                 is ReconcileOutcome.Failed -> return PollOutcome.ReconcileFailed(r.reason, r.retryAfterSec)
                 is ReconcileOutcome.NotConfigured -> return PollOutcome.NotConfigured(r.reason)
             }
@@ -109,7 +119,7 @@ class RemoteCommandProcessor(
             deviceId = cfg.deviceId, vehicleId = cfg.vehicleId,
             currentPlanRevisionId = claimPlanRevision(),
             clientStateRevision = revision,
-            appliedPlanRevisionId = if (features.appliedPlanRevisionInClaim) journal.appliedPlanRevisionId?.takeIf { isUuid(it) } else null))
+            appliedPlanRevisionId = if (features.appliedPlanRevisionInClaim) appliedPlanInEffect() else null))
         val lease = when (claim) {
             is ApiResult.Ok -> claim.body.command
                 ?: return PollOutcome.NoCommand
@@ -127,8 +137,15 @@ class RemoteCommandProcessor(
     private fun claimPlanRevision(): String? =
         // #146 candidate: the applied plan travels in its own field, so this keeps the approved-scope meaning.
         if (features.appliedPlanRevisionInClaim) journal.currentPlanRevisionId
-        else if (handlers[RemoteActions.APPLY_MEASUREMENT_PLAN]?.enabled == true) journal.appliedPlanRevisionId?.takeIf { isUuid(it) }
+        else if (handlers[RemoteActions.APPLY_MEASUREMENT_PLAN]?.enabled == true) appliedPlanInEffect()
         else journal.currentPlanRevisionId
+
+    /** Applied plan actually in effect (S5: not a plan of an earlier run or a replaced profile). */
+    private fun appliedPlanInEffect(): String? {
+        val h = handlers[RemoteActions.APPLY_MEASUREMENT_PLAN]
+        val p = if (h is ApplyMeasurementPlanHandler) h.currentAppliedPlan() else journal.appliedPlanRevisionId
+        return p?.takeIf { isUuid(it) }
+    }
 
     /** Local user decision: stop listing an `unknown` entry in reconcile (never re-executes it). */
     @Synchronized
@@ -264,6 +281,9 @@ class RemoteCommandProcessor(
     // ---------------------------------------------------------------- reports
 
     /** Sends pending reports in order; stops at the first retryable failure to keep order. */
+    /** Retry-After (or -1) of the last report delivery error in this poll; null = none. */
+    private var reportFailure: Long? = null
+
     private fun flushReports(cfg: Cfg) {
         for (r in journal.pendingReports()) {
             if (!sendReport(cfg, r)) return
@@ -293,10 +313,10 @@ class RemoteCommandProcessor(
                 // Permanent for this report (state conflict, unknown command, invalid body):
                 // keep the local record, stop retrying, continue with later reports.
                 404, 409, 422 -> { journal.markReportUndeliverable(r.reportId, describe(res)); true }
-                else -> { journal.recordReportFailure(r.reportId, describe(res)); false }
+                else -> { journal.recordReportFailure(r.reportId, describe(res)); reportFailure = res.retryAfterSec ?: -1; false }
                 }
             }
-            else -> { journal.recordReportFailure(r.reportId, describe(res)); false }
+            else -> { journal.recordReportFailure(r.reportId, describe(res)); reportFailure = -1; false }
         }
     }
 

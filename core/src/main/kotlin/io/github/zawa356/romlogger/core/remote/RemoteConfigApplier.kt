@@ -122,6 +122,12 @@ class ApplyMeasurementPlanHandler(
     private val sessionEnabled: () -> Boolean = { false },
     /** S5: extra device precondition right before acceptance and application; a reject reason or null. */
     private val environmentCheck: () -> String? = { null },
+    /**
+     * S5: current run. When set, "already applied" is tracked per run: a new run starts on the
+     * device's own profile, so the same plan can be applied again by a NEW approved command
+     * (still never twice in one run, never the same command twice). null = global (S4-A3).
+     */
+    private val currentRunId: () -> String? = { null },
 ) : CommandHandler {
     private val flagEnabled = flags.applyMeasurementPlan
     override val enabled: Boolean get() = flagEnabled || sessionEnabled()
@@ -140,7 +146,7 @@ class ApplyMeasurementPlanHandler(
         // No remote change before the Server state is known (aligned reconcile).
         if (journal.lastReconcileStatus != "aligned") return "server_state_not_aligned"
         environmentCheck()?.let { return it }
-        if (lease.planRevisionId == journal.appliedPlanRevisionId) return "plan_already_current"
+        if (lease.planRevisionId == currentAppliedPlan()) return "plan_already_current"
         if (isApplied(lease.planRevisionId)) return "plan_already_applied"
         val raw = planPayload(lease) ?: return "plan_payload_missing"
         val plan = try { MeasurementPlanJson.decode(raw) } catch (e: IllegalArgumentException) { return "plan_malformed" }
@@ -175,7 +181,19 @@ class ApplyMeasurementPlanHandler(
 
     private fun isApplied(planRevisionId: String) = journal.meta(appliedKey(planRevisionId)) != null
 
-    private fun appliedKey(planRevisionId: String) = "applied_plan:$planRevisionId"
+    private fun appliedKey(planRevisionId: String) =
+        "applied_plan:" + (currentRunId()?.let { "$it:" } ?: "") + planRevisionId
+
+    /**
+     * The applied plan that is actually in effect now: applied (in this run when run-scoped) and
+     * its profile revision is the active one. null after a new run or a local profile change, so
+     * the claim never reports a plan the device is not running.
+     */
+    fun currentAppliedPlan(): String? {
+        val plan = journal.appliedPlanRevisionId ?: return null
+        val target = journal.meta(appliedKey(plan)) ?: return null
+        return plan.takeIf { switcher.activeRevision()?.profileRevisionId == target }
+    }
 }
 
 /**

@@ -34,7 +34,19 @@
 | Server の application=verified（CLI ポーリング 0.5〜1 秒刻み） | 2,648 ms | 2,914 ms | 4,761 ms |
 
   目標 10 秒に対し最大 2.0 秒（記録開始）。Server 側の verified 反映は新 profile の登録（テレメトリ）後の report 送達を含む。t0 は CLI プロセス終了時刻のため、配送可能になった実時刻より最大でプロセス終了分だけ遅い（測定値は過小側）。実車・本番の遅延、通信断・ECU 不応答時は未検証で、10 秒の保証ではない。
+- 独立レビュー（pr-review-toolkit code-reviewer、P0 なし）の P1×3・P2 修正後に再測定（9 回）: 記録開始 最小 102 / 中央値 443 / 最大 1,993 ms、端末 verified 最大 2,064 ms、Server verified ≦ 4,756 ms。S4-A3 既存 E2E・同期 E2E も PASS。`LiveEnrollmentTest` は HTTPS の 2 本目の Server が必要で今回は skip（S5 で登録経路は未変更）。後片付け: uvicorn 停止、`rl_live_*` DB 0、state 削除を確認。
 - 初回測定で発見・修正: 連続適用時、前回の verified report が profile 登録待ちのまま reconcile=action_required となり、次の lease を `server_state_not_aligned` で拒否していた → 上表「連続適用の保護」で修正し 9 回連続 PASS。
+
+## 独立レビュー（2026-12-21）の指摘と対応
+
+| 指摘 | 対応 |
+| --- | --- |
+| P1 apply 有効時、reconcile が aligned でなくても claim し、承認済み command を `server_state_not_aligned` で使い切る | aligned でなければ claim しない（`PollOutcome.NotAligned`、バックオフ対象） |
+| P1 適用済み計画の記録が run をまたいで残る（新 run で同じ計画を再承認しても拒否、claim が実行していない計画を報告） | 適用済みを run 単位で記録し、「現在有効」は適用時の revision が実際に記録中のときだけ（`currentAppliedPlan()`）。同一 run 内の二重適用・同一 command の再実行は従来どおり拒否 |
+| P1 report 送達エラー時に `ReportsPending` がバックオフを解除（2 秒ごとに再送、Retry-After 無視） | 送達エラーを `ReportsPending(failed=true, retryAfterSec)` で返し、スケジューラがバックオフ／Retry-After。profile 登録待ちはバックオフしない |
+| P2 `RemoteTestSession.isActive()` が非同期で有効化直後を消しうる | `@Synchronized` |
+| P2 試験開始の拒否理由が無表示 | Toast で表示（記録中のみ開始できます 等） |
+| P2 `resolved_commands` の state 未使用 | 現状はローカル終結のみ（安全側）。#144 確定契約で照合 |
 
 ## 契約待ち・未完了
 

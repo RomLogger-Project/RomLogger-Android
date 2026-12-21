@@ -136,8 +136,14 @@ sealed class PollOutcome {
     data class ReconcileFailed(val reason: String, val retryAfterSec: Long? = null) : PollOutcome()
     data class ClaimFailed(val reason: String, val retryAfterSec: Long? = null) : PollOutcome()
     object NoCommand : PollOutcome()
-    /** S5: earlier reports are still undelivered; no new lease is taken until they are. */
-    object ReportsPending : PollOutcome()
+    /**
+     * S5: earlier reports are still undelivered; no new lease is taken until they are.
+     * [failed] = a delivery error (back off; [retryAfterSec] when the Server sent one), false =
+     * waiting for the profile registration (no backoff).
+     */
+    data class ReportsPending(val failed: Boolean, val retryAfterSec: Long?) : PollOutcome()
+    /** S5: apply enabled and the reconcile answer is not `aligned`: no claim (retried with backoff). */
+    data class NotAligned(val status: String) : PollOutcome()
     /** Redelivered command already in the journal: not executed again, last report re-sent. */
     data class Duplicate(val commandId: String, val state: CommandState) : PollOutcome()
     data class Processed(val commandId: String, val state: CommandState, val reason: String?) : PollOutcome()

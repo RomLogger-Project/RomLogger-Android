@@ -147,7 +147,13 @@ class MainActivity : ComponentActivity() {
                     onSetGnssUpload = { graph.setGnssUpload(it) },
                     onSetDeviceSensorMode = { graph.setDeviceSensorMode(it) },
                     onRemoteTestSession = { on ->
-                        if (on) graph.remoteTestSession.enableByOwner() else graph.remoteTestSession.end()
+                        val msg = if (!on) { graph.remoteTestSession.end(); "遠隔計測変更の試験を終了しました" }
+                        else when (val r = graph.remoteTestSession.enableByOwner()) {
+                            is io.github.zawa356.romlogger.core.remote.RemoteTestSession.EnableResult.Enabled -> "遠隔計測変更の試験を開始しました（この記録のみ）"
+                            is io.github.zawa356.romlogger.core.remote.RemoteTestSession.EnableResult.Refused ->
+                                if (r.reason == "not_logging") "記録中のみ開始できます" else "このビルドでは利用できません"
+                        }
+                        android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
                     },
                 ),
                 enrollment = enrollmentUi,
