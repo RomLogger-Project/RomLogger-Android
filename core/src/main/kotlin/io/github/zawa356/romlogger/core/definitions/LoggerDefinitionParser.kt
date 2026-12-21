@@ -108,6 +108,9 @@ class LoggerDefinitionParser(private val limits: DefinitionLimits = DefinitionLi
         if (start >= bytes.size || bytes[start] != '<'.code.toByte()) {
             throw DefinitionParseException("definition must start with '<' (UTF-8)")
         }
+        // A NUL byte means UTF-16/32 without BOM (or binary): the ASCII scan below could not see
+        // DOCTYPE/ENTITY there, so such input is refused outright.
+        if (bytes.any { it == 0.toByte() }) throw DefinitionParseException("only UTF-8 definitions are supported")
         // ASCII-compatible scan: a DOCTYPE/ENTITY declaration has the same bytes in UTF-8.
         val text = String(bytes, Charsets.ISO_8859_1)
         if (ENTITY_RE.containsMatchIn(text)) throw DefinitionParseException("ENTITY declarations are not allowed")
@@ -172,19 +175,27 @@ class LoggerDefinitionParser(private val limits: DefinitionLimits = DefinitionLi
             for (p in children(protocolsEl, "protocol")) {
                 val pid = requiredAttr(p, "id")
                 if (protocols.any { it.id == pid }) throw DefinitionParseException("duplicate protocol $pid")
-                val seen = HashSet<String>()
-                var count = 0
+                val parsed = ArrayList<DefinedParameter>()
+                var entries = 0
                 // One unusable entry (unknown attribute shape, limits) must not make the owner's
                 // whole definition unusable: it is skipped and counted; structure errors stay fatal.
                 for (container in children(p, "parameters")) for (el in children(container, "parameter")) {
-                    try { params += parameter(el, pid, DefinedParameterKind.STANDARD, seen); count++ } catch (e: DefinitionParseException) { skipped++ }
-                    checkCount(params.size + skipped)
+                    try { parsed += parameter(el, pid, DefinedParameterKind.STANDARD) } catch (e: DefinitionParseException) { skipped++ }
+                    entries++
+                    checkCount(params.size + entries)
                 }
                 for (container in children(p, "ecuparams")) for (el in children(container, "ecuparam")) {
-                    try { params += parameter(el, pid, DefinedParameterKind.ECU_SPECIFIC, seen); count++ } catch (e: DefinitionParseException) { skipped++ }
-                    checkCount(params.size + skipped)
+                    try { parsed += parameter(el, pid, DefinedParameterKind.ECU_SPECIFIC) } catch (e: DefinitionParseException) { skipped++ }
+                    entries++
+                    checkCount(params.size + entries)
                 }
-                protocols += DefinedProtocol(pid, count)
+                // An ID defined twice in one protocol is ambiguous: neither entry is used (never
+                // silently pick one), each is counted as skipped.
+                val dup = parsed.groupingBy { it.id }.eachCount().filterValues { it > 1 }.keys
+                val usable = parsed.filter { it.id !in dup }
+                skipped += parsed.size - usable.size
+                params += usable
+                protocols += DefinedProtocol(pid, usable.size)
             }
         }
         if (protocols.isEmpty()) throw DefinitionParseException("no <protocol> found")
@@ -195,10 +206,9 @@ class LoggerDefinitionParser(private val limits: DefinitionLimits = DefinitionLi
         if (n > limits.maxParameters) throw DefinitionParseException("more than ${limits.maxParameters} parameters")
     }
 
-    private fun parameter(el: Element, protocolId: String, kind: DefinedParameterKind, seen: MutableSet<String>): DefinedParameter {
+    private fun parameter(el: Element, protocolId: String, kind: DefinedParameterKind): DefinedParameter {
         val id = requiredAttr(el, "id")
         if (!ID_RE.matches(id)) throw DefinitionParseException("invalid parameter id")
-        if (!seen.add(id)) throw DefinitionParseException("duplicate parameter id $id in $protocolId")
         val name = requiredAttr(el, "name")
         val desc = textAttr(el, "desc")
 

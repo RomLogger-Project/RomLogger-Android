@@ -147,10 +147,11 @@ private fun FieldScreen(c: FieldTestController, onPick: () -> Unit, onOpenSettin
 
             Text("4. 遠隔計測変更（任意・記録中のみ・この記録だけ最大 60 分）", fontWeight = FontWeight.Bold)
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Button(onClick = { c.setRemoteTest(true) }, enabled = s.running && s.serverConfigured && s.remoteRemainingMs == null) { Text("遠隔試験を開始") }
+                Button(onClick = { c.setRemoteTest(true) }, enabled = s.running && s.serverConfigured && s.basicReadOk && s.remoteRemainingMs == null) { Text("遠隔試験を開始") }
                 Button(onClick = { c.setRemoteTest(false) }, enabled = s.remoteRemainingMs != null) { Text("遠隔試験を終了") }
                 Text(s.remoteRemainingMs?.let { "遠隔試験中 残り ${it / 60_000} 分" } ?: "遠隔試験 OFF", style = MaterialTheme.typography.bodySmall)
             }
+            if (s.running && !s.basicReadOk) Text("基本読取で値を受信してから開始できます", style = MaterialTheme.typography.bodySmall)
             Button(onClick = onOpenSettings, enabled = !s.running) { Text("設定・Server 登録を開く") }
         }
     }

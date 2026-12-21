@@ -210,6 +210,7 @@ class FieldVehicleTestTest {
         first.open().close()
         assertFailsWith<VehicleSafetyRefusedException> { first.open() } // reconnect of the old source
         val ticket = assertNotNull(a.grantReopen())
+        ticket.confirmPreviousLinkHealthy()
         val second = FieldVehicleTransportFactory(a, clock, reopenTicket = ticket) { opens++; vehicle() }
         second.open().close()
         assertFailsWith<VehicleSafetyRefusedException> { second.open() } // ticket is single use
@@ -225,8 +226,41 @@ class FieldVehicleTestTest {
         val a = auth()
         FieldVehicleTransportFactory(a, clock) { vehicle() }.open().close()
         val d = vehicle(130)
-        assertFailsWith<VehicleSafetyRefusedException> { FieldVehicleTransportFactory(a, clock, reopenTicket = a.grantReopen()) { d }.open() }
+        val ticket = assertNotNull(a.grantReopen()).also { it.confirmPreviousLinkHealthy() }
+        assertFailsWith<VehicleSafetyRefusedException> { FieldVehicleTransportFactory(a, clock, reopenTicket = ticket) { d }.open() }
         assertTrue(d.lines.none { it.startsWith("ato") })
+    }
+
+    @Test fun reopenIsRefusedWhenThePreviousLinkWasNotConfirmedHealthy() {
+        val a = auth()
+        FieldVehicleTransportFactory(a, clock) { vehicle() }.open().close()
+        var opens = 0
+        // The switch found the old link already failed: the ticket is never activated.
+        val ticket = assertNotNull(a.grantReopen())
+        assertFailsWith<VehicleSafetyRefusedException> { FieldVehicleTransportFactory(a, clock, reopenTicket = ticket) { opens++; vehicle() }.open() }
+        assertEquals(0, opens, "refused before USB is touched")
+    }
+
+    @Test fun newLinkWaitsForThePreviousLinkToClose() {
+        val a = auth()
+        var opens = 0
+        val old = FieldVehicleTransportFactory(a, clock) { opens++; vehicle() }.open()
+        // Old transport still open (its async close has not run yet): the new source must not open the adapter.
+        val t1 = assertNotNull(a.grantReopen()).also { it.confirmPreviousLinkHealthy() }
+        val f1 = FieldVehicleTransportFactory(a, clock, reopenTicket = t1, handoverMs = 50) { opens++; vehicle() }
+        assertFailsWith<VehicleSafetyRefusedException> { f1.open() }
+        assertEquals("link_handover", f1.lastFailedStep)
+        assertEquals(1, opens)
+        // Once the old link is closed the hand-over succeeds (here with a fresh ticket of the same session).
+        old.close()
+        val t2 = assertNotNull(a.grantReopen()).also { it.confirmPreviousLinkHealthy() }
+        FieldVehicleTransportFactory(a, clock, reopenTicket = t2, handoverMs = 50) { opens++; vehicle() }.open().close()
+        assertEquals(2, opens)
+        // A failed open (USB error) releases the link too.
+        val t3 = assertNotNull(a.grantReopen()).also { it.confirmPreviousLinkHealthy() }
+        assertFailsWith<VehicleSafetyRefusedException> { FieldVehicleTransportFactory(a, clock, reopenTicket = t3, handoverMs = 50) { throw IOException("gone") }.open() }
+        val t4 = assertNotNull(a.grantReopen()).also { it.confirmPreviousLinkHealthy() }
+        FieldVehicleTransportFactory(a, clock, reopenTicket = t4, handoverMs = 50) { vehicle() }.open().close()
     }
 
     @Test fun adapterOnlyPathKeepsTheS3Pin16Rule() {

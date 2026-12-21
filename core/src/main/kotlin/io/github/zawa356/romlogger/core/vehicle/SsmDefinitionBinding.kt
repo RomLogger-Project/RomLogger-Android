@@ -121,6 +121,8 @@ object SsmDefinitionBinder {
 
     /** Unit names compared loosely: case, spaces, degree sign and "deg" prefix ignored. */
     fun unitsMatch(a: String, b: String): Boolean {
+        // A blank unit never matches anything (an unlabeled conversion is not assumed to be degrees).
+        if (a.isBlank() || b.isBlank()) return false
         fun n(x: String) = x.lowercase().replace("°", "").replace(" ", "").removePrefix("degrees").removePrefix("deg")
         return n(a) == n(b)
     }

@@ -67,6 +67,8 @@ data class FieldUiState(
     val serverConfigured: Boolean = false,
     /** Remaining time of the owner's remote test session, null when off. */
     val remoteRemainingMs: Long? = null,
+    /** The fixed-profile read delivered at least one value in this run (precondition for the remote test). */
+    val basicReadOk: Boolean = false,
 ) {
     val canStart: Boolean
         get() = !busy && !running && stationaryParked && ownerPresent && noOtherTool && adapterMatches &&
@@ -94,8 +96,46 @@ class FieldTestController(private val graph: AppGraph) {
     private var syncJob: Job? = null
     private val revisions = ProfileRevisionFactory(UuidGenerator, SystemClock)
     private var source: AcquisitionSource? = null
-    private var watch: Job? = null
     private var deviceName: String? = null
+    /** Run of the field session (remote switches are refused for any other run). */
+    @Volatile private var fieldRunId: String? = null
+
+    /**
+     * Link bookkeeping. [linkLock] is a leaf lock (never held while taking another): the session
+     * calls [Link.started]/[Link.stopping] under its own locks, so they must not take this
+     * controller's monitor.
+     */
+    private val linkLock = Any()
+    @Volatile private var current: Link? = null
+    private var pendingTicket: ReopenTicket? = null
+    private val watches = ArrayList<Job>()
+
+    /** One ECU source (one K-line open) of the field session. */
+    private inner class Link(val ssm: SsmEcuSource, val factory: FieldVehicleTransportFactory, val ids: List<String>) {
+        @Volatile var stopped = false
+
+        /** The session started this source: it is now the session's link (first start or a remote switch). */
+        fun started() {
+            synchronized(linkLock) { current = this }
+            val byId = mappings.associateBy { it.standard.parameterId }
+            _state.update { st -> st.copy(selected = ids, values = ids.map { id -> FieldValue(byId[id]?.standard?.name ?: id, byId[id]?.unit ?: "", null, "未取得") }) }
+        }
+
+        /**
+         * The session stops this source (stop, or a remote switch before starting the new one).
+         * Only a link that is still reading (RUNNING) at that moment lets the pending reopen
+         * ticket of a switch become usable; a link that already failed never leads to a reopen.
+         */
+        fun stopping() {
+            val healthy = ssm.state.value.status == SourceStatus.RUNNING
+            stopped = true
+            synchronized(linkLock) {
+                val t = pendingTicket
+                pendingTicket = null
+                if (t != null && healthy && current === this) t.confirmPreviousLinkHealthy()
+            }
+        }
+    }
 
     private fun openPort(): UsbDevice? = usb.deviceList.values.firstOrNull {
         UsbAdapterCatalog.classify(it.vendorId, it.productId) == VehicleAdapterKind.OPENPORT2
@@ -206,10 +246,12 @@ class FieldTestController(private val graph: AppGraph) {
         val bindings = try { ecuBindings(def, profile.ecuParameters, null) } catch (e: IllegalStateException) {
             arming.disarm(); _state.update { it.copy(message = e.message) }; return
         }
-        _state.update { it.copy(running = true, message = null, sourceLine = "接続中…") }
+        _state.update { it.copy(running = true, basicReadOk = false, message = null, sourceLine = "接続中…") }
         // Remote switches (owner session only) bind through the same definition and authorization.
         graph.externalSourceBindings = { p, _ -> remoteBindings(p) }
+        graph.externalDefinitionFingerprint = def.fingerprint
         graph.session.start(rev, bindings)
+        fieldRunId = graph.session.snapshot.value.runId
         startSyncLoop()
     }
 
@@ -225,7 +267,7 @@ class FieldTestController(private val graph: AppGraph) {
      */
     private fun ecuBindings(def: LoggerDefinition, ids: List<String>, ticket: ReopenTicket?): List<SourceBinding> {
         val auth = authorization ?: throw IllegalStateException("認可がありません")
-        if (ids.isEmpty()) return emptyList()
+        if (ids.isEmpty()) throw IllegalStateException("ECU 項目がありません")
         if (ids.size > FieldVehicleLimits.MAX_PARAMETERS) throw IllegalStateException("ECU 項目は ${FieldVehicleLimits.MAX_PARAMETERS} 個までです")
         val binding = FieldSsmVocabulary.bind(def, mappings, ids)
         if (binding.addresses.isEmpty()) {
@@ -240,12 +282,14 @@ class FieldTestController(private val graph: AppGraph) {
             // refusal is reported promptly.
             SsmEcuSourceConfig(reconnectDelayMs = 200, maxTargetHz = FieldVehicleLimits.TARGET_HZ),
             Provenance.MEASURED)
+        val link = Link(ssm, factory, ids)
         val byId = mappings.associateBy { it.standard.parameterId }
-        val observed = ObservingSource(ssm) { o -> onObservation(o, ids, byId) }
-        _state.update { st -> st.copy(selected = ids, values = ids.map { id -> FieldValue(byId[id]?.standard?.name ?: id, byId[id]?.unit ?: "", null, "未取得") }) }
-        watch?.cancel()
-        watch = scope.launch {
+        val observed = LinkSource(link) { o -> onObservation(o, ids, byId) }
+        // Each link is watched until it is stopped by the session; a failure of the current link
+        // stops the whole field session (no reconnect).
+        val w = scope.launch {
             ssm.state.collect { st ->
+                if (link.stopped || current !== link) return@collect
                 _state.update { it.copy(sourceLine = "${st.status}${st.detail?.let { d -> " — $d" } ?: ""}") }
                 if (st.status in STOP_ON) {
                     val step = factory.lastFailedStep?.let { f -> "（失敗段階 $f）" } ?: ""
@@ -253,16 +297,28 @@ class FieldTestController(private val graph: AppGraph) {
                 }
             }
         }
+        synchronized(linkLock) { watches += w }
         source = observed
         return listOf(SourceBinding(observed, AcquisitionRequest(ids, FieldVehicleLimits.TARGET_HZ)))
     }
 
-    /** Remote plan switch (called by the remote runtime right before the session switches). */
+    /**
+     * Remote plan switch (called by the remote runtime right before the session switches). Refused
+     * unless this field run is still the session's run and its current link is reading (RUNNING):
+     * a switch never re-opens a link that has failed.
+     */
+    @Synchronized
     private fun remoteBindings(p: MeasurementProfile): List<SourceBinding> {
         val def = definition ?: throw IllegalStateException("no definition")
         if (p.gnssEnabled || p.imuEnabled) throw IllegalArgumentException("field session reads ECU parameters only")
+        val run = fieldRunId
+        if (run == null || graph.session.snapshot.value.runId != run) throw IllegalStateException("not the field session's run")
+        val link = current ?: throw IllegalStateException("field link not started")
+        if (link.stopped || link.ssm.state.value.status != SourceStatus.RUNNING) throw IllegalStateException("field link is not reading")
         val ticket = authorization?.grantReopen() ?: throw IllegalStateException("field session not active")
-        return ecuBindings(def, p.ecuParameters, ticket)
+        val bindings = ecuBindings(def, p.ecuParameters, ticket)
+        synchronized(linkLock) { pendingTicket = ticket }
+        return bindings
     }
 
     /** Sync (telemetry, status, remote claim) while the field session runs, only with an enrolled Server. */
@@ -283,6 +339,10 @@ class FieldTestController(private val graph: AppGraph) {
         if (!on) { graph.remoteTestSession.end(); _state.update { it.copy(remoteRemainingMs = null, message = "遠隔試験を終了しました") }; return }
         if (!_state.value.running) { _state.update { it.copy(message = "遠隔試験は記録中のみ開始できます") }; return }
         if (graph.connectionScope() == null) { _state.update { it.copy(message = "Server が登録されていません") }; return }
+        val link = current
+        if (!_state.value.basicReadOk || link == null || link.ssm.state.value.status != SourceStatus.RUNNING) {
+            _state.update { it.copy(message = "基本読取で値を受信できていないため、遠隔試験は開始できません") }; return
+        }
         val msg = when (val r = graph.remoteTestSession.enableByOwner()) {
             is io.github.zawa356.romlogger.core.remote.RemoteTestSession.EnableResult.Enabled -> "遠隔試験を開始しました（この記録のみ、最大 60 分）"
             is io.github.zawa356.romlogger.core.remote.RemoteTestSession.EnableResult.Refused -> "遠隔試験を開始できません: ${r.reason}"
@@ -296,7 +356,7 @@ class FieldTestController(private val graph: AppGraph) {
         val values = o.values.associateBy { it.parameterId }
         val missing = o.missing.associateBy { it.parameterId }
         _state.update { s ->
-            if (s.selected != ids) s else s.copy(values = ids.map { id ->
+            if (s.selected != ids) s else s.copy(basicReadOk = s.basicReadOk || o.values.any { it.value != null }, values = ids.map { id ->
                 val m = byId[id]
                 FieldValue(m?.standard?.name ?: id, m?.unit ?: "", values[id]?.value, if (id in values) null else missing[id]?.reason ?: "未取得")
             })
@@ -310,13 +370,18 @@ class FieldTestController(private val graph: AppGraph) {
         authorization = null
         graph.remoteTestSession.end()
         graph.externalSourceBindings = null
+        graph.externalDefinitionFingerprint = null
+        fieldRunId = null
         syncJob?.cancel(); syncJob = null
         val wasRunning = source != null
         source = null
-        watch?.cancel(); watch = null
         if (wasRunning) graph.session.stop()
+        synchronized(linkLock) {
+            watches.forEach { it.cancel() }; watches.clear()
+            current = null; pendingTicket = null
+        }
         _state.update {
-            it.copy(running = false, sourceLine = "停止中", stationaryParked = false, ownerPresent = false,
+            it.copy(running = false, basicReadOk = false, sourceLine = "停止中", stationaryParked = false, ownerPresent = false,
                 noOtherTool = false, adapterMatches = false, message = reason ?: it.message)
         }
     }
@@ -327,9 +392,16 @@ class FieldTestController(private val graph: AppGraph) {
         stop("アダプターが外されたため停止しました")
     }
 
-    private class ObservingSource(private val inner: AcquisitionSource, private val tap: (RawObservation) -> Unit) : AcquisitionSource by inner {
-        override fun start(request: AcquisitionRequest, sink: io.github.zawa356.romlogger.core.acquisition.ObservationSink) =
-            inner.start(request) { o -> runCatching { tap(o) }; sink.onObservation(o) }
+    private class LinkSource(private val link: Link, private val tap: (RawObservation) -> Unit) : AcquisitionSource by link.ssm {
+        override fun start(request: AcquisitionRequest, sink: io.github.zawa356.romlogger.core.acquisition.ObservationSink) {
+            link.started()
+            link.ssm.start(request) { o -> runCatching { tap(o) }; sink.onObservation(o) }
+        }
+
+        override fun stop() {
+            link.stopping()
+            link.ssm.stop()
+        }
     }
 
     companion object {

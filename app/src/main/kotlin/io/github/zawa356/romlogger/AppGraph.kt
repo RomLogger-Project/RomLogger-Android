@@ -212,11 +212,6 @@ class AppGraph(context: Context) {
 
     @Volatile var loggingStoppedByUser: Boolean = false
 
-    /**
-     * S5-A1: owner-enabled remote measurement test session. Only a build with
-     * [RemoteCommandPolicy.REMOTE_TEST_SESSION_ALLOWED] (none of the standard builds) can enable
-     * it, from the device UI, for the current run only.
-     */
     /** Server wire extensions: M3 (Server #147, Wire v1.3) in the Field Test build, LEGACY otherwise. */
     private val contractFeatures =
         if (VariantPolicy.REMOTE_CONTRACT_M3) io.github.zawa356.romlogger.core.remote.RemoteContractFeatures.M3
@@ -228,6 +223,14 @@ class AppGraph(context: Context) {
      */
     @Volatile var externalSourceBindings: ((MeasurementProfile, ProfileRevision) -> List<SourceBinding>)? = null
 
+    /** Fingerprint of the owner's definition XML while a field session runs (recorded in remote revisions). */
+    @Volatile var externalDefinitionFingerprint: String? = null
+
+    /**
+     * S5-A1: owner-enabled remote measurement test session. Only a build with
+     * [RemoteCommandPolicy.REMOTE_TEST_SESSION_ALLOWED] (none of the standard builds) can enable
+     * it, from the device UI, for the current run only.
+     */
     val remoteTestSession: RemoteTestSession by lazy {
         // S4-B: true only in the integrated Field Test build (VariantPolicy of src/fieldTest).
         RemoteTestSession(RemoteCommandPolicy.REMOTE_TEST_SESSION_ALLOWED || VariantPolicy.REMOTE_TEST_SESSION_ALLOWED, SystemClock::nowMs, {
@@ -249,7 +252,7 @@ class AppGraph(context: Context) {
             spool = spool,
             translator = MeasurementPlanTranslator(StandardParameterCatalog),
             revisions = revisionFactory,
-            definitionFingerprint = { definitionFingerprint },
+            definitionFingerprint = { externalDefinitionFingerprint ?: definitionFingerprint },
             // A field vehicle session supplies its own (definition-bound) ECU source; else the product sources.
             bindings = { p, r -> externalSourceBindings?.invoke(p, r) ?: sourcesFor(r, p) },
             scope = { settings.settings.value.let { it.deviceId to it.vehicleId } },

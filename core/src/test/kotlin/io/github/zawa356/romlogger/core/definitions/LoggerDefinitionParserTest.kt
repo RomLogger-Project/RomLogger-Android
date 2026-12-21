@@ -125,6 +125,9 @@ class LoggerDefinitionParserTest {
         val utf16 = "\uFEFF<logger/>".toByteArray(Charsets.UTF_16)
         assertFailsWith<DefinitionParseException> { LoggerDefinitionParser().parse(utf16.inputStream()) }
         assertFailsWith<DefinitionParseException> { parse("<?xml version=\"1.0\" encoding=\"UTF-7\"?><logger/>") }
+        // UTF-16 without BOM starts with '<' 0x00: refused (the ASCII DOCTYPE/ENTITY scan cannot see it).
+        val noBom = "<logger/>".toByteArray(Charsets.UTF_16LE)
+        assertFailsWith<DefinitionParseException> { LoggerDefinitionParser().parse(noBom.inputStream()) }
     }
 
     @Test fun enforcesSizeAndCountLimits() {
@@ -158,9 +161,14 @@ class LoggerDefinitionParserTest {
             assertTrue(d.parameters.isEmpty(), what)
             assertEquals(1, d.skippedParameters, what)
         }
+        // A duplicate ID is ambiguous: neither entry is used (never silently the first one).
         val dup = parse(doc(p.format("<address>0x01</address>"), p.format("<address>0x02</address>")))
-        assertEquals(1, dup.parameters.size)
-        assertEquals(1, dup.skippedParameters)
+        assertTrue(dup.parameters.isEmpty())
+        assertEquals(2, dup.skippedParameters)
+        // A broken first entry does not shadow a valid second entry with the same ID.
+        val fixed = parse(doc(p.format("<address>nothex</address>"), p.format("<address>0x02</address>")))
+        assertEquals(0x02L, fixed.parameters.single().addresses.single().address)
+        assertEquals(1, fixed.skippedParameters)
         val e = parse("<logger><protocols><protocol id=\"P\"><ecuparams><ecuparam id=\"E\" name=\"e\"><conversions><conversion units=\"u\" expr=\"x\"/></conversions></ecuparam></ecuparams></protocol></protocols></logger>")
         assertEquals(1, e.skippedParameters, "ecuparam without ecu")
     }

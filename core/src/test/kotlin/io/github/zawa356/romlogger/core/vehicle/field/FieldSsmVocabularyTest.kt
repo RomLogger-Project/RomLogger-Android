@@ -3,7 +3,9 @@ package io.github.zawa356.romlogger.core.vehicle.field
 import io.github.zawa356.romlogger.core.definitions.LoggerDefinitionParser
 import io.github.zawa356.romlogger.core.vehicle.EcuParameterSupport
 import kotlin.test.Test
+import io.github.zawa356.romlogger.core.vehicle.SsmDefinitionBinder
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -22,6 +24,14 @@ class FieldSsmVocabularyTest {
           <conversions><conversion units="C" expr="x-40"/></conversions></parameter>
         </parameters></protocol></protocols></logger>"""
     private val def = LoggerDefinitionParser().parse(xml.byteInputStream())
+
+    @Test fun unitMatchingNormalizesDegreesButNeverMatchesBlank() {
+        assertTrue(SsmDefinitionBinder.unitsMatch("degrees", "°"))
+        assertTrue(SsmDefinitionBinder.unitsMatch("RPM", "rpm"))
+        assertFalse(SsmDefinitionBinder.unitsMatch("", "degrees"))
+        assertFalse(SsmDefinitionBinder.unitsMatch(" ", ""))
+        assertFalse(SsmDefinitionBinder.unitsMatch("kPa relative sea level", "kPa"))
+    }
 
     @Test fun mapsOnlyUniqueNameAndUnitMatches() {
         val m = FieldSsmVocabulary.map(def).associateBy { it.standard.parameterId }

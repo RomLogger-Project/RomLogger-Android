@@ -26,6 +26,7 @@ CI: `check-vehicle-gate.sh`（通常版、2定数を個別に必須）と `check
 
 ## 3. 送信境界と停止
 - `FieldVehicleTransportFactory.open()` は認可を 1 回だけ消費する。2 回目以降（`SsmEcuSource` の再接続：リンク断・init 失敗・ポーリング異常）は USB に触れる前に `VehicleSafetyRefusedException` → ソースは ERROR で停止。**自動再接続・自動再開で実車へ送らない**（S4-A 残課題 P3-4 の `open:atr16` 再接続ループもこの経路では起きない）。
+- 例外は §6 の遠隔切替だけ: 切替 1 回につき再オープン 1 回（`ReopenTicket`）。旧リンクが切替の時点で RUNNING（読取中）だった場合に限りチケットが有効になり、リンク断・異常の後には再オープンしない。
 - open 時に再識別し、firmware が確認時と一致しなければ拒否。open 直前に pin16 を再読取。
 - 送信は既存の読み取り allowlist（SSM 0xBF init / 0xA8 address read のみ）を二重に通る。書込み・FW 更新・リセット・DTC 消去のコマンドは OpenPort コマンド定義にも存在しない。
 - 停止条件: 「停止」、USB 抜去（ACTION_USB_DEVICE_DETACHED）、ソース ERROR/UNAVAILABLE、画面を閉じる（finish）、プロセス終了。いずれも認可を失効し確認チェックをリセット。再開には確認からやり直す。
@@ -34,9 +35,16 @@ CI: `check-vehicle-gate.sh`（通常版、2定数を個別に必須）と `check
 
 ## 4. 記録
 - 既存 `SessionManager` → `SqliteSpool` に profile `field-ssm-test`、provenance MEASURED で記録（合成の MOCK 記録とは別 run）。欠測は `values_missing`（ゼロ埋めなし）、画面は「欠測（理由）」。
-- field 版は Server に送らない。端末内 DB は field 版をアンインストールすると消える（必要ならアンインストール前に記録の扱いを決める）。
+- field 版に Server の既定設定はない。所有者が設定画面（field 画面の「設定・Server 登録を開く」）で Server を登録した場合だけ、記録中に 2 秒間隔で送信・状態報告・遠隔コマンド取得を行う。未登録ならローカル記録のみ。端末内 DB は field 版をアンインストールすると消える。
 
 ## 5. 制約・未検証
 - ECU 固有パラメータは init 後の ROM ID が要るため今回は選択不可（初回は標準 2 項目で十分）。
 - `ecubyteindex`/`ecubit` の解釈、K-line 4800bps の実 ECU 応答、BP5 での init は実車未検証。
-- 遠隔計測変更（S5-A）は未統合。統合時は「初期無効・所有者が停車中に当該セッションのみ有効化」を同じ認可モデルで追加する。
+- 遠隔切替の実車応答時間（承認から新プロファイル記録まで、目標 10 秒）は実車未検証。
+
+## 6. 遠隔計測変更（S5-A 統合、2026-12-21）
+- 既定 OFF。field 画面の「遠隔試験を開始」（所有者の操作）でのみ、その記録 1 回だけ最大 60 分有効（`RemoteTestSession.enableByOwner`）。Server・MCP・intent から有効化する経路はない。通常版は `REMOTE_TEST_SESSION_ALLOWED=false` のまま。
+- 開始条件: 記録中、Server 登録済み、基本読取で値を 1 回以上受信済み、現リンクが RUNNING。
+- Server 契約は M3（Wire v1.3、Server #147）。計画の語彙は標準パラメータ ID（`ecu.*`）で、利用者の定義 XML の SSM STANDARD パラメータに名前＋単位で一意に対応付けたものだけを読む（`FieldSsmVocabulary`）。GNSS/IMU を含む計画・3 項目以上・対応付けできない項目は拒否し、現在の記録はそのまま続く。
+- 切替の流れ: 遠隔 runtime → `AppGraph.externalSourceBindings`（field セッション中だけ設定）→ field 側で runId 一致・現リンク RUNNING を確認 → `ReopenTicket` 付きの新 source を作る → session が旧 source を停止（この時点で旧リンクが RUNNING ならチケット有効化）→ 新 source 開始。新 source は旧リンクの close（`atc3`/`ata`/USB close）完了を最大 5 秒待ってからアダプターを開く（セッション単位のリンクロック）。待ち切れなければ拒否してセッション停止。
+- 遠隔切替のリビジョンには利用者定義 XML の指紋（`externalDefinitionFingerprint`）を記録する。
