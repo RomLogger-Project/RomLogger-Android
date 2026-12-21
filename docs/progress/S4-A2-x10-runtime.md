@@ -8,7 +8,7 @@
 
 | 項目 | 変更 | 試験 |
 |---|---|---|
-| #31(1) OFF 保存失敗 | `RuntimePrefs.commitGnssUpload` を最大3回再試行（`commitWithRetry`）。失敗時の UI 文言を方向別に明示: OFF 失敗「今は送信しませんが、このままアプリを再起動すると位置情報の送信が再開します（OFFの間の記録は送信しません）」、ON 失敗「再起動するとOFFに戻ります」 | `RuntimePrefsRetryTest`（JVM）、`RuntimeUiComposeTest.failedGnss*`（Robolectric） |
+| #31(1) OFF 保存失敗 | `RuntimePrefs.commitGnssUpload` を最大3回再試行（`commitWithRetry`）。失敗時の UI 文言を方向別に明示: OFF 失敗「今は送信しませんが、このままアプリを再起動すると位置情報の送信が再開します（OFFの間の記録は送信しません）」、ON 失敗「再起動すると前回保存された設定（OFFの可能性があります）に戻ります」（統合時に統括が文言修正、レビュー P3-3） | `RuntimePrefsRetryTest`（JVM）、`RuntimeUiComposeTest.failedGnss*`（Robolectric） |
 | #31(2) 確定待ち中の停滞 | OFF 要求後・commit 未反映の間に GNSS だけの候補バッチになった場合、`GnssUploadGate.applyRequestedOff()` が commit と同じ spool 遷移（PENDING GNSS→LOCAL_ONLY、冪等）をロック内で前倒しし、`SyncEngine` はバッチを組み直す。ON 要求済みなら何もしない。永続化は従来どおり commit のみ | `GnssUploadToggleTest.requestedOffNotYetCommittedDoesNotStallOtherChannels`（修正前は FAIL を確認）、`applyRequestedOffDoesNothingOnceOnIsRequested` |
 | #23 時計基準 | `AndroidGnssSource` の `captured_at` を `Location.getTime()`（GNSS 時刻）から `Location.getElapsedRealtimeNanos()` → 端末時計換算（IMU の `toWallMs` と同じ規則）へ。stamp 無し(0)・未来値は配信時の端末時計 | `AndroidGnssSourceTest.capturedAt*`、`wallClockJumpShiftsGnssAndImuTogether`（端末時計 +90s ずれ、+1h 段差の決定的試験） |
 | 実測モード表示 | 既存実装のまま。試験追加のみ: 実測モードのメーターで SYNTHETIC/合成 が出ない、`実測`・`古い`・`未取得`・`ECU:非対応`・`GNSS:接続中`・`IMU:取得中` | `RuntimeUiComposeTest.measuredModeMeterShowsNoSyntheticBadgeAndMarksStaleAndMissing` |

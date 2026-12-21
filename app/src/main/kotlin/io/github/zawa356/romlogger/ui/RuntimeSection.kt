@@ -110,7 +110,7 @@ fun RuntimeSection(ui: RuntimeUi, callbacks: RuntimeCallbacks, modifier: Modifie
  */
 internal fun gnssUploadFailureText(requestedOn: Boolean): String =
     if (requestedOn) {
-        "位置情報の送信ONを保存できませんでした。今は送信しますが、アプリを再起動するとOFFに戻ります。もう一度ONにしてください。"
+        "位置情報の送信ONを保存できませんでした。今は送信しますが、アプリを再起動すると前回保存された設定（OFFの可能性があります）に戻ります。もう一度ONにしてください。"
     } else {
         "位置情報の送信OFFを保存できませんでした。今は送信しませんが、このままアプリを再起動すると" +
             "位置情報の送信が再開します（OFFの間の記録は送信しません）。もう一度OFFにしてください。"

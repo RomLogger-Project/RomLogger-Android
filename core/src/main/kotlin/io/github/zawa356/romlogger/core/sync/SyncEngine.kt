@@ -430,6 +430,7 @@ class SyncEngine(
                     }
                 }
                 if (code in PERMANENT_409) {
+                    if (!current(ctx)) return scopeChanged()
                     // #36: a conflict the Server will repeat forever for these records. Isolate them
                     // (kept locally, never deleted) instead of backing off, which would also stall
                     // every other run. RUN_CONFLICT concerns the whole run, so the batch is isolated

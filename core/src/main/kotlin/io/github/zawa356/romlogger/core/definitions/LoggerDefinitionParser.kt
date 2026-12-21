@@ -209,14 +209,14 @@ class LoggerDefinitionParser(private val limits: DefinitionLimits = DefinitionLi
         if (conversions.isEmpty()) throw DefinitionParseException("parameter $id has no conversion")
         if (conversions.size > limits.maxConversionsPerParameter) throw DefinitionParseException("too many conversions in $id")
 
-        val byteIndex = optAttr(el, "ecubyteindex")?.let {
-            it.trim().toIntOrNull()?.takeIf { n -> n in 0..MAX_ECU_BYTE_INDEX }
-                ?: throw DefinitionParseException("invalid ecubyteindex in $id")
-        }
-        val bit = optAttr(el, "ecubit")?.let {
-            it.trim().toIntOrNull()?.takeIf { n -> n in 0..7 } ?: throw DefinitionParseException("invalid ecubit in $id")
-        }
-        if ((byteIndex == null) != (bit == null)) throw DefinitionParseException("ecubyteindex and ecubit must come together in $id")
+        // Capability bits are auxiliary: a malformed or unpaired ecubyteindex/ecubit must not make
+        // the whole user-provided definition unusable. Treat it as "capability unknown"
+        // (both null -> POSSIBLY_SUPPORTED), never as verified or unsupported.
+        val rawByteIndex = optAttr(el, "ecubyteindex")?.trim()?.toIntOrNull()?.takeIf { n -> n in 0..MAX_ECU_BYTE_INDEX }
+        val rawBit = optAttr(el, "ecubit")?.trim()?.toIntOrNull()?.takeIf { n -> n in 0..7 }
+        val capabilityKnown = rawByteIndex != null && rawBit != null
+        val byteIndex = if (capabilityKnown) rawByteIndex else null
+        val bit = if (capabilityKnown) rawBit else null
 
         return DefinedParameter(id, protocolId, kind, name, desc, addresses, ecuAddresses, depends, conversions, byteIndex, bit)
     }

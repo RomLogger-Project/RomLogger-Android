@@ -91,7 +91,7 @@ class RuntimeUiComposeTest {
             RomLoggerTheme { RuntimeSection(RuntimeUi(gnssUpload = true, gnssUploadFailed = true), RuntimeCallbacks()) }
         }
         compose.onNodeWithText("位置情報の送信ONを保存できませんでした", substring = true).assertExists()
-        compose.onNodeWithText("再起動するとOFFに戻ります", substring = true).assertExists()
+        compose.onNodeWithText("再起動すると前回保存された設定", substring = true).assertExists()
     }
 
     @Test fun deviceSensorSwitchIsHiddenUnlessTheBuildAllowsIt() {

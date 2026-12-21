@@ -73,7 +73,7 @@ if [ "${LIVE_SIMULATED_PLAN_DELIVERY:-}" = 1 ]; then
   SERVER_ENV=(ROMLOGGER_ENABLE_COMMAND_CLAIM=true ROMLOGGER_ENABLE_SIMULATED_PLAN_DELIVERY=true)
   echo "simulated_plan_delivery=1" >> "$STATE/state"
 fi
-(cd "$STATE/server" && exec env "${SERVER_ENV[@]}" nohup "$VENV/bin/uvicorn" product_v1.api:app --host 127.0.0.1 --port "$PORT") \
+(cd "$STATE/server" && exec env ${SERVER_ENV[@]+"${SERVER_ENV[@]}"} nohup "$VENV/bin/uvicorn" product_v1.api:app --host 127.0.0.1 --port "$PORT") \
   > "$STATE/server.log" 2>&1 &
 echo "server_pid=$!" >> "$STATE/state"
 for _ in $(seq 1 60); do

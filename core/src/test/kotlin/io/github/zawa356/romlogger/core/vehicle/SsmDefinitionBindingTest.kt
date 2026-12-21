@@ -44,7 +44,10 @@ class SsmDefinitionBindingTest {
             <parameter id="A" name="a" $attrs><address>0x1</address><conversions><conversion units="u" expr="x"/></conversions></parameter>
             </parameters></protocol></protocols></logger>"""
         for (bad in listOf("""ecubyteindex="8"""", """ecubit="1"""", """ecubyteindex="8" ecubit="8"""", """ecubyteindex="-1" ecubit="0"""", """ecubyteindex="x" ecubit="0"""")) {
-            assertFailsWith<DefinitionParseException>(bad) { LoggerDefinitionParser().parse(xml(bad).byteInputStream()) }
+            // malformed/unpaired capability bits -> capability unknown, the definition still loads
+            val a = LoggerDefinitionParser().parse(xml(bad).byteInputStream()).find("SSM", "A")!!
+            assertNull(a.ecuByteIndex, bad)
+            assertNull(a.ecuBit, bad)
         }
     }
 
