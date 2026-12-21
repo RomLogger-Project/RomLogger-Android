@@ -1,20 +1,51 @@
 # S5-A 遠隔計測プロファイル変更の製品配線・模擬E2E — 台帳
 
-- 指示書: `docs/instructions/2026-12-21_S5_remote_plan_integration.md`（instructions/s5-remote-plan-integration 4603cee）
+- 指示書: `docs/instructions/2026-12-21_S5_remote_plan_integration.md`（instructions/s5-remote-plan-integration。更新 8f1d764「動く縦断経路優先・同一 Field Test APK」、追補「2 秒ポーリング・承認→記録 10 秒以内」を反映）
 - Issue: #60。Server 側 #144 / #145 / #146（RomRaiderServer instructions/m3-remote-plan-integration）
-- 統合 branch: `sprint/s5-remote-plan-integration`（基準 S4-A #59 HEAD `aa64999`＋指示書。#59 未マージのため Draft PR の base は `sprint/s4-android-preflight`、#59 が main に入ったら main へ追従）
-- Server 基準: RomRaiderServer main `dc829377dd62128c97cd7b3305bbbddaad40e320`（読取・隔離起動のみ）
-- S4-B（`sprint/s4b-field-preflight`）とは別 branch。共有ファイル（AppGraph・CI・gate 検査）の変更は最小限にし、下表に記録する。
+- 統合 branch: `sprint/s5-remote-plan-integration`、main 向け Draft PR #61。S4-A #59 は main にマージ済み（b252f4d）で取り込み済み。更新方針に従いタスク branch は作らず統合 branch に集約。
+- Server 基準: RomRaiderServer main `dc829377dd62128c97cd7b3305bbbddaad40e320`（読取・隔離起動のみ。Server 変更なし）
+- S4-B（`sprint/s4b-field-preflight`）とは別 branch。共有ファイルの変更は下表のとおり最小限。
 
-## 担当・branch・PR
+## 実装（2026-12-21）
 
-| タスク | branch | PR | 状態 |
+| 項目 | 内容 | 主なファイル |
+| --- | --- | --- |
+| A1 製品配線 | `RemotePlanRuntime` が Translator→Applier→`SessionProfileSwitcher` を AppGraph に接続。同一 run・新 segment・新 revision、旧データ保持。非記録中は `rejected:not_logging` | core/remote/RemotePlanRuntime.kt、AppGraph.kt |
+| 所有者試験セッション | `RemoteTestSession`: 端末 UI の所有者操作でのみ有効。1 run 限定・最長 60 分・停止/別 run/再起動で終了。Server から有効化不可。`RemoteCommandPolicy.REMOTE_TEST_SESSION_ALLOWED=false`（標準ビルド）。実測ソースの切替はセッション中のみ（`measured_sources_need_owner_session`） | core/remote/RemoteTestSession.kt、app/sync/RemoteCommandPolicy.kt、ui/RuntimeSection.kt |
+| 表示 | `AppliedMeasurementView`: 実際に記録中の revision の項目ごとに 合成/実測/古い/前 segment/欠測 を判定（欠測は値なし、前 segment の値は現在値として出さない）。メーター上部に構成・遠隔要求の結果・未取得件数・試験残り時間 | core/remote/AppliedMeasurement.kt、ui/MeterScreen.kt |
+| 2 秒ポーリング | `RemotePollScheduler`: 記録中かつ遠隔有効時のみ claim を 2 秒間隔・テレメトリより先。有効化時は即時。失敗は 2→4→…→60 秒の指数バックオフ、Retry-After 優先。停止中・無効時は従来 30 秒（無効なら何も送らない） | core/remote/RemotePollScheduler.kt、app/sync/BackgroundCycle.kt |
+| 連続適用の保護 | 未送達 report がある間は新しい lease を取らない（`ReportsPending`）。apply 有効時は `aligned` を得るまで reconcile を再送 | RemoteCommandProcessor.kt |
+| A2 契約候補（既定 OFF） | `RemoteContractFeatures`（LEGACY = Server main の wire、未知キーを送らない）。#146 `applied_plan_revision_id`、#145 `observed_profile_revision_ids`（主＋派生 GNSS/IMU、journal に加算 migration）、#144 reconcile `resolved_commands` で一致する unknown をローカル終結（再実行なし・成功扱いなし） | WireModels.kt、CommandJournal.kt、RemoteCommandProcessor.kt |
+| #59 P2 | SyncEngine: 409/422/413 応答を処理する前に pinned scope を再検査（割当変更後に隔離しない）。修正を外すと新試験が FAIL することを確認 | SyncEngine.kt |
+| A3 ゲート検査 | `check-vehicle-gate.sh` が BUILD_ENABLED / CLAIM_RECONCILE_ENABLED / REMOTE_TEST_SESSION_ALLOWED を個別に「1 回だけ定義・false」で検査。true 化・削除で FAIL を確認 | docs/testing/scripts/check-vehicle-gate.sh |
+
+## 隔離 Server E2E（2026-12-21 JST、Server dc82937、PostgreSQL 16、コンテナ内 loopback）
+
+手順は S4-A3 と同じ（`live-server-up.sh` + `LIVE_SIMULATED_PLAN_DELIVERY=1`、venv 再利用）。
+
+- `LiveRemotePlanE2ETest`（S4-A3 既存）: PASS（A〜C、B4 混在計画は quality=unverifiable のまま＝#145 待ち）
+- `LiveServerSyncE2ETest` / `LiveServerSensorContractTest`: PASS
+- `LiveRemotePlanLatencyE2ETest`（新規）: 製品配線（PRODUCTION flags＋所有者セッション）で、2 秒ループ（remote 先行）・実時間の模擬ソース・実 Server。9 回（ECU のみ／ECU+GNSS／ECU+IMU を交互）:
+
+| 指標（issue CLI 完了 → ） | 最小 | 中央値 | 最大 |
 | --- | --- | --- | --- |
-| A1 製品配線（既定 OFF） | task/s5-a1-product-wiring | - | 着手 |
-| A2 Server 3 契約（fake 先行） | task/s5-a2-contract-candidates | - | 未着手 |
-| A3 CI ゲート検査・模擬統合 | task/s5-a3-ci-gate | - | 未着手 |
+| 新 revision の最初の観測を記録 | 95 ms | 438 ms | 1,994 ms |
+| 端末で verified | 159 ms | 495 ms | 2,056 ms |
+| Server の application=verified（CLI ポーリング 0.5〜1 秒刻み） | 2,648 ms | 2,914 ms | 4,761 ms |
+
+  目標 10 秒に対し最大 2.0 秒（記録開始）。Server 側の verified 反映は新 profile の登録（テレメトリ）後の report 送達を含む。t0 は CLI プロセス終了時刻のため、配送可能になった実時刻より最大でプロセス終了分だけ遅い（測定値は過小側）。実車・本番の遅延、通信断・ECU 不応答時は未検証で、10 秒の保証ではない。
+- 初回測定で発見・修正: 連続適用時、前回の verified report が profile 登録待ちのまま reconcile=action_required となり、次の lease を `server_state_not_aligned` で拒否していた → 上表「連続適用の保護」で修正し 9 回連続 PASS。
+
+## 契約待ち・未完了
+
+| 項目 | 状態 |
+| --- | --- |
+| Server #145/#146/#144 | Server 側の確定契約・SHA 未受領。Android は候補名で既定 OFF 実装・fake 検証済み。確定後に名称を合わせ、`RemoteCommandPolicy.CONTRACT_FEATURES` を切り替えて隔離 Server で照合する |
+| 能力 snapshot（IF-004）の端末送信 | 未接続（P2）。隔離試験は従来どおり試験コードが合成 snapshot を登録 |
+| Field Test への組込み | S4-B 統括が統合時に fieldTest の `REMOTE_TEST_SESSION_ALLOWED` と Server 接続、実 ECU 用 bindings（定義 XML の catalog）を接続する。標準ビルドの gate 検査は main ソースのみ対象なので fieldTest 側は S4-B の field 検査で扱う |
+| 表示プリセット | Server #94 待ち（今回対象外） |
 
 ## 安全境界（指示書 §2 の要約）
 
-- 物理端末・USB・ADB 実機・OpenPort・実車・本番 Server/DB/フラグは触らない。
-- 通常 debug/release・S4-B field の遠隔変更は初期 OFF のまま。claim/apply は隔離試験のコード内フラグでのみ有効。
+- 物理端末・USB・ADB 実機・OpenPort・実車・本番 Server/DB/フラグは触っていない。
+- 標準 debug/release は claim/reconcile/apply とも OFF のまま（CI gate 検査で強制）。
