@@ -85,6 +85,8 @@ class SsmMeasurementSource(
         SsmMissingReasons.NOT_DEFINED -> MissingReason.NOT_DEFINED
         SsmJ2534MissingReasons.UNSUPPORTED_ADDRESS -> MissingReason.POSSIBLY_UNSUPPORTED
         SsmJ2534MissingReasons.NOT_READ -> MissingReason.NOT_ATTEMPTED
+        // J2-A (PR #52 P1-2): the exchange could not be attributed safely.
+        SsmJ2534MissingReasons.SYNC_UNCERTAIN -> MissingReason.AMBIGUOUS_RESPONSE
         // An unknown reason string must not be turned into a more specific claim.
         else -> MissingReason.AMBIGUOUS_RESPONSE
     }

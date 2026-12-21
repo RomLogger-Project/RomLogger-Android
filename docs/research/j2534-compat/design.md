@@ -62,3 +62,38 @@ Android には J2534 .so を読み込むクライアントがない。arm64 で�
 ## 8. 所有者の判断が必要な事項
 - licenses.md §6 の D1〜D5（特に D1: bisak 資料の出所、D3: RomRaider と同名クラス `J2534Impl` を自作して差し替える PoC 手法 — 実施済み。**自作の shim ソースは public リポジトリで公開済み**、RomRaider のソースはコミットせず、結合したビルド成果物は配布していない。ライセンス表記・公開継続は未決。licenses.md §3.1）。
 - 本研究の採用可否（§6）と main 統合の可否。
+
+## 9. 第2スプリント（S2）: 多車種・読み取り専用ロガーの土台（2026-12-21）
+
+目的はスバル以外の車両でも読み取り専用で記録できる土台であり、J2534 を ECU プログラミング用に完成させることではない。S2 で足したものはすべて研究層（`experiments/j2534-compat`）にあり、製品 `:core` / `:app`、Server wire は無変更。**実アダプター・実車はすべて NOT RUN。**
+
+### 9.1 層の分離
+
+```
+計測レコード（共通）   measure/   MeasurementSample = 値 または 欠測理由 ＋ 根拠 ＋ 由来 ＋ 合成フラグ
+   ↑ 切り分け          diag/      OutcomeClassifier / SupportTracker / AttributionGuard
+車種別プロトコル       ssm/（Subaru SSM2）   obd/（標準 OBD-II Mode 01）   vehicle/（定義契約、SSM 橋渡し）
+J2534 互換 API         api/ device/ client/（最小読み取りクライアント）
+backend（SPI）         kline/（仮想・OpenPort K-Line）  can/（仮想 CAN）  openportcan/（候補、fake のみ）
+```
+
+- 車種定義・デコード（`obd/Obd2Pids`、`vehicle/VehicleDefinition`）は通信層を知らない。新しい標準 PID・メーカー定義・アダプターの追加手順と通すべき契約試験は `extending.md`。
+- Subaru SSM2 は独立した車種別プロトコルのまま。SSM と OBD は `MeasurementSource` を介して同じレコード形になる（`vehicle/CombinedLoggerTest`、合成）。
+- メーカー固有の PID/DID は定義契約上「既定で送信不可」。審査済み allowlist がない限り拒否され、標準の読み取り方針（`Obd2ReadOnlyPolicy`）も別に拒否する（二重）。
+
+### 9.2 主な結論
+
+1. **標準 OBD-II（Mode 01）** は 28 PID まで拡充し、対応判定を「ECU が宣言（bitmap）／定義のみ／応答を観測／根拠なし」に分けた。他メーカー車で標準項目が取れる見込みは高いが、どの車種も実車対応済みではない（`multi-vehicle.md` のメーカー表は全行 NOT RUN）。
+2. **欠測の切り分け**: 無応答だけでは「非対応」と断定しない。ECU の宣言（bitmap、NRC 0x11/0x12/0x31）だけが確定で、健全なリンク上での孤立した無応答の繰り返しは「非対応の可能性」に留める（`diagnostics.md`）。J2-A の `sync_uncertain` は `AMBIGUOUS_RESPONSE` に対応する。
+3. **OpenPort の CAN**: 公開資料は「ISO-TP の分割・再組立・フロー制御はアダプター側」で一致。これを前提にした backend 候補と fake アダプターは合成で動くが、USB レベルのコーデックは出典不一致と出所判断（licenses.md D1）のため **BLOCKED**。アダプターは常に能動ノード（ACK を返す）で、誤ったビットレートで実バスに繋ぐ危険があるという単一出典の指摘があり、実車 CAN 接続は別途の安全審査が要る（`openport-can.md`）。
+4. **API 互換**: 14 関数の意味を 54 項目で監査し、差異 6・未モデル化 7 を明記した（`api-compat-s2.md`）。SAE 認証・ネイティブ ABI 互換は目標にしない。
+
+### 9.3 所有者の判断が必要な事項（S2 分）
+
+- S2-D1: 逆解析由来資料を事実の参照として使い続けてよいか（licenses.md D1 と同じ。OpenPort CAN コーデックはこれ待ち）。
+- S2-D2: 車両未接続アダプターの観測（`openport-can.md` §8 (a)）と、CAN 車両での読み取り試験 (b) の可否と対象車両（BP5 は K-Line のため (b) の対象にならない）。
+- S2-D3: 製品・Server のレコードに「欠測理由の細分・対応根拠・データ由来」を持たせるか（`diagnostics.md` §7、現行の製品理由コードでは表現できない理由がある）。
+- S2-D4: メーカー固有の読み取りサービス（Mode 0x21/0x22、UDS DID）を将来検討対象にするか（現在は二重に拒否）。
+- S2-D5: 安価な汎用 OBD の代替として ELM327 経路を別スプリントで調べるか。
+- S2-D6: API の細部（Java の null ホルダーを ERR_NULL_PARAMETER にするか、timeout 0 の部分読取の戻り値、SupportTracker の既定しきい値 3周期/2秒、NRC 0x12/0x31 を確定扱いにするか）。
+

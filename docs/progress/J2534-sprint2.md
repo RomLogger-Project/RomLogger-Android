@@ -20,8 +20,8 @@
 | J2-B | 本スレッド子タスク | `experiment/j2534-s2-b` | 新規 `j2534/openportcan/**`、`docs/research/j2534-compat/openport-can.md` |
 | J2-C | 本スレッド子タスク | `experiment/j2534-s2-c` | `j2534/api/**`、`j2534/device/**`、新規 `j2534/client/**`、`api-compat-s2.md` |
 | J2-D | 本スレッド子タスク | `experiment/j2534-s2-d` | 新規 `j2534/diag/**`、`diagnostics.md` |
-| J2-E | 本スレッド子タスク | `experiment/j2534-s2-e` | `j2534/obd/**`、新規 `j2534/vehicle/**`、`multi-vehicle.md` |
-| J2-F/G | 本スレッド（統括） | `experiment/j2534-sprint2` | `j2534/measure/**`（共通契約）、統合、CI、台帳、`design.md`/`compat-matrix.md`/`licenses.md` への追記、`extending.md` |
+| J2-E | 本スレッド子タスク | `experiment/j2534-s2-e` | `j2534/obd/**`、新規 `j2534/vehicle/**`、`multi-vehicle.md`、`extending.md` |
+| J2-F/G | 本スレッド（統括） | `experiment/j2534-sprint2` | `j2534/measure/**`（共通契約）、統合、CI、台帳、`design.md`/`compat-matrix.md`/`licenses.md` への追記 |
 
 共通契約: `j2534/measure/Measurement.kt`（`MeasurementSample`、`MissingReason`、`SupportEvidence`、`DataOrigin`、`MeasurementSource`）。変更は統括のみ。
 

@@ -120,3 +120,21 @@
 3. GPL のプロジェクト（RomRaider、bisak、FastECU、OpenVehicleDiag、python-OBD、freediag）は読むだけにし、コード片・コメント文を移植しない。
 4. Apache-2.0/BSD/MIT のコードも、s2 の決定どおり取り込まない（取り込むなら NOTICE・著作権表示・依存固定を同じ PR で記録する）。
 5. 規格 PDF、ベンダー SDK・DLL・ファームウェアを入手しない。第三者が再配布しているものも開かない。
+
+## 8. 第2スプリント（S2）で参照した資料の追記（2026-12-21）
+
+S2 でも第三者コードの転載・同梱・新規依存はない。参照した版を固定して記録する。§6 の所有者判断（D1 ほか）は未決のままで、代行していない。
+
+| 資料 | 固定した版 | ライセンス | S2 での使い方 |
+| --- | --- | --- | --- |
+| NikolaKozina/j2534 | `22ae8e8` | BSD-3-Clause | 参照のみ（OpenPort CAN の責務分担、ReadMsgs の戻り値の実装差）。`openport-can.md`、`api-compat-s2.md` §7 |
+| bisak/openport-j2534 `docs/PROTOCOL.md` | `343fc1b` | GPL-3.0-or-later | 参照のみ（実測と書かれた節だけ）。出所の懸念は §4 のとおり |
+| roffe/libj2534_openport2 | `c3afa71` | Apache-2.0 | 参照のみ（DLL 逆アセンブル由来と明記された資料。依拠する実装は作っていない） |
+| Mackanized/op2j2534 | `48aabcd` | Apache-2.0 | 参照のみ（roffe と同系統。独立出典に数えない） |
+| Aiden-korbs/openport2-winarm-j2534 | `fd42c8e` | BSD-3-Clause | 参照のみ（Kozina fork。独立出典に数えない） |
+| python-OBD（brendan-w） | `a378bdd` | GPL-2.0 | 参照のみ（標準 PID の式・単位の照合）。コードは写していない。`multi-vehicle.md` §2 |
+
+- **OpenPort CAN の USB コーデックは実装していない（BLOCKED）。** 出典間でコマンド末尾の連番、送信側の引数、フィルタ引数が一致せず、決着に必要な情報が DLL 展開由来の資料に寄るため（D1 の判断待ち）。S2 の実装は当方が定義した抽象境界（`OpenPortCanWire`）と fake だけである。
+- 標準 OBD-II PID の式は SAE J1979 / ISO 15031-5 が定める公知の事実として独自に書き起こした。今回の照合は python-OBD の1出典のみ（Wikipedia はこの環境から到達不可）。実車利用の前に第二の独立出典での確認を推奨する。
+- SAE / ISO の規格本文、Tactrix の公式サンプル・ヘッダーは S2 でも取得していない。
+
