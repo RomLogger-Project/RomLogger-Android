@@ -68,7 +68,7 @@ class CombinedLoggerTest {
             // Missing values keep different strengths of evidence on the two sides.
             val ssmGhost = samples.getValue("ssm.ghost")
             assertNull(ssmGhost.valueOrNull)
-            assertEquals(MissingReason.POSSIBLY_UNSUPPORTED, ssmGhost.missingReasonOrNull) // heuristic: silence for this address only
+            assertEquals(MissingReason.TIMEOUT, ssmGhost.missingReasonOrNull) // one cycle of silence is not "unsupported"
             assertEquals(SupportEvidence.DEFINITION_ONLY, ssmGhost.reading.evidence)
             val obdThrottle = samples.getValue("obd.01.11")
             assertEquals(MissingReason.NOT_SUPPORTED_BY_ECU, obdThrottle.missingReasonOrNull) // the ECU's bitmap said so

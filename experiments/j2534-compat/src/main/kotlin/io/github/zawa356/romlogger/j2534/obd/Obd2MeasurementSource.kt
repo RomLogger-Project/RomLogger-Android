@@ -18,6 +18,8 @@ import io.github.zawa356.romlogger.j2534.measure.VehicleProtocol
  * entry is [SupportEvidence.NO_EVIDENCE]; afterwards the ECU's bitmap decides
  * (`ECU_DECLARED_SUPPORTED` / `ECU_DECLARED_UNSUPPORTED`). A PID the bitmap excludes is
  * not requested. Silence is reported as [MissingReason.TIMEOUT], never as "unsupported".
+ * A negative response that follows an unanswered request is [MissingReason.AMBIGUOUS_RESPONSE]
+ * (it has no PID and may be the late answer to the earlier request) until a read succeeds.
  *
  * [synthetic] is set by whoever built the transport: true for a virtual ECU. This class
  * cannot tell and never defaults it.
@@ -58,8 +60,20 @@ class Obd2MeasurementSource(
             return Reading.Missing(MissingReason.NOT_DEFINED, "no decoder for PID 0x%02X in this client".format(pid), client.supportEvidence(pid))
         }
         val declared = client.supportEvidence(pid)
-        return obd2ResultToReading(client.readPid(pid), declared)
+        val result = client.readPid(pid)
+        val lateAnswerPossible = unansweredBefore
+        // A request that got no usable answer may still be answered later, during the next read.
+        unansweredBefore = result is Obd2Result.NoResponse || result is Obd2Result.DecodeError ||
+            (lateAnswerPossible && result !is Obd2Result.Ok)
+        if (result is Obd2Result.Negative && lateAnswerPossible) {
+            // A mode 01 negative response carries no PID, so it may belong to the earlier request.
+            return Reading.Missing(MissingReason.AMBIGUOUS_RESPONSE, "negative response after an unanswered request; not attributable", declared)
+        }
+        return obd2ResultToReading(result, declared)
     }
+
+    /** True while an earlier request of this source may still be answered late. */
+    private var unansweredBefore = false
 }
 
 /**

@@ -24,7 +24,7 @@ import java.util.concurrent.CopyOnWriteArrayList
  *
  * **Research candidate — it has never talked to an adapter.** In this sprint it can only be
  * built on a [FakeOpenPortCanAdapter] ([overFake]); the constructor that takes a wire is
- * internal, there is no USB implementation of the wire, and nothing here refers to the
+ * private, there is no USB implementation of the wire, and nothing here refers to the
  * product's `OpenPortSession`.
  *
  * Modelled choice: **segmentation is done by the adapter**, not by the host. That is what
@@ -44,7 +44,7 @@ import java.util.concurrent.CopyOnWriteArrayList
  * As a [TransmitPolicyProvider] it states the read-only [Obd2ReadOnlyPolicy] for both
  * protocols; `PassThruDevice` enforces it before anything reaches the wire.
  */
-class OpenPortCanBackendCandidate internal constructor(
+class OpenPortCanBackendCandidate private constructor(
     private val wire: OpenPortCanWire,
     private val options: Options,
 ) : J2534Backend, TransmitPolicyProvider {
@@ -131,6 +131,8 @@ class OpenPortCanBackendCandidate internal constructor(
 
         override fun transmit(msg: PassThruMsg, timeoutMs: Int) {
             checkOpen()
+            // Defence in depth: the device layer already checked this; the backend refuses on its own too.
+            policy.check(msg)?.let { throw J2534Exception(J2534Status.ERR_INVALID_MSG, "transmit policy: $it") }
             if (msg.protocolId != protocolId) {
                 throw J2534Exception(J2534Status.ERR_MSG_PROTOCOL_ID, "message protocol ${J2534Protocol.name(msg.protocolId)} on a ${J2534Protocol.name(protocolId)} channel")
             }

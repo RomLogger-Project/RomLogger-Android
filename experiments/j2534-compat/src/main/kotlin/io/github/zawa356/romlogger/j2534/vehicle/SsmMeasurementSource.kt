@@ -27,9 +27,9 @@ class SsmMeasurementParameter(val address: SsmParameterAddress, val name: String
  * Limits, stated rather than hidden:
  * - [SsmOverJ2534] reports missing values as product reason strings, so the mapping is
  *   coarse: a bad response is always [MissingReason.MALFORMED_FRAME], and the client's
- *   "unsupported address" heuristic (silence for one parameter only) becomes
- *   [MissingReason.POSSIBLY_UNSUPPORTED] with [SupportEvidence.NO_EVIDENCE] — never
- *   "declared unsupported".
+ *   "unsupported address" heuristic (silence for one parameter only, in a single cycle)
+ *   becomes plain [MissingReason.TIMEOUT] — never "declared unsupported"; whether repeated
+ *   silence means "possibly unsupported" is decided by the diagnostics `SupportTracker`.
  * - Raw bytes are not exposed by that API, so [Reading.Value.raw] is empty.
  * - The capability bits of the SSM init response are not consulted: evidence is
  *   [SupportEvidence.DEFINITION_ONLY] until a value was observed.
@@ -83,7 +83,8 @@ class SsmMeasurementSource(
         SsmMissingReasons.BAD_RESPONSE -> MissingReason.MALFORMED_FRAME
         SsmMissingReasons.DECODE_FAILED -> MissingReason.DECODE_FAILED
         SsmMissingReasons.NOT_DEFINED -> MissingReason.NOT_DEFINED
-        SsmJ2534MissingReasons.UNSUPPORTED_ADDRESS -> MissingReason.POSSIBLY_UNSUPPORTED
+        // One cycle of silence is only silence; repeated-silence judgement is SupportTracker's job.
+        SsmJ2534MissingReasons.UNSUPPORTED_ADDRESS -> MissingReason.TIMEOUT
         SsmJ2534MissingReasons.NOT_READ -> MissingReason.NOT_ATTEMPTED
         // J2-A (PR #52 P1-2): the exchange could not be attributed safely.
         SsmJ2534MissingReasons.SYNC_UNCERTAIN -> MissingReason.AMBIGUOUS_RESPONSE

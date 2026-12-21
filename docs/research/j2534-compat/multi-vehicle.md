@@ -138,7 +138,7 @@ A・B は応答 `41 <PID>` に続くデータの 1・2 バイト目（符号な�
 
 - OBD: `Obd2MeasurementSource`（§3）。
 - SSM: `SsmMeasurementSource`（試作）。`SsmOverJ2534.read()` の結果を写すだけで、独自の要求は足さない。ID は `ssm.<parameterId>`、由来は `MANUFACTURER_SPECIFIC`、根拠は観測前 `DEFINITION_ONLY`・観測後 `OBSERVED_RESPONSE`。
-- `CombinedLoggerTest`（合成PASS）: 仮想 K-Line 上の SSM ECU と仮想 CAN 上の架空ディーゼル車を1つのループで読み、同じ形のサンプルになること、由来とプロトコルが混ざらないこと、欠測の根拠の強さが違うこと（SSM は推定の `POSSIBLY_UNSUPPORTED`、OBD は ECU 宣言の `NOT_SUPPORTED_BY_ECU`）を確認。
+- `CombinedLoggerTest`（合成PASS）: 仮想 K-Line 上の SSM ECU と仮想 CAN 上の架空ディーゼル車を1つのループで読み、同じ形のサンプルになること、由来とプロトコルが混ざらないこと、欠測の根拠の強さが違うこと（SSM の1周期の無応答は `TIMEOUT` のまま、OBD は ECU 宣言の `NOT_SUPPORTED_BY_ECU`。無応答の繰り返しを「非対応の可能性」とするのは `diag/SupportTracker` の役割）を確認。
 
 SSM 側の既知の粗さ（未実装として残す）:
 
