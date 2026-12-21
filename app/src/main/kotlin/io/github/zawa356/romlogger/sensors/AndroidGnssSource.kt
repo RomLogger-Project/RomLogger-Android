@@ -33,16 +33,18 @@ import kotlinx.coroutines.flow.asStateFlow
  *
  * - Values are taken from the [Location] only when present (hasAltitude/hasSpeed/...);
  *   absent ones are listed in [RawObservation.missing] and never filled.
- * - capturedAt = [Location.getTime] (UTC epoch ms, satellite/fix time).
+ * - capturedAt = the device clock at the fix (Issue #23): [Location.getElapsedRealtimeNanos]
+ *   converted with the same elapsedRealtime -> wall clock rule as the IMU
+ *   ([AndroidImuSource.toWallMs]), so GNSS, IMU and ECU share one time base ("端末上の取得時刻",
+ *   wire v1). [Location.getTime] (GNSS/UTC fix time) is not used for captured_at; correcting the
+ *   device clock against it is out of scope (wire v1) and a clock-quality event is not agreed yet.
  * - Never throws into the caller: missing permission -> PERMISSION_DENIED, missing or
  *   disabled provider -> UNAVAILABLE. ECU logging is never blocked by this source.
  *
- * The [clock] is kept for symmetry with other sources (state change timing / future
- * staleness checks); observation time always comes from the fix itself.
- */
 class AndroidGnssSource(
     context: Context,
-    @Suppress("unused") private val clock: Clock = SystemClock,
+    private val clock: Clock = SystemClock,
+    private val elapsedRealtimeNanos: () -> Long = { android.os.SystemClock.elapsedRealtimeNanos() },
 ) : AcquisitionSource {
     private val appContext = context.applicationContext
     override val channel: ChannelKind = ChannelKind.GNSS
@@ -82,7 +84,8 @@ class AndroidGnssSource(
         val requested = requestedIds(request.parameterIds)
         val l = object : LocationListener {
             override fun onLocationChanged(location: Location) {
-                val obs = toObservation(location, requested) ?: return
+                val at = capturedAtMs(location.elapsedRealtimeNanos, clock.nowMs(), elapsedRealtimeNanos())
+                val obs = toObservation(location, requested, at) ?: return
                 try {
                     sink.onObservation(obs)
                 } catch (e: RuntimeException) {
@@ -150,7 +153,16 @@ class AndroidGnssSource(
          * emitted; the rest of the requested IDs are reported as missing.
          * Returns null when nothing requested is present and nothing is missing.
          */
-        internal fun toObservation(location: Location, requested: Set<String>): RawObservation? {
+        /**
+         * Issue #23: device wall clock at the fix, on the IMU's time base. A fix without an
+         * elapsedRealtime stamp (0) or one stamped in the future is taken at delivery time
+         * (still the device clock; never the GNSS clock).
+         */
+        internal fun capturedAtMs(fixElapsedNanos: Long, nowWallMs: Long, nowElapsedNanos: Long): Long =
+            if (fixElapsedNanos <= 0L || fixElapsedNanos > nowElapsedNanos) nowWallMs
+            else AndroidImuSource.toWallMs(fixElapsedNanos, nowWallMs, nowElapsedNanos)
+
+        internal fun toObservation(location: Location, requested: Set<String>, capturedAtMs: Long): RawObservation? {
             val values = ArrayList<ParamValue>(9)
             val missing = ArrayList<MissingValue>(4)
             fun put(id: String, present: Boolean, v: () -> Double) {
@@ -176,7 +188,7 @@ class AndroidGnssSource(
                 location.bearingAccuracyDegrees.toDouble()
             }
             if (values.isEmpty() && missing.isEmpty()) return null
-            return RawObservation(ChannelKind.GNSS, Provenance.MEASURED, location.time, values, missing)
+            return RawObservation(ChannelKind.GNSS, Provenance.MEASURED, capturedAtMs, values, missing)
         }
     }
 }

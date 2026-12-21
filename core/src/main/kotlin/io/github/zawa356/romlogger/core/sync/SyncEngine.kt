@@ -247,9 +247,10 @@ class SyncEngine(
         val mapped = ArrayList<Pair<StoredRecord, WireRecord>>()
         val invalid = ArrayList<Pair<StoredRecord, String>>()
         val gnssAllowed = gnssGate.allowsGnss()
+        var gnssSkipped = false
         for (r in candidates.take(batchLimit)) {
             if (r.runId != runId) continue
-            if (!gnssAllowed && isGnssObservation(r)) continue // upload OFF: stays local (spool withholds it)
+            if (!gnssAllowed && isGnssObservation(r)) { gnssSkipped = true; continue } // upload OFF: stays local (spool withholds it)
             when (val m = WireMapper.toWire(r)) {
                 is WireMapper.Mapping.Mapped -> mapped += r to m.record
                 is WireMapper.Mapping.NotSendable -> Unit // never leaves the device
@@ -262,6 +263,8 @@ class SyncEngine(
             }
         }
         if (mapped.isEmpty()) {
+            // #31(2): a GNSS-only batch while an OFF is not yet applied must not hold back IMU/ECU.
+            if (invalid.isEmpty() && gnssSkipped && gnssGate.applyRequestedOff()) return Step.Continue(true)
             return if (invalid.isNotEmpty()) Step.Continue(true) else Step.Stop(idle(SyncCycleResult.NOTHING_TO_DO))
         }
 
