@@ -107,3 +107,21 @@
 - 製品アプリは試験のため 11:36 JST 頃に一時停止し、終了後にランチャーから起動し直した。**計測（MeasurementService）と OpenPort への再接続は自動では戻っていない。** 復旧には USB の抜き差しか、アプリでの計測開始操作が要る。データ削除・権限変更・uninstall はしていない。
 - ハーネスは `607edad` 版に入れ替えた（既存版と署名が異なったためハーネスだけ uninstall）。ハーネスの USB 権限はデバイスを抜くと消える。
 - Lab の作業用 worktree は削除済み。Gradle daemon は残していない。
+
+## 9. ハーネス修正とアダプター単体の再試験（2026-12-21 11:50〜12:00 JST）
+
+オーナーが 11:46 JST にスレッドで許可（adb で可能な操作の実施）。§8.1 の P2/P3 のうちハーネス側を修正した。変更は `experiments/j2534-harness`（`HarnessUsb.kt`、`AdapterProbe.kt`、`HarnessLogicTest.kt`）と `harness.md` のみで、コマンドガード・送信範囲・pin16 ガード・マニフェストは不変。
+
+- 修正: `claimInterface(force=true)`（製品と同じ）。open 失敗の段階と理由を report の `open_failure` に残す。**製品アプリが同じデバイスを使用中のときは adapter モードを実行しない**（`harness.md` に明記）。
+- ハーネス単体試験: Lab で 17/17 PASS、`assembleDebug` 成功（修正を適用した作業ツリーで実行。コミットはクラウド側で同じ差分を適用したもの）。
+
+| 項目 | 環境 | 結果 |
+| --- | --- | --- |
+| ハーネス adapter（識別・開閉・解放） | Beam Pro（API 34）＋ OpenPort 互換機、**車両未接続**、製品アプリ停止中 | **アダプターPASS**（約1秒）。firmware 1.17.4877、pin16 304 mV（3000 mV ガード通過）。PassThruOpen / READ_VBATT / ReadVersion / Connect(ISO9141 4800) / Disconnect / Close がすべて STATUS_NOERROR。close は `atc3`・`ata` とも ACK |
+| 送信内容 | 同上 | アダプター向け AT コマンド 9 件のみ（resync, ati, atr 16, ata, atr 16, ato3, atf3, atc3, ata）。WriteMsgs 未呼出し＝車両向けフレーム 0 件。ガード拒否 0 件 |
+
+この PASS は「K-Line 経路での識別・電圧読取・チャネル開閉・解放」の確認であり、ECU ロギング、CAN / ISO15765、実車の合格ではない（それらは NOT RUN のまま）。純正と思われる個体（fw 1.15.4340）では未実施。
+
+### 9.1 端末の状態（要対応）
+
+製品アプリの計測は adb では再開できなかった（画面は「未開始」「USB接続（通信未対応）」で、計測開始の操作部品がない）。**帰宅後に OpenPort の USB を一度抜き差しする**と自動起動・自動接続で戻る見込み。車両未接続のため実データの欠落はない。ハーネスは修正版を入れたまま停止済みで、USB 権限は抜き差しで消える。

@@ -40,8 +40,11 @@ internal fun UsbDevice.toDescriptor(): UsbDeviceDescriptor = UsbDeviceDescriptor
  * Harness-own [UsbBulkIo] over [UsbDeviceConnection], modelled on the product's
  * AndroidUsbBulkIo (which lives in :app and is not reused, so the product stays untouched).
  * Differences on purpose:
- * - claimInterface(force = false): if another app (e.g. the product) holds the interface,
- *   opening fails instead of taking it away.
+ * - claimInterface(force = true), like the product: devices such as the XREAL Beam Pro bind the
+ *   kernel cdc_acm driver to the OpenPort (/dev/ttyACM0), and a non-forced claim then always
+ *   fails. A forced claim also takes the interface from another app, so do NOT run the
+ *   adapter mode while the product app is using the same device (force-stop it first).
+ * - Each failure names its stage (openDevice, claimInterface, ...) in the IOException message.
  * - Only called when UsbManager.hasPermission is already true; never requests permission.
  * Like the product, it sends the standard CDC SET_CONTROL_LINE_STATE (DTR/RTS) once.
  */
@@ -106,9 +109,10 @@ internal class HarnessUsbBulkIo private constructor(
                 throw IOException("unexpected endpoint directions")
             }
             val conn = manager.openDevice(device) ?: throw IOException("openDevice failed")
-            if (!conn.claimInterface(itf, false)) {
+            // Forced: see the class KDoc (kernel cdc_acm; never while the product uses the device).
+            if (!conn.claimInterface(itf, true)) {
                 conn.close()
-                throw IOException("claimInterface failed (interface busy? not forced)")
+                throw IOException("claimInterface failed (forced)")
             }
             val comm = (0 until device.interfaceCount).map { device.getInterface(it) }
                 .firstOrNull { it.interfaceClass == UsbInterfaceDescriptor.CLASS_CDC_COMM }

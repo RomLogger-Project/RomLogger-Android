@@ -143,6 +143,23 @@ class AdapterProbeTest {
     }
 
     @Test
+    fun openFailureReasonIsKeptInTheReport() {
+        val r = AdapterProbe(true, UsbBulkIoFactory { throw java.io.IOException("claimInterface failed (forced)") }, clock).run()
+        assertEquals("STOPPED", r.result)
+        assertFalse(r.channelOpened)
+        assertEquals("IOException: claimInterface failed (forced)", r.openFailure)
+        assertTrue(r.toJson().contains("\"open_failure\":\"IOException: claimInterface failed (forced)\""), r.toJson())
+        assertTrue(r.sentCommands.isEmpty())
+    }
+
+    @Test
+    fun successfulRunHasNoOpenFailure() {
+        val r = probe(130)
+        assertEquals(null, r.openFailure)
+        assertTrue(r.toJson().contains("\"open_failure\":null"), r.toJson())
+    }
+
+    @Test
     fun pin16AboveGuardRefusesChannelButClosesCleanly() {
         val r = probe(12_400)
         assertEquals("STOPPED", r.result)

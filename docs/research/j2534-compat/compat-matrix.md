@@ -109,5 +109,5 @@ K-Line と CAN はプロトコル層（物理・フレーミング・フロー�
 | JVM（クラウドコンテナ、target 17） | 統合後 `:j2534-compat:test` 287 PASS、`:core:test` 311 PASS（skip 1、製品無変更） |
 | GitHub Actions（JDK17） | PR 本文の CI URL を参照 |
 | Ubuntu Lab（OpenJDK 21） | `:core:test` 311 / `:j2534-compat:test` 288 PASS、ハーネス単体 15 PASS。エミュレーターは KVM なしで NOT RUN（台帳 §8） |
-| XREAL Beam Pro 実機 API 34（ART）、`607edad` | ハーネス synthetic 14/14 PASS、OpenPort 互換機の列挙 FOUND。adapter モードは **STOPPED**（カーネル cdc_acm が付いており force なしの claim が失敗。アダプターPASS ではない。台帳 §8.1） |
+| XREAL Beam Pro 実機 API 34（ART）、`607edad` | ハーネス synthetic 14/14 PASS、OpenPort 互換機の列挙 FOUND。adapter モードは当初 STOPPED（カーネル cdc_acm が付いており force なしの claim が失敗）。ハーネスを強制 claim に修正後、**アダプターPASS**（互換機 fw 1.17.4877、車両未接続、K-Line 経路の識別・pin16 304 mV・開閉・解放。車両向けフレーム 0 件。台帳 §9） |
 | 実車、CAN の実アダプター | **NOT RUN** |

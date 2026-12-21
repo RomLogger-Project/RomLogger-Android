@@ -126,6 +126,8 @@ class AdapterProbe(private val hasPermission: Boolean, private val ioFactory: Us
         val sentCommands: List<String>,
         val refusedCommands: List<String>,
         val lastError: String?,
+        /** Harness-side reason when opening the USB pipe failed (stage + message), else null. */
+        val openFailure: String? = null,
     ) {
         fun toJson(): String = Json.write(linkedMapOf(
             "type" to "summary", "mode" to "adapter", "result" to result,
@@ -136,6 +138,7 @@ class AdapterProbe(private val hasPermission: Boolean, private val ioFactory: Us
             "write_msgs_called" to false,
             "steps" to steps.map { it.toMap() },
             "last_error" to lastError,
+            "open_failure" to openFailure,
         ))
     }
 
@@ -145,7 +148,15 @@ class AdapterProbe(private val hasPermission: Boolean, private val ioFactory: Us
                 "this app has no USB permission for 0403:cc4d; not requested (see harness.md)")
         }
         val guards = mutableListOf<S3CommandGuardIo>()
-        val backend = OpenPortKLineBackend(UsbBulkIoFactory { S3CommandGuardIo(ioFactory.open()).also { guards += it } }, clock)
+        var openFailure: String? = null
+        // The backend reports only the exception class; keep the harness-side reason (which stage).
+        val opening = UsbBulkIoFactory {
+            val io = try { ioFactory.open() } catch (e: java.io.IOException) {
+                openFailure = "${e.javaClass.simpleName}: ${e.message}"; throw e
+            }
+            S3CommandGuardIo(io).also { guards += it }
+        }
+        val backend = OpenPortKLineBackend(opening, clock)
         val api = PassThruDevice(BackendFactory { backend }, clock)
         val steps = mutableListOf<Step>()
         var firmware: String? = null
@@ -197,6 +208,7 @@ class AdapterProbe(private val hasPermission: Boolean, private val ioFactory: Us
             channelOpened = channelOpened, closeAcks = report?.summary(), closeConfirmed = report?.confirmed == true,
             sentCommands = guards.flatMap { it.sent }, refusedCommands = refused,
             lastError = stopped ?: backend.lastFailure,
+            openFailure = openFailure,
         )
     }
 
