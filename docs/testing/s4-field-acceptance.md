@@ -6,6 +6,21 @@
 - 関連: [S1 実機手順](../vehicle/s1-ssm-real-hardware-test.md)、[S3 OpenPort transport](../vehicle/s3-openport-transport.md)、[S3 Lab 結果](../progress/S3-AC-lab.md)、[実 Server 結合手順](s3-live-server-test.md)、[ローカル Lab](s2-local-lab.md)、台帳 [S4.md](../progress/S4.md)。
 - 「統合時に確定」の欄は S4-A 統合時（2026-12-21）に埋めた。「未作成」とある実車用ビルド関連は S4-B の別承認で確定するまで試験を始めない。
 
+## S4-B での追記（2026-12-21 17:30 JST、タスク B3。以下の既存記述は消していない）
+
+- **初回の短時間確認（帰宅後 20〜30 分）は [s4b-first-field-check.md](s4b-first-field-check.md) を使う。** 本書 G1〜G4 から初回に要る最小限（APK 照合 → 車両なしで導入・起動 → 停車・立会い・電源 → アダプター識別 → SSM 1〜2 項目 → 実測値と欠測表示 → 停止・記録保全）を切り出したもの。本書の §0・§4・§7・§8 はそのまま有効。手順作成のみで全項目 NOT RUN。
+- S4-B で変わった点（B1/B2 の設計前提。確定値は S4-B 統合 PR の記載を正とする）:
+  - 実車用ビルド（§1 P-3、§3.2 で「未作成」としたもの）は **build type `fieldTest`、applicationId `io.github.zawa356.romlogger.fieldtest`、アプリ名「RomLogger 実車試験版」**。通常版 `io.github.zawa356.romlogger` と共存し、通常版のデータに触れない。通常 debug/release の実車送信 false 固定・計画変更 OFF は変わらない（ソース定数を設定で切り替える経路はない）。
+  - 成果物は GitHub Actions artifact `romlogger-field-test-apk-<SHA>`（APK と facts、sha256・署名証明書指紋つき）。§1 P-1 の `romlogger-debug-apk-<sha>` は通常版用で、field 版の照合には使わない。CI の debug 署名は run ごとに異なるため、別 run の field 版へは上書きできない（field 版だけアンインストールして入れ直す。field 版のデータはローカル試験記録のみ）。
+  - field 版は Server 接続なし（ローカル記録のみ）、USB 自動開始なし、遠隔計画 claim/reconcile/apply なし。したがって §3.7（USB 自動起動）・§3.8（通信断・再送）・§3.11（本番 Server）は field 版の対象外で、初回確認でも NOT RUN。
+  - field 版の開始条件: 「アダプター確認」（`ati` / `atr 16` / `ata` の識別のみ、K-line は開かない）で firmware が `main code version : 1.x.y` 形式、OBD pin16 電圧が 11.0〜15.5 V の範囲内（範囲外・読めない場合は拒否）、確認項目（停車中・パーキングブレーキ、所有者立会い、他ツール非接続、表示アダプターが対象と一致）をすべてチェックしたときだけ、1 セッションだけ読み取り（約 2 Hz）。S3 の車両未接続 probe（pin16 > 3000 mV で拒否）とは別経路で、probe のガードは変更しない。
+  - 停止/USB 抜去/異常/アプリ終了で終了し、**自動再接続・自動再開しない**（S4-A 残課題 P3-4 の `open:atr16` 再接続ループは field 経路では起きない設計）。欠測は 0 ではなく「欠測（理由）」表示、記録は端末内 DB に MEASURED。
+  - 定義 XML は端末内のファイルを Android のファイル選択で読む（PC から USB ファイル転送等で `Download` に置く）。リポジトリ・CI・artifact には入れない。
+  - 初回の項目は SSM 標準パラメータ（ECU 固有でないもの）から 1〜2 項目。§3.3 の init 10 回連続判定や §3.4 3. の 1→20 項目への段階増加は初回確認に含めず、後続回で行う。
+  - OpenPort は純正（fw 1.15.4340、所有者の ECU フラッシュ用）と互換機（fw 1.17.4877、普段のロガー用）のどちらも S3 で車両未接続の識別・チャネル開閉 PASS。どちらで行うかは所有者判断（s4b-first-field-check.md §A-3）。
+  - 実車を使う直前に所有者が確認する事項: 対象 APK（sha256）、安全条件、純正/互換機の選択、定義 XML、明示的な実車送信許可（s4b-first-field-check.md §A）。
+- Server 側 BLOCKED 1〜3 と表示プリセット契約の Issue 候補は [S4B-server-issue-candidates.md](../progress/S4B-server-issue-candidates.md)。いずれも field 版（Server 接続なし・遠隔計画なし）の初回受入のブロッカーではない。
+
 ## 0. この受入で行わないこと（範囲外）
 
 - ECU への書込み、ROM 読書き、フラッシュ、DTC/学習値の消去、ECU リセット、OpenPort のファーム更新・電圧設定、任意 raw コマンド、未知デバイス/プロトコルへの探索送信。送るのは既存 allowlist（SSM `0xBF` init / `0xA8` 単発読出し、OpenPort 7 コマンド）だけ。
