@@ -93,46 +93,48 @@ class FieldTestActivity : ComponentActivity() {
 private fun FieldScreen(c: FieldTestController, onPick: () -> Unit) {
     val s by c.state.collectAsState()
     var filter by remember { mutableStateOf("") }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    // Fixed header (banner, start/stop, state, values) so the controls stay visible on a
+    // small landscape head unit; setup sections scroll below.
+    Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(BANNER, color = Color.White, fontWeight = FontWeight.Bold,
             modifier = Modifier.fillMaxWidth().background(Color(0xFFB00020)).padding(8.dp))
-        Text("build ${BuildConfig.VERSION_NAME} / ${BuildConfig.SOURCE_SHA.take(12)} — Server 接続なし・遠隔変更なし・ローカル記録のみ",
-            style = MaterialTheme.typography.bodySmall)
-        HorizontalDivider()
-
-        Text("1. アダプター", fontWeight = FontWeight.Bold)
-        Button(onClick = c::checkAdapter, enabled = !s.running && !s.busy) { Text("アダプター確認") }
-        Text(s.adapterLine)
-
-        Text("2. 定義ファイルと項目（最大 ${FieldVehicleLimits.MAX_PARAMETERS} 項目、SSM 標準パラメータのみ）", fontWeight = FontWeight.Bold)
-        Button(onClick = onPick, enabled = !s.running && !s.busy) { Text("定義XMLを選択") }
-        Text(s.definitionLine)
-        if (s.params.isNotEmpty()) {
-            OutlinedTextField(filter, { filter = it }, label = { Text("項目を検索（ID または名称）") }, singleLine = true,
-                enabled = !s.running, modifier = Modifier.fillMaxWidth())
-            val shown = s.params.filter { filter.isBlank() || it.id.contains(filter, true) || it.name.contains(filter, true) }.take(40)
-            shown.forEach { p ->
-                CheckRow("${p.id}  ${p.name}${if (p.unit.isNotBlank()) " [${p.unit}]" else ""}", p.id in s.selected, !s.running) { c.toggleParam(p.id) }
-            }
-            Text("選択中: ${s.selected.joinToString().ifEmpty { "なし" }}")
-        }
-
-        Text("3. 確認（毎回必要）", fontWeight = FontWeight.Bold)
-        CheckRow("停車中（P レンジ／パーキングブレーキ）", s.stationaryParked, !s.running) { c.setChecks(stationary = !s.stationaryParked) }
-        CheckRow("所有者が立ち会っている", s.ownerPresent, !s.running) { c.setChecks(owner = !s.ownerPresent) }
-        CheckRow("他の診断ツールを同時に接続していない", s.noOtherTool, !s.running) { c.setChecks(noTool = !s.noOtherTool) }
-        CheckRow("表示されたアダプターが対象と一致する", s.adapterMatches, !s.running && s.firmware != null) { c.setChecks(adapter = !s.adapterMatches) }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Button(onClick = c::start, enabled = s.canStart) { Text("実車読み取りを開始") }
             Button(onClick = { c.stop("手動で停止しました") }, enabled = s.running) { Text("停止") }
+            Text("状態: ${s.sourceLine}", style = MaterialTheme.typography.bodySmall)
         }
         s.message?.let { Text(it, color = Color(0xFFB00020)) }
-        HorizontalDivider()
-        Text("状態: ${s.sourceLine}")
         s.values.forEach { v ->
             Text(if (v.value != null) "${v.name}: ${"%.2f".format(v.value)} ${v.unit}" else "${v.name}: 欠測（${v.missingReason}）",
                 style = MaterialTheme.typography.titleMedium)
+        }
+        HorizontalDivider()
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("build ${BuildConfig.VERSION_NAME} / ${BuildConfig.SOURCE_SHA.take(12)} — Server 接続なし・遠隔変更なし・ローカル記録のみ",
+                style = MaterialTheme.typography.bodySmall)
+
+            Text("1. アダプター", fontWeight = FontWeight.Bold)
+            Button(onClick = c::checkAdapter, enabled = !s.running && !s.busy) { Text("アダプター確認") }
+            Text(s.adapterLine)
+
+            Text("2. 定義ファイルと項目（最大 ${FieldVehicleLimits.MAX_PARAMETERS} 項目、SSM 標準パラメータのみ）", fontWeight = FontWeight.Bold)
+            Button(onClick = onPick, enabled = !s.running && !s.busy) { Text("定義XMLを選択") }
+            Text(s.definitionLine)
+            if (s.params.isNotEmpty()) {
+                OutlinedTextField(filter, { filter = it }, label = { Text("項目を検索（ID または名称）") }, singleLine = true,
+                    enabled = !s.running, modifier = Modifier.fillMaxWidth())
+                val shown = s.params.filter { filter.isBlank() || it.id.contains(filter, true) || it.name.contains(filter, true) }.take(40)
+                shown.forEach { p ->
+                    CheckRow("${p.id}  ${p.name}${if (p.unit.isNotBlank()) " [${p.unit}]" else ""}", p.id in s.selected, !s.running) { c.toggleParam(p.id) }
+                }
+                Text("選択中: ${s.selected.joinToString().ifEmpty { "なし" }}")
+            }
+
+            Text("3. 確認（毎回必要）", fontWeight = FontWeight.Bold)
+            CheckRow("停車中（P レンジ／パーキングブレーキ）", s.stationaryParked, !s.running) { c.setChecks(stationary = !s.stationaryParked) }
+            CheckRow("所有者が立ち会っている", s.ownerPresent, !s.running) { c.setChecks(owner = !s.ownerPresent) }
+            CheckRow("他の診断ツールを同時に接続していない", s.noOtherTool, !s.running) { c.setChecks(noTool = !s.noOtherTool) }
+            CheckRow("表示されたアダプターが対象と一致する", s.adapterMatches, !s.running && s.firmware != null) { c.setChecks(adapter = !s.adapterMatches) }
         }
     }
 }
