@@ -58,7 +58,7 @@ Logger Definitions XML（ユーザー提供・リポジトリ外）
 | `core/vehicle/adapter/VehicleAdapters.kt` | `openPortEcuSource(gate, …)` 配線点を追加（gate 閉なら UnsupportedEcuSource） |
 | `core/vehicle/SsmEcuSource.kt` | ① 安全拒否は再試行せず停止 ② **失敗した transport を再接続待ちの前に close**（従来は reconnectDelay 経過後に close していた。今回の試験で発見） |
 | `core/vehicle/SsmDefinitionBinding.kt`（新規） | 定義→SSM アドレス・storage type・endian・主変換、対応ビット判定、読取分類 |
-| `core/definitions/LoggerDefinition(.Parser).kt` | 任意属性 `ecubyteindex`/`ecubit` を保持（範囲検査、片方のみは拒否） |
+| `core/definitions/LoggerDefinition(.Parser).kt` | 任意属性 `ecubyteindex`/`ecubit` を保持（不正値・片方のみは能力不明として扱い、定義全体は拒否しない。統合レビュー P2-1 で変更） |
 
 ### 読取分類（`EcuParameterSupport`）
 
@@ -95,7 +95,7 @@ Logger Definitions XML（ユーザー提供・リポジトリ外）
 新規 `LiveEcuSessionE2ETest`: 合成 OpenPort → SsmEcuSource → SessionManager → SqliteSpool。observation は SYNTHETIC、無応答は `values_missing`（ecu_no_response）、未定義は not_in_ecu_definition、ゼロ埋めなし、全セッション close。
 
 新規 `SsmDefinitionBindingTest`（合成 XML `core/src/test/resources/definitions/synthetic_ssm_binding.xml`、ID・ECU ID・アドレスはすべて自作）:
-- 属性 ecubyteindex/ecubit の解析と不正値拒否
+- 属性 ecubyteindex/ecubit の解析（不正値は能力不明）
 - 全分類（possibly/not_supported/definition_mismatch/not_in_definition）、カタログ存在だけでは verified にならない、詳細文字列に ROM ID を含まない
 - アドレス展開・uint16/int16 little endian/float/主変換単位
 - ECU 固有アドレスは一致する ECU ID が必要、init なしでは対応ビット不明

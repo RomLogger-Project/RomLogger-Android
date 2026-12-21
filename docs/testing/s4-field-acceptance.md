@@ -4,7 +4,7 @@
 - 対象: S4-B（後半）。**所有者（オーナー）の明示指示があるまで着手しない。** 各段階にも個別の許可ゲートがある（§2）。
 - 対象機材: 車両 BP5（EJ20X、SSM/K-Line）、実運用端末 X10（Android 13 / API 33 想定）、OpenPort 2.0（普段のロギングは互換機。2026-12-20 ユーザー方針）。
 - 関連: [S1 実機手順](../vehicle/s1-ssm-real-hardware-test.md)、[S3 OpenPort transport](../vehicle/s3-openport-transport.md)、[S3 Lab 結果](../progress/S3-AC-lab.md)、[実 Server 結合手順](s3-live-server-test.md)、[ローカル Lab](s2-local-lab.md)、台帳 [S4.md](../progress/S4.md)。
-- 「統合時に確定」の欄は S4-A1〜A3 の成果（ゲート名・手順・設定名）が統合された時点で統括が埋める。空欄のまま試験を始めない。
+- 「統合時に確定」の欄は S4-A 統合時（2026-12-21）に埋めた。「未作成」とある実車用ビルド関連は S4-B の別承認で確定するまで試験を始めない。
 
 ## 0. この受入で行わないこと（範囲外）
 
@@ -20,7 +20,7 @@
 |---|---|---|---|
 | P-1 | 受入候補 APK の HEAD・sha256・署名種別 | CI の `apk-facts.md`（artifact `romlogger-debug-apk-<sha>`）と端末へ入れるファイルの sha256 が一致 | sha256 を記録（APK ファイル自体は共有しない） |
 | P-2 | 通常 debug/release APK が実車へ送信できないこと | CI `Vehicle send gate guard` PASS、`apk-facts.md` の `vehicle_send_gate` 行、S4-A1 のゲート試験 PASS | CI run URL |
-| P-3 | 実車用ビルドの区別 | 実車用ビルドは通常 APK と別の成果物（統合時に確定: ビルド種別名 ＿＿、ゲート名 ＿＿、成果物名 ＿＿）。通常 APK を実車用に「設定で切り替える」経路がないこと | ビルド手順・sha256 |
+| P-3 | 実車用ビルドの区別 | 実車用ビルドは通常 APK と別の成果物（S4-A 統合時点: ゲート名 `LiveEcuGate.BUILD_ENABLED`（core/vehicle、コード定数 false）。実車用のビルド種別名・成果物名は**未作成**で、S4-B でオーナー承認後に設計する。CI の `check-vehicle-gate.sh` が通常 APK のゲート false を検査）。通常 APK を実車用に「設定で切り替える」経路がないこと | ビルド手順・sha256 |
 | P-4 | CI 回帰 | build（core/app unit・lint・assembleDebug/Release）PASS、emulator-smoke と lifecycle（更新・DB/設定保持・オフライン・再起動・ペアリング画面）PASS | CI run URL |
 | P-5 | X10 の基本情報 | Android/API、ABI、画面解像度、GPS feature（`android.hardware.location.gps`）、USB host、メーカー独自の省電力設定の有無を記録（識別子・シリアルは記録しない） | メモ |
 | P-6 | 既存データの退避 | X10 に旧版が入っている場合、未送信（未ACK）記録の有無を確認。debug APK は CI run ごとに鍵が違い、別 run の APK へは `adb install -r` できない（INSTALL_FAILED_UPDATE_INCOMPATIBLE）。アンインストールは端末内の未送信記録を消すので、先に送信完了または退避の判断を所有者に仰ぐ | 判断記録 |
@@ -58,9 +58,9 @@
 
 ### 3.2 実車用ビルドの導入と明示承認（G2）
 
-- 通常の debug/release APK は実車へ送信できない（P-2）。実車用は**別の成果物**で、導入と有効化に所有者の明示承認が要る（統合時に確定: 手順 ＿＿、ゲート名 ＿＿、有効化の確認表示 ＿＿）。
+- 通常の debug/release APK は実車へ送信できない（P-2）。実車用は**別の成果物**で、導入と有効化に所有者の明示承認が要る（S4-A 統合時点: ゲート名 `LiveEcuGate.BUILD_ENABLED`。閉じている間の拒否理由 `LiveEcuGate.REASON_CLOSED`「実車ECU送信はこのビルドで無効です…」。実車用ビルドの作成手順と有効化の確認表示は**未作成**で、S4-B の別承認で決める）。
 - 有効化は永続設定やリモート設定からはできない設計であることを導入前に確認する（S4-A1/A3 の試験結果を参照）。
-- 導入後、設定画面で次を確認してから進む: 取得モードの表示が MOCK ではなく実測であること、SYNTHETIC 表示がないこと、計画変更（遠隔）が OFF であること（統合時に確定: 表示名 ＿＿）。
+- 導入後、設定画面で次を確認してから進む: 取得モードの表示が MOCK ではなく実測であること、SYNTHETIC 表示がないこと、計画変更（遠隔）が OFF であること（S4-A 統合時点: 計画変更は画面表示なし。コード定数 `RemoteConfigFlags.PRODUCTION`（適用 OFF）と `RemoteCommandPolicy.CLAIM_RECONCILE_ENABLED=false`（claim/reconcile 停止）で固定。APK facts の vehicle_send_gate 行で確認）。
 
 ### 3.3 初回の安全な SSM 読取: init（G3）
 
@@ -74,7 +74,7 @@
 1. 定義ファイル（P-7）から冷却水温など変化の遅い 1〜2 項目を選び、`0xA8`（単発応答）で読む。
 2. 値がメーターに表示され、端末内に MEASURED として記録されること。SYNTHETIC 表示が出ないこと。
 3. 段階的に 1 → 5 → 10 → 20 項目（上限 20）へ増やし、各段階で達成周期と欠測率を記録。2 Hz を下回る点を記録する（[S1 手順](../vehicle/s1-ssm-real-hardware-test.md) §4 6.）。
-4. 対応ビット（init 応答）と定義の照合: カタログにあるだけの項目を「読取可」としない。実際に読取に成功した項目だけを verified とし、未検証は possibly_supported / 未取得のまま（S4-A1 の分類、統合時に確定: 表示名 ＿＿）。非対応・通信異常・定義不一致が区別して表示されること。
+4. 対応ビット（init 応答）と定義の照合: カタログにあるだけの項目を「読取可」としない。実際に読取に成功した項目だけを verified とし、未検証は possibly_supported / 未取得のまま（S4-A1 の分類: verified_readable / possibly_supported / not_supported / communication_error / definition_mismatch / not_in_definition。S4-A 時点で UI 表示は未実装のため、S4-B で確認方法を実車用ビルドの設計と合わせて決める）。非対応・通信異常・定義不一致が区別して表示されること。
 
 ### 3.5 値・未取得・タイミングの照合（G4）
 
@@ -89,7 +89,7 @@
 
 ### 3.6 実 GNSS/IMU（X10）（G5）
 
-1. 停車状態で、実測モード（統合時に確定: release/実車用ビルドでの扱い ＿＿）を有効にし、位置権限を許可。屋外で GNSS が測位すること（「GNSS: 取得中」）。初回測位までの時間を記録。
+1. 停車状態で、実測モード（S4-A 統合時点: 実測 GNSS/IMU モードは debug ビルド限定、release は常に MOCK。実車用ビルドでの扱いは S4-B で決める）を有効にし、位置権限を許可。屋外で GNSS が測位すること（「GNSS: 取得中」）。初回測位までの時間を記録。
 2. 位置権限を拒否 → 「権限なし」表示、ECU/IMU は継続（S3 C-6 と同じ判定）。
 3. IMU（加速度・ジャイロ）が記録され、端末座標系のままであること（車両軸への変換はしない）。取付向きは記録してよい（写真は車内・車外の識別情報が写らないもの）。
 4. GNSS 送信 OFF: OFF 中の位置が Server に届かないこと（§3.8 の隔離 Server、または送信なし構成で端末側の LOCAL_ONLY を確認）。
@@ -111,7 +111,7 @@
 
 ### 3.9 再起動・更新（G8）
 
-1. 記録中に端末を再起動（または X10 の電源断に相当する ACC OFF/ON）→ 記録の再開/停止の振る舞いが設計どおり（S4-A2、統合時に確定: 期待挙動 ＿＿）。再起動前の記録が消えていない。
+1. 記録中に端末を再起動（または X10 の電源断に相当する ACC OFF/ON）→ 記録の再開/停止の振る舞いが設計どおり（S4-A2 確認済みの既存設計: MeasurementService は START_STICKY。ユーザー停止後は再起動しない。プロセス死後の sticky 再起動は**新しい run** を開始し旧 run は再開しない。USB で開始した run はアダプター不在なら猶予後に停止。CI lifecycle では force-stop 後の再起動で状態「未開始」）。再起動前の記録が消えていない。
 2. 同一署名での更新: 旧版 → 候補 APK を `adb install -r` で更新し、未送信記録・設定（GNSS 送信 OFF 等）が残る。CI ではエミュレーター上で同一 job 内の debug 鍵で確認済み（lifecycle）。**別 CI run の debug APK 同士は鍵が違い更新できない**。実機で更新を試すなら、同じ鍵で作った 2 版（Lab で作る）を使う。正式署名鍵はまだなく、作成・変更は本受入の範囲外。
 3. 更新・再起動で実車送信ゲートの状態が変わらないこと（実車用ビルドの有効化が勝手に引き継がれない／通常 APK に戻したら送信できない）。
 
@@ -191,7 +191,7 @@
 | S1-T06 | CarPlay/ミラーリング共存 | S1 | NOT RUN | §3.7 4. |
 | S3 #38 | 停止後同期のバックオフ（P3） | S3-C | 既知（最大数分） | §3.8 で観察のみ |
 | CI 更新 | 実機上の同一署名更新 | S4-A4 | エミュレーターのみ PASS（CI lifecycle） | §3.9 2. |
-| S4-A1〜A3 | ゲート名・実車用ビルド・計画変更 OFF の表示 | S4-A | 統合時に確定 | §1 P-3、§3.2、§3.10 |
+| S4-A1〜A3 | ゲート名・実車用ビルド・計画変更 OFF の表示 | S4-A | ゲート名・OFF 固定は確定、実車用ビルドは S4-B で設計 | §1 P-3、§3.2、§3.10 |
 | 遠隔動的変更 | Server/MCP からの計画配送で実車の取得を変える | S4-A3 | 実車・本番は disabled | **範囲外（別承認ゲート）** |
 
 ## 11. 記録様式（例）
