@@ -80,7 +80,7 @@ jobs:
           REL=$(ls app/build/outputs/apk/release/*.apk 2>/dev/null | head -1 || true)
           if [ -n "$REL" ]; then docs/testing/scripts/apk-facts.sh "$REL" release facts || rc=1; fi
           BASE=$(ls baseline-apk/*.apk 2>/dev/null | head -1 || true)
-          if [ -n "$BASE" ]; then docs/testing/scripts/apk-facts.sh "$BASE" baseline facts || rc=1; fi
+          if [ -n "$BASE" ]; then FACTS_HEAD="$UPGRADE_BASELINE_SHA" docs/testing/scripts/apk-facts.sh "$BASE" baseline facts || rc=1; fi
           cert() { awk -F'\t' '$1=="cert_sha256"{print $2}' "facts/apk-facts-$1.tsv" 2>/dev/null; }
           {
             echo "# RomLogger CI APK facts"

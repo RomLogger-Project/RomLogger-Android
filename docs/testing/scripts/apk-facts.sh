@@ -66,8 +66,8 @@ nsc_domains=$(echo "$NSC" | sed -n 's/^ *T: "\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' | t
 
 # Signing: v1/v2/v3 schemes and the certificate (never a release key in CI).
 schemes=$(echo "$SIGN" | sed -n 's/^Verified using \(v[0-9.]*\) scheme.*: true$/\1/p' | tr '\n' ' ')
-cert_dn=$(echo "$SIGN" | sed -n 's/^Signer #1 certificate DN: //p' | head -1)
-cert_sha=$(echo "$SIGN" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1)
+cert_dn=$(echo "$SIGN" | grep -i -m1 "certificate DN:" | sed 's/.*certificate DN: *//I')
+cert_sha=$(echo "$SIGN" | grep -i -m1 "certificate SHA-256 digest:" | sed 's/.*digest: *//I')
 if [ $SIGN_RC -ne 0 ]; then
   if echo "$SIGN" | grep -qiE "no (jar )?signatures|missing meta-inf|does not verify"; then sign_kind="unsigned"; else sign_kind="unverifiable"; fi
 elif echo "$cert_dn" | grep -q "CN=Android Debug"; then
@@ -118,6 +118,10 @@ esac
   echo "| permissions | $perms |"
   echo "| nsc_domains | ${nsc_domains:-none} |"
   echo
+  echo "apksigner (rc=$SIGN_RC):"
+  echo '```'
+  echo "$SIGN" | grep -iE "^(Verified using|Signer|Number of signers|DOES NOT VERIFY|ERROR)" | head -20
+  echo '```'
   if [ ${#FAILS[@]} -eq 0 ]; then echo "Policy: **PASS**"; else echo "Policy: **FAIL**"; for f in "${FAILS[@]}"; do echo "- $f"; done; fi
   echo
   echo "Notes: CI builds are synthetic test builds, not releases. Debug APKs are signed with the CI"
