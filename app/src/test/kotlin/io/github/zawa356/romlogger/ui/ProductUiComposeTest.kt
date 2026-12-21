@@ -1,0 +1,247 @@
+package io.github.zawa356.romlogger.ui
+
+import android.net.Uri
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import io.github.zawa356.romlogger.core.acquisition.LatestValue
+import io.github.zawa356.romlogger.core.acquisition.LoggerState
+import io.github.zawa356.romlogger.core.acquisition.SourceBinding
+import io.github.zawa356.romlogger.core.acquisition.SourceState
+import io.github.zawa356.romlogger.core.acquisition.SourceStatus
+import io.github.zawa356.romlogger.core.config.AppSettings
+import io.github.zawa356.romlogger.core.config.display.BuiltInDisplayPresets
+import io.github.zawa356.romlogger.core.definitions.ParameterCatalog
+import io.github.zawa356.romlogger.core.model.ChannelKind
+import io.github.zawa356.romlogger.core.model.ParamValue
+import io.github.zawa356.romlogger.core.model.Provenance
+import io.github.zawa356.romlogger.core.remote.MeasurementChip
+import io.github.zawa356.romlogger.core.spool.SpoolStats
+import io.github.zawa356.romlogger.core.sync.SyncPhase
+import io.github.zawa356.romlogger.core.sync.SyncStatus
+import io.github.zawa356.romlogger.vehicle.DefinitionUi
+import io.github.zawa356.romlogger.vehicle.ParamSupportUi
+import io.github.zawa356.romlogger.vehicle.VehicleFeature
+import io.github.zawa356.romlogger.vehicle.VehicleParamUi
+import io.github.zawa356.romlogger.vehicle.VehicleSourceMode
+import io.github.zawa356.romlogger.vehicle.VehicleUi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import androidx.compose.ui.test.onAllNodesWithText
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/** Test double of the S6 vehicle feature: records calls, never touches USB or files. */
+private class FakeVehicleFeature(initial: VehicleUi) : VehicleFeature {
+    val state = MutableStateFlow(initial)
+    override val ui: StateFlow<VehicleUi> = state
+    val calls = mutableListOf<String>()
+    override fun catalog(): ParameterCatalog? = null
+    override fun definitionFingerprint(): String? = null
+    override fun ecuBindings(ecuIds: List<String>, targetHz: Double, remoteSwitch: Boolean): List<SourceBinding> = emptyList()
+    override fun importDefinition(uri: Uri) { calls += "import" }
+    override fun loadSyntheticDefinition() { calls += "synthetic" }
+    override fun checkAdapter() { calls += "adapter" }
+    override fun setSafetyAcknowledged(acknowledged: Boolean) { calls += "ack:$acknowledged" }
+    override fun setSourceMode(mode: VehicleSourceMode) { calls += "mode:$mode" }
+    override fun onUsbDetached() {}
+    override fun onRunEnded() {}
+
+    fun callbacks(onPick: () -> Unit) = VehicleCallbacks(
+        onPickDefinition = onPick,
+        onLoadSyntheticDefinition = ::loadSyntheticDefinition,
+        onCheckAdapter = ::checkAdapter,
+        onAcknowledgeSafety = { setSafetyAcknowledged(true) },
+        onSetSourceMode = ::setSourceMode,
+    )
+}
+
+/** S6 product UI on Robolectric. Synthetic values only (no real vehicle data). */
+@RunWith(RobolectricTestRunner::class)
+class ProductUiComposeTest {
+    @get:Rule val compose = createComposeRule()
+    private val now = 1_700_000_000_000L
+
+    private val syntheticVehicle = VehicleUi(
+        mode = VehicleSourceMode.OPENPORT,
+        adapterLine = "アダプター未接続",
+        definition = DefinitionUi("synthetic-demo.xml", "1", "0123456789ab", now - 60_000, 30, 12, 2, synthetic = true),
+        safetyAcknowledged = false,
+        params = listOf(
+            VehicleParamUi("ecu.engine_speed", "Engine Speed", "rpm", ecuSpecific = false, support = ParamSupportUi.CANDIDATE),
+            VehicleParamUi("ecu.iam", "IAM", "", ecuSpecific = true, support = ParamSupportUi.CONVERSION_UNSUPPORTED),
+        ),
+        linkLine = "停止中",
+        startBlockers = listOf("安全確認が未完了"),
+    )
+
+    private fun meterState(
+        logger: LoggerState = LoggerState.LOGGING,
+        vehicle: VehicleUi? = null,
+    ): MeterUiState {
+        val snapshot = MeterUiStateBuilder.emptySnapshot().copy(
+            loggerState = logger,
+            runId = if (logger == LoggerState.LOGGING) "00000000-0000-4000-8000-000000000000" else null,
+            latest = mapOf(
+                "ecu.engine_speed" to LatestValue(ParamValue("ecu.engine_speed", 3250.0), ChannelKind.ECU, Provenance.SYNTHETIC, now - 100),
+                "ecu.coolant_temp" to LatestValue(ParamValue("ecu.coolant_temp", 88.0), ChannelKind.ECU, Provenance.MEASURED, now - 60_000),
+            ),
+            sources = mapOf(
+                ChannelKind.ECU to SourceState(SourceStatus.UNSUPPORTED),
+                ChannelKind.GNSS to SourceState(SourceStatus.PERMISSION_DENIED),
+                ChannelKind.IMU to SourceState(SourceStatus.RUNNING),
+            ),
+            recentHz = 9.8,
+        )
+        return MeterUiStateBuilder.build(
+            snapshot, SpoolStats(12, 1000, 3, 2, 0, null), SyncStatus(SyncPhase.IDLE), BuiltInDisplayPresets.resolve("standard"),
+            null, emptyList(), now,
+            measurement = listOf(MeasurementChip("計測: 端末設定", false)),
+            profileName = "Standard", runStartedAtMs = now - 65_000, vehicle = vehicle,
+        )
+    }
+
+    private fun settings(vehicle: VehicleUi?, callbacks: VehicleCallbacks = VehicleCallbacks(), logger: LoggerState = LoggerState.STOPPED) =
+        compose.setContent {
+            RomLoggerTheme {
+                SettingsScreen(AppSettings(), false, BuiltInDisplayPresets.all, listOf("standard", "engine"), logger,
+                    onSaveSettings = {}, onSaveToken = {}, onStart = {}, onStop = {}, onBack = {},
+                    vehicle = vehicle, vehicleCallbacks = callbacks, sync = meterState().sync)
+            }
+        }
+
+    @Test fun vehicleSectionsHiddenWithoutTheFeature() {
+        settings(vehicle = null)
+        compose.onNodeWithText("実車（ECU・読み取り専用）").assertDoesNotExist()
+        compose.onNodeWithText("定義XMLを選択").assertDoesNotExist()
+        compose.onNodeWithText("実車で使う前の確認（初回のみ）").assertDoesNotExist()
+        compose.onNodeWithText("アダプターを確認").assertDoesNotExist()
+        // Normal settings still offer what exists in every build.
+        compose.onNodeWithText("計測プリセット").assertExists()
+        compose.onNodeWithText("表示プリセット").assertExists()
+        compose.onNodeWithText("位置情報（GNSS）をServerへ送信").assertExists()
+        compose.onNodeWithText("USB接続で記録を自動開始").assertExists()
+        compose.onNodeWithText("同期状態").assertExists()
+        compose.onNodeWithText("未送信: 12件").assertExists()
+        compose.onNodeWithText("端末登録").assertExists()
+        // Developer items are collapsed.
+        compose.onNodeWithText("Server URL（手動）").assertDoesNotExist()
+        compose.onNodeWithText("ACK済みデータ保持日数").assertDoesNotExist()
+        compose.onNodeWithText("▶ 詳細設定（開発者向け）").performScrollTo().performClick()
+        compose.onNodeWithText("Server URL（手動）").assertExists()
+        compose.onNodeWithText("USB: 接続なし").assertExists()
+    }
+
+    @Test fun meterHidesVehicleChipsWithoutTheFeature() {
+        compose.setContent { RomLoggerTheme { MeterScreen(meterState(), onOpenSettings = {}) } }
+        compose.onNodeWithText("ECU接続:", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("開始前に必要", substring = true).assertDoesNotExist()
+    }
+
+    @Test fun vehicleSectionWithFakeFeatureForwardsActions() {
+        val fake = FakeVehicleFeature(syntheticVehicle)
+        var picked = 0
+        settings(fake.ui.value, fake.callbacks { picked++ })
+        compose.onNodeWithText("実車で使う前の確認（初回のみ）").assertExists()
+        compose.onNodeWithText("・停車中に記録を開始する").assertExists()
+        compose.onNodeWithText("・他の診断機・ツールを同時に接続しない").assertExists()
+        compose.onNodeWithText("上記を確認しました").performScrollTo().performClick()
+        compose.onNodeWithText("定義: synthetic-demo.xml").assertExists()
+        compose.onNodeWithText("合成").assertExists() // synthetic definition label
+        compose.onNodeWithText(definitionSummary(syntheticVehicle.definition!!)).assertExists()
+        compose.onNodeWithText("定義XMLを選択").performScrollTo().performClick()
+        compose.onNodeWithText("合成デモ定義を読込（合成）").performScrollTo().performClick()
+        compose.onNodeWithText("アダプターを確認").performScrollTo().performClick()
+        compose.onNodeWithText("合成SSM（試験用・合成データ）").performScrollTo().performClick()
+        compose.onNodeWithText("・安全確認が未完了").assertExists()
+        compose.onNodeWithText("▶ 項目の対応状況（読取可能 1/2）").performScrollTo().performClick()
+        compose.onNodeWithText("未取得: 変換式に未対応").assertExists()
+        compose.onNodeWithText("読取候補（実ECU未確認）").assertExists()
+        compose.onNodeWithText("ECU固有").assertExists()
+        compose.onNodeWithText("標準").assertExists()
+        assertEquals(1, picked)
+        assertEquals(listOf("ack:true", "synthetic", "adapter", "mode:SYNTHETIC_SSM"), fake.calls)
+    }
+
+    @Test fun acknowledgedSafetyHidesTheCardAndLoggingLocksTheSource() {
+        settings(syntheticVehicle.copy(safetyAcknowledged = true, definitionError = "XMLの構文エラー"), logger = LoggerState.LOGGING)
+        compose.onNodeWithText("実車で使う前の確認（初回のみ）").assertDoesNotExist()
+        compose.onNodeWithText("安全確認: 確認済み（読み取り専用）").assertExists()
+        compose.onNodeWithText("記録中は取得元を変更できません").assertExists()
+        compose.onNodeWithText("前の定義を使い続けます", substring = true).assertExists()
+    }
+
+    @Config(qualifiers = "w1280dp-h720dp-land")
+    @Test fun statusStripShowsRunProfileRateSyncAndVehicleLink() {
+        compose.setContent {
+            RomLoggerTheme { MeterScreen(meterState(vehicle = syntheticVehicle.copy(linkLine = "読取中", startBlockers = emptyList())), onOpenSettings = {}) }
+        }
+        compose.onNodeWithText("記録中").assertIsDisplayed()
+        compose.onNodeWithText("経過 01:05").assertIsDisplayed()
+        compose.onNodeWithText("プロファイル: Standard").assertIsDisplayed()
+        compose.onNodeWithText("9.8Hz").assertIsDisplayed()
+        compose.onNodeWithText("未送信 12").assertIsDisplayed()
+        compose.onNodeWithText("計測: 端末設定").assertIsDisplayed()
+        compose.onNodeWithText("ECU接続: 読取中").assertIsDisplayed()
+        compose.onNodeWithText("記録停止").assertIsDisplayed()
+        compose.onNodeWithText("設定").assertIsDisplayed()
+    }
+
+    @Config(qualifiers = "w1280dp-h720dp-land")
+    @Test fun startBlockersShownNextToStartAndStartStillForwarded() {
+        var started = 0
+        compose.setContent {
+            RomLoggerTheme {
+                MeterScreen(meterState(LoggerState.STOPPED, syntheticVehicle.copy(message = "定義XMLを読み込んでください")),
+                    onOpenSettings = {}, onStart = { started++ })
+            }
+        }
+        compose.onNodeWithText("開始前に必要: 安全確認が未完了").assertIsDisplayed()
+        compose.onNodeWithText("定義XMLを読み込んでください").assertExists()
+        compose.onNodeWithText("経過", substring = true).assertDoesNotExist() // not logging
+        compose.onNodeWithText("記録開始").performClick()
+        assertEquals(1, started)
+    }
+
+    @Test fun meterDistinguishesMissingStaleAndSynthetic() {
+        compose.setContent { RomLoggerTheme { MeterScreen(meterState(), onOpenSettings = {}) } }
+        compose.onNodeWithText("合成").assertExists() // synthetic rpm
+        compose.onNodeWithText("実測").assertExists() // measured coolant
+        compose.onNodeWithText("古い", substring = true).assertExists() // coolant 60 s old
+        // boost, IAM, knock...: no value from the unsupported ECU source -> reason shown, never 0
+        assertTrue(compose.onAllNodesWithText("欠測: ECU非対応").fetchSemanticsNodes().isNotEmpty())
+    }
+
+    @Config(qualifiers = "w411dp-h891dp-port")
+    @Test fun portraitMeterAndSettingsDoNotCrashAndKeepControlsVisible() {
+        compose.setContent {
+            RomLoggerTheme { MeterScreen(meterState(LoggerState.STOPPED, syntheticVehicle), onOpenSettings = {}) }
+        }
+        compose.onNodeWithText("記録開始").assertIsDisplayed()
+        compose.onNodeWithText("設定").assertIsDisplayed()
+        compose.onNodeWithText("SYNTHETIC / 合成データ").assertIsDisplayed()
+    }
+
+    @Config(qualifiers = "w411dp-h891dp-port")
+    @Test fun portraitSettingsRenders() {
+        settings(syntheticVehicle)
+        compose.onNodeWithText("← メーター").assertIsDisplayed()
+        compose.onNodeWithText("記録開始").assertIsDisplayed()
+    }
+
+    @Config(qualifiers = "w960dp-h540dp-land")
+    @Test fun smallLandscapeHeadUnitKeepsControlsVisible() {
+        compose.setContent {
+            RomLoggerTheme { MeterScreen(meterState(vehicle = syntheticVehicle.copy(startBlockers = emptyList())), onOpenSettings = {}) }
+        }
+        compose.onNodeWithText("記録停止").assertIsDisplayed()
+        compose.onNodeWithText("設定").assertIsDisplayed()
+    }
+}

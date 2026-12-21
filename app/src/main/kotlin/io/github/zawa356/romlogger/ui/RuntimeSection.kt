@@ -50,10 +50,25 @@ data class RuntimeCallbacks(
     val onAcknowledgeUnknown: () -> Unit = {},
 )
 
-/** Settings section; used while parked only (no prompt is shown from the meter). */
+/**
+ * All runtime settings in one column (kept for tests and reuse). The settings screen uses the
+ * parts below individually: normal parts at the top, developer parts under 詳細設定 (S6).
+ */
 @Composable
 fun RuntimeSection(ui: RuntimeUi, callbacks: RuntimeCallbacks, modifier: Modifier = Modifier) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        PermissionSection(ui, callbacks)
+        UsbAutoStartSection(ui, callbacks, showStatus = true)
+        GnssUploadSection(ui, callbacks)
+        RemoteSessionSection(ui, callbacks, includeAcknowledge = true)
+        DeviceSensorSection(ui, callbacks)
+    }
+}
+
+/** Runtime permission notes and buttons; used while parked only (no prompt from the meter). */
+@Composable
+fun PermissionSection(ui: RuntimeUi, callbacks: RuntimeCallbacks) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (ui.permissionNotes.isEmpty()) {
             Text("権限: 問題なし", color = MeterColors.Ok)
         } else {
@@ -70,6 +85,13 @@ fun RuntimeSection(ui: RuntimeUi, callbacks: RuntimeCallbacks, modifier: Modifie
                 "再度表示されない場合はアプリ設定から許可してください。",
             color = MeterColors.Dim, fontSize = 13.sp,
         )
+    }
+}
+
+/** USB auto start switch; [showStatus] adds the attach/auto-start diagnostics line. */
+@Composable
+fun UsbAutoStartSection(ui: RuntimeUi, callbacks: RuntimeCallbacks, showStatus: Boolean) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("USB接続で記録を自動開始", color = MeterColors.Text, modifier = Modifier.weight(1f))
             Switch(checked = ui.usbAutoStart, onCheckedChange = callbacks.onSetUsbAutoStart)
@@ -80,7 +102,19 @@ fun RuntimeSection(ui: RuntimeUi, callbacks: RuntimeCallbacks, modifier: Modifie
                 "手動で開始した記録は止めません。",
             color = MeterColors.Dim, fontSize = 13.sp,
         )
-        ui.usbStatus?.let { Text("USB: $it", color = MeterColors.Dim) }
+        if (showStatus) UsbStatusLine(ui)
+    }
+}
+
+@Composable
+fun UsbStatusLine(ui: RuntimeUi) {
+    Text("USB: ${ui.usbStatus ?: "接続なし"}", color = MeterColors.Dim)
+}
+
+/** GNSS upload privacy switch (S3-D). */
+@Composable
+fun GnssUploadSection(ui: RuntimeUi, callbacks: RuntimeCallbacks) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("位置情報（GNSS）をServerへ送信", color = MeterColors.Text, modifier = Modifier.weight(1f))
             Switch(checked = ui.gnssUpload, onCheckedChange = callbacks.onSetGnssUpload)
@@ -95,34 +129,51 @@ fun RuntimeSection(ui: RuntimeUi, callbacks: RuntimeCallbacks, modifier: Modifie
         )
         if (ui.gnssUploadPending) Text("切替を反映中…（通信中の送信の完了を待っています）", color = MeterColors.Caution)
         if (ui.gnssUploadFailed) Text(gnssUploadFailureText(ui.gnssUpload), color = MeterColors.Caution)
-        if (ui.remoteTestAvailable) {
-            Text("遠隔計測変更の試験（停車中・所有者のみ）", color = MeterColors.Text)
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedButton(onClick = { callbacks.onRemoteTestSession(true) }) { Text("この記録で試験を開始") }
-                OutlinedButton(onClick = { callbacks.onRemoteTestSession(false) }) { Text("終了") }
-            }
-            OutlinedButton(onClick = callbacks.onAcknowledgeUnknown) { Text("結果不明の遠隔指示を確認済みにする") }
-            Text(
-                "記録中のみ開始できます。開始すると、承認済みの計測計画（読み取り項目と周期だけ）をServerから受け取り、" +
-                    "この記録の中で切り替えます。記録の停止・別の記録・60分経過・アプリ再起動で自動的に終了します。" +
-                    "Serverから有効にすることはできません。状態はメーター上部に表示されます。" +
-                    "「結果不明」は再実行しません。端末の実際の計測状態を確認してから確認済みにしてください" +
-                    "（Server側は管理者が別途終結します）。",
-                color = MeterColors.Dim, fontSize = 13.sp,
-            )
+    }
+}
+
+/** Owner remote measurement session (S5); shown only where the build allows it. */
+@Composable
+fun RemoteSessionSection(ui: RuntimeUi, callbacks: RuntimeCallbacks, includeAcknowledge: Boolean) {
+    if (!ui.remoteTestAvailable) return
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("遠隔計測変更の試験（停車中・所有者のみ）", color = MeterColors.Text)
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedButton(onClick = { callbacks.onRemoteTestSession(true) }) { Text("この記録で試験を開始") }
+            OutlinedButton(onClick = { callbacks.onRemoteTestSession(false) }) { Text("終了") }
         }
-        if (ui.deviceSensorModeAvailable) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("【debug】端末のGNSS/IMUを実測で記録", color = MeterColors.Text, modifier = Modifier.weight(1f))
-                Switch(checked = ui.deviceSensorMode, onCheckedChange = callbacks.onSetDeviceSensorMode)
-            }
-            Text(
-                "ONにすると次回の記録開始から、位置（GNSS）と加速度・ジャイロ（IMU）を端末のセンサーで実測します。" +
-                    "ECUは未対応のまま取得せず、アダプターへは何も送信しません。合成データは記録しません。" +
-                    "位置権限がない場合、GNSSは未記録になります（値を補いません）。OFFで合成データ（MOCK）に戻ります。",
-                color = MeterColors.Dim, fontSize = 13.sp,
-            )
+        if (includeAcknowledge) UnknownRemoteAckButton(callbacks)
+        Text(
+            "記録中のみ開始できます。開始すると、承認済みの計測計画（読み取り項目と周期だけ）をServerから受け取り、" +
+                "この記録の中で切り替えます。記録の停止・別の記録・60分経過・アプリ再起動で自動的に終了します。" +
+                "Serverから有効にすることはできません。状態はメーター上部に表示されます。" +
+                "「結果不明」は再実行しません。端末の実際の計測状態を確認してから確認済みにしてください" +
+                "（Server側は管理者が別途終結します）。",
+            color = MeterColors.Dim, fontSize = 13.sp,
+        )
+    }
+}
+
+@Composable
+fun UnknownRemoteAckButton(callbacks: RuntimeCallbacks) {
+    OutlinedButton(onClick = callbacks.onAcknowledgeUnknown) { Text("結果不明の遠隔指示を確認済みにする") }
+}
+
+/** Debug/Lab acquisition mode switch (S3-C C-6); only where the build allows it. */
+@Composable
+fun DeviceSensorSection(ui: RuntimeUi, callbacks: RuntimeCallbacks) {
+    if (!ui.deviceSensorModeAvailable) return
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("【debug】端末のGNSS/IMUを実測で記録", color = MeterColors.Text, modifier = Modifier.weight(1f))
+            Switch(checked = ui.deviceSensorMode, onCheckedChange = callbacks.onSetDeviceSensorMode)
         }
+        Text(
+            "ONにすると次回の記録開始から、位置（GNSS）と加速度・ジャイロ（IMU）を端末のセンサーで実測します。" +
+                "ECUは未対応のまま取得せず、アダプターへは何も送信しません。合成データは記録しません。" +
+                "位置権限がない場合、GNSSは未記録になります（値を補いません）。OFFで合成データ（MOCK）に戻ります。",
+            color = MeterColors.Dim, fontSize = 13.sp,
+        )
     }
 }
 

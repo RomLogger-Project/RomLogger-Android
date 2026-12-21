@@ -36,11 +36,16 @@ fun RomLoggerRoot(
     runtime: RuntimeUi = RuntimeUi(),
     runtimeCallbacks: RuntimeCallbacks = RuntimeCallbacks(),
     enrollment: EnrollmentUi = EnrollmentUi(),
+    vehicleCallbacks: VehicleCallbacks = VehicleCallbacks(),
+    profileLabel: (String) -> String = { it },
 ) {
     var screen by rememberSaveable { mutableStateOf(RomLoggerScreen.METER) }
     RomLoggerTheme {
         when (screen) {
-            RomLoggerScreen.METER -> MeterScreen(meter, onOpenSettings = { screen = RomLoggerScreen.SETTINGS })
+            RomLoggerScreen.METER -> MeterScreen(
+                meter, onOpenSettings = { screen = RomLoggerScreen.SETTINGS },
+                onStart = callbacks.onStart, onStop = callbacks.onStop,
+            )
             RomLoggerScreen.SETTINGS -> {
                 BackHandler { screen = RomLoggerScreen.METER }
                 SettingsScreen(
@@ -58,6 +63,10 @@ fun RomLoggerRoot(
                     runtimeCallbacks = runtimeCallbacks,
                     enrollment = enrollment.copy(pendingRecords = meter.sync.pendingRecords),
                     enrollmentCallbacks = EnrollmentCallbacks(callbacks.onEnroll),
+                    vehicle = meter.vehicle,
+                    vehicleCallbacks = vehicleCallbacks,
+                    sync = meter.sync,
+                    profileLabel = profileLabel,
                 )
             }
         }
@@ -76,11 +85,13 @@ fun RomLoggerRoot(
     runtime: StateFlow<RuntimeUi>? = null,
     runtimeCallbacks: RuntimeCallbacks = RuntimeCallbacks(),
     enrollment: StateFlow<EnrollmentUi>? = null,
+    vehicleCallbacks: VehicleCallbacks = VehicleCallbacks(),
+    profileLabel: (String) -> String = { it },
 ) {
     val m by meter.collectAsStateWithLifecycle()
     val s by settings.collectAsStateWithLifecycle()
     val t by tokenConfigured.collectAsStateWithLifecycle()
     val r = runtime?.collectAsStateWithLifecycle()?.value ?: RuntimeUi()
     val e = enrollment?.collectAsStateWithLifecycle()?.value ?: EnrollmentUi()
-    RomLoggerRoot(m, s, t, measurementProfileIds, callbacks, displayPresets, r, runtimeCallbacks, e)
+    RomLoggerRoot(m, s, t, measurementProfileIds, callbacks, displayPresets, r, runtimeCallbacks, e, vehicleCallbacks, profileLabel)
 }
