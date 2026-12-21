@@ -7,6 +7,7 @@ import io.github.zawa356.romlogger.j2534.api.J2534Filter
 import io.github.zawa356.romlogger.j2534.api.J2534Ioctl
 import io.github.zawa356.romlogger.j2534.api.J2534Protocol
 import io.github.zawa356.romlogger.j2534.api.J2534Status as S
+import io.github.zawa356.romlogger.j2534.api.J2534TxFlags
 import io.github.zawa356.romlogger.j2534.api.PassThruMsg
 import io.github.zawa356.romlogger.j2534.api.PassThruVersion
 import io.github.zawa356.romlogger.j2534.api.SConfig
@@ -170,10 +171,20 @@ class VirtualKLineBackendTest {
         assertEquals(1, backend.channelCloseCalls)
     }
 
-    @Test fun `clear rx drops a late answer`() {
+    @Test fun `clear rx drops an answer that has already arrived`() {
         h.write(readReq)
+        clock.advance(100) // the answer has arrived but was not read
         assertEquals(S.STATUS_NOERROR, h.dev.passThruIoctl(h.ch, J2534Ioctl.CLEAR_RX_BUFFER, null, null))
         assertEquals(S.ERR_TIMEOUT, h.read(100).first)
+    }
+
+    @Test fun `clear rx cannot drop bytes that have not arrived yet`() {
+        h.write(readReq) // answer due ~20 ms later
+        assertEquals(S.STATUS_NOERROR, h.dev.passThruIoctl(h.ch, J2534Ioctl.CLEAR_RX_BUFFER, null, null))
+        val (st, m) = h.read(100)
+        // loopback echo first, then the ECU answer still arrives
+        assertEquals(S.STATUS_NOERROR, st)
+        assertNotNull(m)
     }
 }
 
@@ -253,6 +264,45 @@ class OpenPortKLineBackendTest {
         assertEquals(S.ERR_NOT_SUPPORTED, h.dev.passThruIoctl(h.ch, J2534Ioctl.SET_CONFIG, arrayOf(SConfig(J2534Config.P1_MAX, 2)), null))
         assertEquals(S.STATUS_NOERROR, h.dev.passThruIoctl(h.ch, J2534Ioctl.SET_CONFIG, arrayOf(SConfig(J2534Config.LOOPBACK, 1)), null))
         assertTrue(ios.flatMap { it.lines }.none { it.startsWith("ats") })
+    }
+
+    @Test fun `WAIT_P3_MIN_ONLY is refused and nothing is transmitted`() {
+        assertEquals(S.STATUS_NOERROR, h.openConnect())
+        h.passAll()
+        val before = ios.flatMap { it.lines }.size
+        val n = intArrayOf(1)
+        val st = h.dev.passThruWriteMsgs(h.ch, arrayOf(PassThruMsg(K, txFlags = J2534TxFlags.WAIT_P3_MIN_ONLY, data = readReq)), n, 100)
+        assertEquals(S.ERR_NOT_SUPPORTED, st)
+        assertEquals(0, n[0])
+        assertTrue(h.dev.passThruGetLastError().contains("WAIT_P3_MIN_ONLY"))
+        assertEquals(before, ios.flatMap { it.lines }.size)
+        assertTrue(ecu.requests.isEmpty())
+        assertEquals(S.STATUS_NOERROR, h.write(readReq)) // without the flag the same request goes out
+    }
+
+    @Test fun `CLEAR_RX drains the product link and reports quiet`() {
+        assertEquals(S.STATUS_NOERROR, h.openConnect())
+        h.passAll()
+        ios.last().injectKLine(SsmKLine.ecuFrame(byteArrayOf(0xE8.toByte(), 0x11)))
+        assertEquals(S.STATUS_NOERROR, h.dev.passThruIoctl(h.ch, J2534Ioctl.CLEAR_RX_BUFFER, null, null))
+        assertTrue(backend.clearDrainedBytes > 0)
+        assertEquals(S.ERR_TIMEOUT, h.read(100).first)
+    }
+
+    @Test fun `CLEAR_RX under continuous traffic reports ERR_FAILED, not success`() {
+        assertEquals(S.STATUS_NOERROR, h.openConnect())
+        h.passAll()
+        ios.last().chatter = SsmKLine.ecuFrame(byteArrayOf(0xE8.toByte(), 0x11))
+        assertEquals(S.ERR_FAILED, h.dev.passThruIoctl(h.ch, J2534Ioctl.CLEAR_RX_BUFFER, null, null))
+        assertTrue(h.dev.passThruGetLastError().contains("not quiet"), h.dev.passThruGetLastError())
+        ios.last().chatter = null
+        assertEquals(S.STATUS_NOERROR, h.dev.passThruIoctl(h.ch, J2534Ioctl.CLEAR_RX_BUFFER, null, null))
+    }
+
+    @Test fun `CLEAR_RX after unplug reports device not connected`() {
+        assertEquals(S.STATUS_NOERROR, h.openConnect())
+        ios.last().unplug()
+        assertEquals(S.ERR_DEVICE_NOT_CONNECTED, h.dev.passThruIoctl(h.ch, J2534Ioctl.CLEAR_RX_BUFFER, null, null))
     }
 
     @Test fun `allowlist refusals send nothing to the adapter`() {

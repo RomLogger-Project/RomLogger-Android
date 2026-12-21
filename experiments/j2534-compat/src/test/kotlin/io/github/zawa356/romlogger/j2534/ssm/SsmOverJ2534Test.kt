@@ -35,7 +35,12 @@ class SsmOverJ2534Test {
     private val clock = VirtualClock()
     private val ecu = VirtualSsmEcu()
     private val backend = VirtualKLineBackend(ecu, clock, clock)
-    private val api = PassThruDevice(BackendFactory { backend }, clock)
+    private val device = PassThruDevice(BackendFactory { backend }, clock)
+    private var lastChannel = -1
+    private val api: PassThruApi = object : PassThruApi by device {
+        override fun passThruConnect(deviceId: Int, protocolId: Int, flags: Int, baudRate: Int, channelId: IntArray): Int =
+            device.passThruConnect(deviceId, protocolId, flags, baudRate, channelId).also { lastChannel = channelId[0] }
+    }
 
     private fun client(opts: SsmOverJ2534.Options = SsmOverJ2534.Options()) =
         SsmOverJ2534(api, clock, opts).also { assertEquals(S.STATUS_NOERROR, it.open()) }
@@ -53,18 +58,36 @@ class SsmOverJ2534Test {
         assertTrue(c.notes.isEmpty())
         c.close(); c.close()
         assertEquals(1, backend.closeCalls)
-        assertFalse(api.isOpen)
+        assertFalse(device.isOpen)
     }
 
-    @Test fun `failing CLEAR_RX_BUFFER is noted once and the read continues`() {
-        val failingClear = object : PassThruApi by api {
-            override fun passThruIoctl(id: Int, ioctlId: Int, input: Any?, output: Any?): Int =
-                if (ioctlId == J2534Ioctl.CLEAR_RX_BUFFER) S.ERR_FAILED else api.passThruIoctl(id, ioctlId, input, output)
-        }
+    private val failingClear = object : PassThruApi by api {
+        override fun passThruIoctl(id: Int, ioctlId: Int, input: Any?, output: Any?): Int =
+            if (ioctlId == J2534Ioctl.CLEAR_RX_BUFFER) S.ERR_FAILED else api.passThruIoctl(id, ioctlId, input, output)
+    }
+
+    @Test fun `failing CLEAR_RX_BUFFER forces a resync before every request`() {
         val c = SsmOverJ2534(failingClear, clock).also { assertEquals(S.STATUS_NOERROR, it.open()) }
         assertIs<SsmJ2534Init.Ok>(c.init())
         assertEquals(2000.0, c.read(listOf(RPM)).of("rpm")!!.value)
-        assertEquals(1, c.notes.count { it.contains("CLEAR_RX_BUFFER") && it.contains("ERR_FAILED") }, "${c.notes}")
+        assertEquals(1, c.notes.count { it.startsWith("CLEAR_RX_BUFFER returned ERR_FAILED") }, "${c.notes}")
+        assertEquals(2, c.resyncSuccesses)
+        // Every request (init, read) was preceded by an init marker after a quiet drain.
+        assertEquals(listOf(0xBF, 0xBF, 0xBF, 0xA8), ecu.requests.map { it[4].toInt() and 0xFF })
+        c.close()
+    }
+
+    @Test fun `failing CLEAR_RX_BUFFER with no way to resync fails closed and sends no read`() {
+        val c = SsmOverJ2534(failingClear, clock).also { assertEquals(S.STATUS_NOERROR, it.open()) }
+        ecu.inject(Fault.NO_REPLY) // the resync marker gets no answer
+        val p = c.read(listOf(RPM, COOLANT))
+        assertTrue(p.values.all { it.value == null && it.missingReason == SsmJ2534MissingReasons.SYNC_UNCERTAIN }, p.toString())
+        assertTrue(ecu.requests.none { it[4] == 0xA8.toByte() }, "no read request may be sent while sync is uncertain")
+        assertTrue(c.syncUncertain)
+        // Next cycle: resync succeeds and values come back.
+        val q = c.read(listOf(RPM, COOLANT))
+        assertEquals(2000.0, q.of("rpm")!!.value)
+        assertEquals(85.0, q.of("coolant")!!.value)
         c.close()
     }
 
@@ -113,20 +136,24 @@ class SsmOverJ2534Test {
         assertTrue(poll.values.all { it.missingReason == SsmMissingReasons.NO_RESPONSE })
     }
 
-    @Test fun `wrong length and unexpected code are bad responses`() {
+    @Test fun `wrong length and unexpected code are sync uncertain and recovered by resync`() {
         val c = client()
         ecu.inject(Fault.WRONG_LENGTH)
-        assertTrue(c.read(listOf(RPM, COOLANT)).values.all { it.missingReason == SsmMissingReasons.BAD_RESPONSE })
+        assertTrue(c.read(listOf(RPM, COOLANT)).values.all { it.missingReason == SsmJ2534MissingReasons.SYNC_UNCERTAIN })
+        assertTrue(c.syncUncertain)
+        assertEquals(2000.0, c.read(listOf(RPM)).of("rpm")!!.value) // resync, then read
+        assertFalse(c.syncUncertain)
         ecu.inject(Fault.UNEXPECTED_CODE)
         val p = c.read(listOf(RPM))
-        assertEquals(SsmMissingReasons.BAD_RESPONSE, p.of("rpm")!!.missingReason)
+        assertEquals(SsmJ2534MissingReasons.SYNC_UNCERTAIN, p.of("rpm")!!.missingReason)
         assertTrue(p.errors.single().contains("UNEXPECTED_RESPONSE"))
     }
 
     @Test fun `bad checksum short frame and corrupt header recover on probe or fail as no response`() {
         val c = client()
         for (f in listOf(Fault.BAD_CHECKSUM, Fault.SHORT_FRAME, Fault.CORRUPT_HEADER)) {
-            ecu.inject(f) // one-off: the probe re-read succeeds
+            assertEquals(2000.0, c.read(listOf(RPM)).of("rpm")!!.value) // re-sync after the previous round
+            ecu.inject(f) // one-off: the probe re-read (after a resync) succeeds
             assertTrue(c.read(listOf(RPM, COOLANT)).values.all { it.value != null }, f.name)
             ecu.inject(f) // single parameter: nothing else answered, so no probe
             assertEquals(SsmMissingReasons.NO_RESPONSE, c.read(listOf(RPM)).of("rpm")!!.missingReason, f.name)
@@ -166,8 +193,84 @@ class SsmOverJ2534Test {
         ecu.inject(Fault.NO_REPLY)
         val r = assertIs<SsmJ2534Init.Failed>(c.init())
         assertTrue(r.communication)
+        assertTrue(c.syncUncertain)
+        assertIs<SsmJ2534Init.Ok>(c.init()) // resync first, then init
         ecu.inject(Fault.UNEXPECTED_CODE)
         assertFalse(assertIs<SsmJ2534Init.Failed>(c.init()).communication)
+        assertTrue(c.syncUncertain)
+    }
+
+    // ---- PR #52 review P1-2: never attribute an unverifiable frame ----------------------
+
+    private val a1 = SsmParameterAddress.contiguous("a1", 0x300, 1) { b -> (b[0].toInt() and 0xFF).toDouble() }
+    private val b1 = SsmParameterAddress.contiguous("b1", 0x301, 1) { b -> (b[0].toInt() and 0xFF).toDouble() }
+    private fun twoAddressEcu() { ecu.poke(0x300, 0x11); ecu.poke(0x301, 0x22) }
+    /** Puts an a1 request on the line outside the client, so its answer (0x11) is pending in the receive path. */
+    private fun strayA1Answer() {
+        val n = intArrayOf(1)
+        val req = io.github.zawa356.romlogger.core.vehicle.ssm.SsmRequests.readAddresses(listOf(0x300)).toBytes()
+        assertEquals(S.STATUS_NOERROR, api.passThruWriteMsgs(lastChannel, arrayOf(io.github.zawa356.romlogger.j2534.api.PassThruMsg(
+            io.github.zawa356.romlogger.j2534.api.J2534Protocol.ISO9141, data = req)), n, 100))
+    }
+    private val oneAddressPerRequest = SsmOverJ2534.Options(maxAddressesPerRequest = 1, probeSilentParameters = false)
+
+    @Test fun `late reply landing in the next read's wait is not attributed and sync recovers`() {
+        twoAddressEcu()
+        val c = client(oneAddressPerRequest)
+        ecu.inject(Fault.LATE_REPLY_NEXT_READ) // the answer to a1 (0x11) arrives during b1's wait
+        val p = c.read(listOf(a1, b1))
+        assertEquals(SsmMissingReasons.NO_RESPONSE, p.of("a1")!!.missingReason)
+        // b1 saw two same-width E8 frames (late 0x11, own 0x22): neither may become b1's value.
+        assertNull(p.of("b1")!!.value, p.toString())
+        assertEquals(SsmJ2534MissingReasons.SYNC_UNCERTAIN, p.of("b1")!!.missingReason)
+        assertTrue(c.syncUncertain)
+        val q = c.read(listOf(a1, b1))
+        assertEquals(0x11.toDouble(), q.of("a1")!!.value)
+        assertEquals(0x22.toDouble(), q.of("b1")!!.value)
+        assertFalse(c.syncUncertain)
+    }
+
+    @Test fun `late reply arriving during the resync is dropped as stale and the next value is correct`() {
+        twoAddressEcu()
+        val c = client(oneAddressPerRequest)
+        ecu.inject(Fault.LATE_REPLY_NEXT_REQUEST) // a1's answer arrives before the resync marker's
+        val p = c.read(listOf(a1, b1))
+        assertEquals(SsmMissingReasons.NO_RESPONSE, p.of("a1")!!.missingReason)
+        assertEquals(0x22.toDouble(), p.of("b1")!!.value, p.toString()) // never 0x11
+        assertTrue(c.staleFramesDropped >= 1)
+        assertEquals(1, c.resyncSuccesses)
+    }
+
+    @Test fun `stale frame left in the buffer is cleared before the next exchange`() {
+        twoAddressEcu()
+        val c = client(oneAddressPerRequest)
+        // A stray a1-shaped answer that has already arrived before b1 is requested.
+        strayA1Answer()
+        clock.advance(200) // answer (0x11) now sits in the receive path
+        assertEquals(0x22.toDouble(), c.read(listOf(b1)).of("b1")!!.value)
+        assertFalse(c.syncUncertain)
+    }
+
+    @Test fun `stale frame with CLEAR_RX failing is drained by the resync, never attributed`() {
+        twoAddressEcu()
+        val c = SsmOverJ2534(failingClear, clock, oneAddressPerRequest).also { assertEquals(S.STATUS_NOERROR, it.open()) }
+        strayA1Answer()
+        clock.advance(200)
+        assertEquals(0x22.toDouble(), c.read(listOf(b1)).of("b1")!!.value)
+        assertTrue(c.staleFramesDropped >= 1)
+    }
+
+    @Test fun `extra frame after a valid response is desync evidence`() {
+        twoAddressEcu()
+        val c = client(oneAddressPerRequest)
+        assertEquals(0x11.toDouble(), c.read(listOf(a1)).of("a1")!!.value)
+        assertFalse(c.syncUncertain)
+        ecu.inject(Fault.DUPLICATE_REPLY) // steady state, no probation: the second copy is already there
+        val p = c.read(listOf(a1))
+        assertEquals(SsmJ2534MissingReasons.SYNC_UNCERTAIN, p.of("a1")!!.missingReason)
+        assertTrue(p.errors.any { it.contains("extra frame") }, p.errors.toString())
+        assertTrue(c.syncUncertain)
+        assertEquals(0x22.toDouble(), c.read(listOf(b1)).of("b1")!!.value)
     }
 
     @Test fun `open failure releases everything`() {
@@ -175,7 +278,7 @@ class SsmOverJ2534Test {
         val c = SsmOverJ2534(api, clock)
         assertEquals(S.ERR_DEVICE_NOT_CONNECTED, c.open())
         assertFalse(c.isOpen)
-        assertFalse(api.isOpen)
+        assertFalse(device.isOpen)
         assertEquals(1, backend.closeCalls)
     }
 
@@ -210,6 +313,57 @@ class SsmOverJ2534OpenPortTest {
     @Test fun `ssm read over OpenPort fake fw 1_17`() = run(omitSeq = false)
 
     @Test fun `ssm read over OpenPort fake fw 1_15`() = run(omitSeq = true)
+
+    private val a1 = SsmParameterAddress.contiguous("a1", 0x300, 1) { b -> (b[0].toInt() and 0xFF).toDouble() }
+    private val b1 = SsmParameterAddress.contiguous("b1", 0x301, 1) { b -> (b[0].toInt() and 0xFF).toDouble() }
+
+    private fun openPortClient(): Pair<OpenPortKLineBackend, SsmOverJ2534> {
+        ecu.poke(0x300, 0x11); ecu.poke(0x301, 0x22)
+        val backend = OpenPortKLineBackend(UsbBulkIoFactory { FakeOpenPortIo(clock, ecu).also { ios += it } }, clock)
+        val c = SsmOverJ2534(PassThruDevice(BackendFactory { backend }, clock), clock,
+            SsmOverJ2534.Options(maxAddressesPerRequest = 1, probeSilentParameters = false))
+        assertEquals(S.STATUS_NOERROR, c.open())
+        return backend to c
+    }
+
+    @Test fun `OpenPort late reply in the next read's wait is not attributed`() {
+        val (_, c) = openPortClient()
+        ecu.inject(Fault.LATE_REPLY_NEXT_READ)
+        val p = c.read(listOf(a1, b1))
+        assertEquals(SsmMissingReasons.NO_RESPONSE, p.of("a1")!!.missingReason)
+        assertEquals(SsmJ2534MissingReasons.SYNC_UNCERTAIN, p.of("b1")!!.missingReason, p.toString())
+        val q = c.read(listOf(a1, b1))
+        assertEquals(0x11.toDouble(), q.of("a1")!!.value)
+        assertEquals(0x22.toDouble(), q.of("b1")!!.value)
+        c.close()
+    }
+
+    @Test fun `OpenPort CLEAR_RX drains a stale frame from the product link`() {
+        val (backend, c) = openPortClient()
+        assertEquals(0x22.toDouble(), c.read(listOf(b1)).of("b1")!!.value)
+        // A stray a1-shaped answer (E8 11) already queued on USB before the next request.
+        ios.last().injectKLine(io.github.zawa356.romlogger.j2534.kline.SsmKLine.ecuFrame(byteArrayOf(0xE8.toByte(), 0x11)))
+        assertEquals(0x22.toDouble(), c.read(listOf(b1)).of("b1")!!.value)
+        assertTrue(backend.clearDrainedBytes > 0)
+        assertFalse(c.syncUncertain)
+        c.close()
+    }
+
+    @Test fun `OpenPort continuous traffic fails CLEAR_RX and the client fails closed`() {
+        val (_, c) = openPortClient()
+        val fake = ios.last()
+        fake.chatter = io.github.zawa356.romlogger.j2534.kline.SsmKLine.ecuFrame(byteArrayOf(0xE8.toByte(), 0x11))
+        val readsBefore = ecu.requests.count { it[4] == 0xA8.toByte() }
+        val p = c.read(listOf(a1, b1))
+        assertTrue(p.values.all { it.missingReason == SsmJ2534MissingReasons.SYNC_UNCERTAIN }, p.toString())
+        assertEquals(readsBefore, ecu.requests.count { it[4] == 0xA8.toByte() }, "no read sent while the line is not quiet")
+        assertTrue(c.notes.any { it.startsWith("CLEAR_RX_BUFFER returned ERR_FAILED") }, c.notes.toString())
+        fake.chatter = null
+        val q = c.read(listOf(a1, b1))
+        assertEquals(0x11.toDouble(), q.of("a1")!!.value)
+        assertEquals(0x22.toDouble(), q.of("b1")!!.value)
+        c.close()
+    }
 
     @Test fun `vehicle-level pin 16 refuses before any SSM byte`() {
         val backend = OpenPortKLineBackend(UsbBulkIoFactory { FakeOpenPortIo(clock, ecu).also { it.batteryMillivolts = 13_800; ios += it } }, clock)

@@ -143,8 +143,14 @@ class VirtualKLineBackend @JvmOverloads constructor(
             else -> { unmodelledConfig[parameter] = value; J2534Status.STATUS_NOERROR }
         }
 
+        /**
+         * Drops what has already arrived (up to now) and any partial frame. Bytes the ECU puts
+         * on the line later are not affected: a real adapter cannot drop data it has not
+         * received yet (PR #52 review P1-2; earlier versions also dropped future bytes).
+         */
         override fun clearRx() {
-            pending.clear()
+            val now = clock.nowMs()
+            pending.removeAll { it.first <= now }
             framer.clear()
         }
 

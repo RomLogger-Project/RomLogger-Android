@@ -17,6 +17,7 @@ import io.github.zawa356.romlogger.j2534.api.J2534ConnectFlags
 import io.github.zawa356.romlogger.j2534.api.J2534Exception
 import io.github.zawa356.romlogger.j2534.api.J2534Protocol
 import io.github.zawa356.romlogger.j2534.api.J2534Status as S
+import io.github.zawa356.romlogger.j2534.api.J2534TxFlags
 import io.github.zawa356.romlogger.j2534.api.PassThruMsg
 import io.github.zawa356.romlogger.j2534.api.TransmitPolicy
 import io.github.zawa356.romlogger.j2534.device.TransmitPolicies
@@ -42,6 +43,14 @@ fun interface UsbBulkIoFactory {
  * - Timing parameters (P1/P3/P4...) are refused with ERR_NOT_SUPPORTED: the product
  *   transport sends no configuration command (`ats`) to the adapter, so storing them
  *   would fake success.
+ * - TxFlags: WAIT_P3_MIN_ONLY is refused with ERR_NOT_SUPPORTED (the product transport has
+ *   no per-message timing control, so it cannot be honoured). The WriteMsgs timeout is not
+ *   applied per call either: a write returns when the product link's fixed timeouts
+ *   ([OpenPortTimeouts]: `att` transmit budget + grace) end (PR #52 review P2-1).
+ * - CLEAR_RX_BUFFER drains through the public product [VehicleTransport.read] until the
+ *   K-line has been quiet for [CLEAR_QUIET_MS] (bounded by [CLEAR_MAX_MS]); it reports
+ *   ERR_FAILED when no quiet window is seen and ERR_DEVICE_NOT_CONNECTED when the link is
+ *   gone, never a success it did not achieve (PR #52 review P1-2; see [Channel.clearRx]).
  * - PassThruDisconnect closes the whole session (`atc3`, `ata`, USB close) because the
  *   product session releases the channel only on close; a later connect opens a new
  *   session through [ioFactory] and identifies again.
@@ -74,6 +83,10 @@ class OpenPortKLineBackend @JvmOverloads constructor(
         private set
 
     var sessionsOpened = 0
+        private set
+
+    /** K-line bytes discarded by CLEAR_RX_BUFFER drains (diagnostics, no payload kept). */
+    var clearDrainedBytes = 0L
         private set
 
     override fun open() {
@@ -169,6 +182,10 @@ class OpenPortKLineBackend @JvmOverloads constructor(
 
         override fun transmit(msg: PassThruMsg, timeoutMs: Int) {
             if (closedCh) throw J2534Exception(S.ERR_INVALID_CHANNEL_ID, "channel closed")
+            if (msg.txFlags and J2534TxFlags.WAIT_P3_MIN_ONLY != 0) {
+                // The product link sends `att` at once and has no per-message P3 control.
+                throw failure(S.ERR_NOT_SUPPORTED, "WAIT_P3_MIN_ONLY cannot be honoured by the OpenPort product transport")
+            }
             // Defence in depth: the device already applied the same policy.
             SsmRequestAllowlist.check(msg.data)?.let { throw J2534Exception(S.ERR_INVALID_MSG, it) }
             try {
@@ -207,7 +224,44 @@ class OpenPortKLineBackend @JvmOverloads constructor(
             else -> S.ERR_NOT_SUPPORTED
         }
 
-        override fun clearRx() { framer.clear() }
+        /**
+         * CLEAR_RX_BUFFER. The product link keeps received K-line bytes in its own queue and
+         * the adapter may already have queued more on USB; neither is reachable except through
+         * [VehicleTransport.read]. So this reads and discards until a read of
+         * [CLEAR_DRAIN_SLICE_MS] returns nothing and no byte arrived for [CLEAR_QUIET_MS]:
+         * - the product read hands out the link queue first and only returns 0 once it is
+         *   empty and no K-line record arrived on USB for the slice, so a quiet window means
+         *   both the link queue and everything the adapter delivered so far were discarded;
+         * - bytes the ECU emits after the quiet window are not covered (no CLEAR_RX_BUFFER
+         *   can drop data that has not arrived); [io.github.zawa356.romlogger.j2534.ssm.SsmOverJ2534]
+         *   therefore treats any unverifiable frame as a sync loss instead of trusting this alone;
+         * - a binary record split across USB packets completes within the window in practice
+         *   (64-byte packets at 12 Mbit/s); a partial record still in the product decoder after
+         *   the window is a stated residual.
+         * Continuous traffic (no quiet window within [CLEAR_MAX_MS]) fails with ERR_FAILED.
+         */
+        override fun clearRx() {
+            if (closedCh) throw J2534Exception(S.ERR_INVALID_CHANNEL_ID, "channel closed")
+            framer.clear()
+            if (gone) throw J2534Exception(S.ERR_DEVICE_NOT_CONNECTED, "adapter gone or out of sync")
+            val start = clock.nowMs()
+            var lastData = start
+            var reads = 0
+            while (true) {
+                val n = transport.read(buf, CLEAR_DRAIN_SLICE_MS)
+                val now = clock.nowMs()
+                when {
+                    n < 0 -> { gone = true; throw failure(S.ERR_DEVICE_NOT_CONNECTED, "CLEAR_RX_BUFFER: adapter gone or link out of sync") }
+                    n > 0 -> { clearDrainedBytes += n; lastData = now }
+                    now - lastData >= CLEAR_QUIET_MS -> break
+                }
+                if (now - start >= CLEAR_MAX_MS || ++reads >= CLEAR_MAX_READS) {
+                    framer.clear()
+                    throw failure(S.ERR_FAILED, "CLEAR_RX_BUFFER: K-line not quiet for ${CLEAR_QUIET_MS}ms within ${CLEAR_MAX_MS}ms")
+                }
+            }
+            framer.clear()
+        }
 
         override fun close() {
             if (closedCh) return
@@ -218,6 +272,12 @@ class OpenPortKLineBackend @JvmOverloads constructor(
     }
 
     companion object {
+        /** CLEAR_RX_BUFFER succeeds only after this long without a received K-line byte (~10 byte times at 4800 bps). */
+        const val CLEAR_QUIET_MS = 20
+        /** Upper bound of one CLEAR_RX_BUFFER drain. */
+        const val CLEAR_MAX_MS = 500
+        private const val CLEAR_DRAIN_SLICE_MS = 10
+        private const val CLEAR_MAX_READS = 1000
         private val SSM_READ_ONLY = TransmitPolicy { SsmRequestAllowlist.check(it.data) }
     }
 }
