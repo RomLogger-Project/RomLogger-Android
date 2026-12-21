@@ -60,8 +60,7 @@ case "$(sh_adb getprop ro.kernel.qemu)$(sh_adb getprop ro.boot.qemu)$(adb get-se
 esac
 record device INFO "sdk=$(sh_adb getprop ro.build.version.sdk) abi=$(sh_adb getprop ro.product.cpu.abi)"
 
-# enabled_of <text>: "true"/"false" = enabled state of the clickable node carrying the text
-# (the text node itself, or its nearest clickable ancestor: Compose Button / View Button).
+# enabled_of <text>: "true"/"false" = enabled state of the control carrying the text.
 enabled_of() {
   python3 - "$OUT/ui-last.xml" "$1" <<'PY'
 import sys, xml.etree.ElementTree as ET
@@ -73,12 +72,17 @@ except Exception:
 parent = {c: p for p in root.iter() for c in p}
 for n in root.iter("node"):
     if want in ((n.get("text") or ""), (n.get("content-desc") or "")):
-        cur = n
+        # Disabled when the text node or any ancestor up to (and including) the first
+        # clickable one reports enabled="false" (Compose may merge the text into the button
+        # node or keep it as a child; a disabled Compose button may not report clickable).
+        cur, en = n, "true"
         while cur is not None and cur.tag == "node":
+            if cur.get("enabled") == "false":
+                en = "false"
             if cur.get("clickable") == "true":
-                print(cur.get("enabled")); sys.exit(0)
+                break
             cur = parent.get(cur)
-        print(n.get("enabled")); sys.exit(0)
+        print(en); sys.exit(0)
 sys.exit(1)
 PY
 }
