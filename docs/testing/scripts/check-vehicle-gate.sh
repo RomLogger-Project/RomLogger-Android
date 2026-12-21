@@ -55,6 +55,11 @@ else
   fi
 fi
 
+# 5 (#59 review P2): each required gate constant must be present on its own, fixed to false.
+for name in BUILD_ENABLED CLAIM_RECONCILE_ENABLED; do
+  echo "$gate_lines" | grep -qE "\b${name}\b[^=]*=\s*false\b" || fails+=("required gate constant ${name} not found fixed to false")
+done
+
 echo "check-vehicle-gate: product ECU path=UNSUPPORTED/MOCK only, probe=debug only, sensor mode=debug only"
 if [ ${#fails[@]} -gt 0 ]; then
   for f in "${fails[@]}"; do echo "check-vehicle-gate: FAIL $f" >&2; done

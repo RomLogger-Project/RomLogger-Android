@@ -22,7 +22,7 @@ android {
         // never contain the field vehicle path; this flag is informational for UI/tests.
         buildConfigField("boolean", "FIELD_VEHICLE_TEST", "false")
         // Commit the APK was built from (CI sets GITHUB_SHA); shown on the field test banner.
-        buildConfigField("String", "SOURCE_SHA", "\"" + (System.getenv("GITHUB_SHA") ?: "local").take(40) + "\"")
+        buildConfigField("String", "SOURCE_SHA", "\"" + (System.getenv("ROMLOGGER_SOURCE_SHA") ?: System.getenv("GITHUB_SHA") ?: "local").take(40) + "\"")
     }
 
     buildTypes {

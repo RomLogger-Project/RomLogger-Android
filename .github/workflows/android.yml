@@ -295,7 +295,7 @@ jobs:
       FIELD_REF: ${{ inputs.field_ref || github.event.pull_request.head.sha || github.sha }}
       # B4: set to "1" once B1 (FieldTestActivity, core/vehicle/field) is merged, so missing
       # field sources fail instead of falling back to the pre-b1 stage.
-      FIELD_GATE_REQUIRE_B1: "0"
+      FIELD_GATE_REQUIRE_B1: "1"
     outputs:
       sha: ${{ steps.ref.outputs.sha }}
       stage: ${{ steps.fieldgate.outputs.stage }}
