@@ -18,6 +18,11 @@ android {
         versionCode = 1
         versionName = "0.1.0-s1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // S4-B: true only in the fieldTest build type (see below). Standard debug/release
+        // never contain the field vehicle path; this flag is informational for UI/tests.
+        buildConfigField("boolean", "FIELD_VEHICLE_TEST", "false")
+        // Commit the APK was built from (CI sets GITHUB_SHA); shown on the field test banner.
+        buildConfigField("String", "SOURCE_SHA", "\"" + (System.getenv("GITHUB_SHA") ?: "local").take(40) + "\"")
     }
 
     buildTypes {
@@ -28,6 +33,22 @@ android {
         release {
             isMinifyEnabled = false
         }
+        // S4-B field vehicle test candidate (docs/vehicle/s4b-field-test-design.md).
+        // Separate applicationId so it installs next to the standard app without touching its
+        // data; debug-signed (CI run key, not update-compatible across runs); it contains the
+        // read-only SSM vehicle path in src/fieldTest, which debug/release never compile.
+        create("fieldTest") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".fieldtest"
+            versionNameSuffix = "-fieldtest"
+            matchingFallbacks += listOf("debug")
+            buildConfigField("boolean", "FIELD_VEHICLE_TEST", "true")
+        }
+    }
+    sourceSets {
+        // Standard variants share the "no field path" implementation of VariantPolicy.
+        getByName("debug").kotlin.srcDir("src/standard/kotlin")
+        getByName("release").kotlin.srcDir("src/standard/kotlin")
     }
 
     compileOptions {

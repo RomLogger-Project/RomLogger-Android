@@ -57,6 +57,7 @@ import io.github.zawa356.romlogger.service.RuntimePrefs
 import io.github.zawa356.romlogger.usb.UsbAttachHandler
 import io.github.zawa356.romlogger.usb.UsbAutoStartController
 import io.github.zawa356.romlogger.usb.AlarmStopTimer
+import io.github.zawa356.romlogger.variant.VariantPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -95,12 +96,17 @@ class AppGraph(context: Context) {
     fun saveSettings(newSettings: AppSettings) = credentials.saveSettings(newSettings)
 
     /** Live connection target: URL + token bound to it + assignment, one consistent snapshot. */
-    fun connectionScope(): ConnectionScope? = credentials.current()
+    fun connectionScope(): ConnectionScope? =
+        // S4-B: the field test candidate never talks to a Server (local recording only).
+        if (VariantPolicy.SERVER_SYNC_ALLOWED) credentials.current() else null
 
     /** Pairing enrollment (Issue #27): one exchange, then an atomic switch; refused while recording. */
     val enrollment: io.github.zawa356.romlogger.core.enrollment.EnrollmentController by lazy {
         io.github.zawa356.romlogger.core.enrollment.EnrollmentController(
-            io.github.zawa356.romlogger.core.enrollment.OkHttpEnrollmentApi(),
+            if (VariantPolicy.SERVER_SYNC_ALLOWED) io.github.zawa356.romlogger.core.enrollment.OkHttpEnrollmentApi()
+            else io.github.zawa356.romlogger.core.enrollment.EnrollmentApi { _, _ ->
+                throw java.io.IOException("Server connection is disabled in the field test build")
+            },
             { c -> credentials.applyEnrollment(c.baseUrl, c.deviceId, c.vehicleId, c.vehicleDisplayName, c.deviceToken) },
             isRecording = {
                 session.snapshot.value.loggerState.let {
@@ -126,7 +132,8 @@ class AppGraph(context: Context) {
     val usbAutoStart: UsbAutoStartController by lazy {
         UsbAutoStartController(
             appScope,
-            enabled = { runtimePrefs.usbAutoStart.value },
+            // S4-B: never in the field test candidate (vehicle reads start only by hand).
+            enabled = { VariantPolicy.USB_AUTO_START_ALLOWED && runtimePrefs.usbAutoStart.value },
             // Never auto-start after a user stop; the flag is also the remote safety gate's
             // input, so only a manual start (MainActivity) clears it.
             userStopped = { loggingStoppedByUser },
