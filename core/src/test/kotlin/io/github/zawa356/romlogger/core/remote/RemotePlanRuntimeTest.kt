@@ -262,6 +262,23 @@ class RemotePlanRuntimeTest {
         assertTrue(server.statesFor(l.commandId).none { it == "verified" })
     }
 
+    @Test fun noNewLeaseWhileEarlierReportsAreUndelivered() {
+        val (rt, p) = runtime()
+        startLogging(); rt.testSession.enableByOwner()
+        server.unregisteredProfiles += "*" // applied reports wait for profile registration
+        server.queue += lease()
+        assertEquals(CommandState.VERIFIED, assertIs<PollOutcome.Processed>(p.pollOnce()).state)
+        val second = lease()
+        server.queue += second
+        val claims = server.claims.size
+        assertEquals(PollOutcome.ReportsPending, p.pollOnce())
+        assertEquals(claims, server.claims.size, "no claim while the earlier report is pending")
+        server.unregisteredProfiles.clear()
+        val out = assertIs<PollOutcome.Processed>(p.pollOnce())
+        assertEquals(second.commandId, out.commandId)
+        assertEquals(CommandState.VERIFIED, out.state, out.reason)
+    }
+
     @Test fun resolvedListIsIgnoredWithLegacyFeatures() {
         val (_, p) = runtime(RemoteConfigFlags(applyMeasurementPlan = true))
         val l = lease()

@@ -87,9 +87,16 @@ class RemoteCommandProcessor(
         recoverInterrupted()
         val cfg = configured() ?: return PollOutcome.NotConfigured("device_not_provisioned")
         flushReports(cfg)
+        // S5: while an earlier report is still undelivered (e.g. waiting for the new profile's
+        // registration) the device state is not settled on the Server: do not take a new lease.
+        if (journal.pendingReports().isNotEmpty()) return PollOutcome.ReportsPending
         val snap = journal.reconcileSnapshot()
         val revision: String
-        if (snap == null || !snap.acknowledged || snap.fingerprint != fingerprint(buildReconcile(cfg, "", ""))) {
+        // With apply enabled, a lease is only accepted after an `aligned` reconcile; re-send the
+        // (verbatim) reconcile while the last answer was not aligned so a settled state is seen.
+        val applyEnabled = handlers[RemoteActions.APPLY_MEASUREMENT_PLAN]?.enabled == true
+        if (snap == null || !snap.acknowledged || snap.fingerprint != fingerprint(buildReconcile(cfg, "", "")) ||
+            (applyEnabled && journal.lastReconcileStatus != "aligned")) {
             when (val r = sendReconcile(cfg)) {
                 is ReconcileOutcome.Ok -> revision = r.clientStateRevision
                 is ReconcileOutcome.Failed -> return PollOutcome.ReconcileFailed(r.reason, r.retryAfterSec)

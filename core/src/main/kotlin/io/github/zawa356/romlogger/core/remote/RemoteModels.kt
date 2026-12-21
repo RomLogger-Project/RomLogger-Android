@@ -136,6 +136,8 @@ sealed class PollOutcome {
     data class ReconcileFailed(val reason: String, val retryAfterSec: Long? = null) : PollOutcome()
     data class ClaimFailed(val reason: String, val retryAfterSec: Long? = null) : PollOutcome()
     object NoCommand : PollOutcome()
+    /** S5: earlier reports are still undelivered; no new lease is taken until they are. */
+    object ReportsPending : PollOutcome()
     /** Redelivered command already in the journal: not executed again, last report re-sent. */
     data class Duplicate(val commandId: String, val state: CommandState) : PollOutcome()
     data class Processed(val commandId: String, val state: CommandState, val reason: String?) : PollOutcome()
