@@ -35,14 +35,16 @@ grep -rqE 'deviceSensorModeAllowed\s*(:\s*Boolean)?\s*=\s*BuildConfig\.DEBUG' "$
   || fails+=("deviceSensorModeAllowed is no longer BuildConfig.DEBUG")
 
 # 4
-re=${VEHICLE_GATE_REGEX:-'(VEHICLE|REAL_VEHICLE|LIVE_VEHICLE|LIVE_ECU|REAL_ECU)_[A-Z_]*(SEND|TX|TRANSMIT|IO|ACCESS)[A-Z_]*(ENABLED|ALLOWED)\b'}
+# S4-A integration: LiveEcuGate.BUILD_ENABLED (core/vehicle, S4-A1) and
+# RemoteCommandPolicy.CLAIM_RECONCILE_ENABLED (app/sync, S4-A3) must both be const false.
+re=${VEHICLE_GATE_REGEX:-'\b(BUILD_ENABLED|CLAIM_RECONCILE_ENABLED|(VEHICLE|REAL_VEHICLE|LIVE_VEHICLE|LIVE_ECU|REAL_ECU)_[A-Z_]*(SEND|TX|TRANSMIT|IO|ACCESS)[A-Z_]*(ENABLED|ALLOWED))\b'}
 gate_lines=$(grep -rnE "$re" "$root/core/src/main" "$root/app/src/main" 2>/dev/null | grep -E "$re[^=]*=" | grep -vE '^\S+:\s*(//|\*)' || true)
 if [ -z "$gate_lines" ] && [ -n "${ALLOW_ADAPTER_PATH_FILES:-}" ]; then
   fails+=("adapter path allowed for ${ALLOW_ADAPTER_PATH_FILES} but no gate constant fixed to false was found")
   gate="NOT FOUND"
 elif [ -z "$gate_lines" ]; then
-  gate="NOT FOUND (pattern: $re; S4-A1 gate name is aligned at integration)"
-  echo "::warning::vehicle send gate constant not found; aligned with S4-A1 at integration" >&2
+  fails+=("vehicle send gate constant not found (pattern: $re)")
+  gate="NOT FOUND"
 else
   bad=$(echo "$gate_lines" | grep -vE "$re[^=]*=\s*false\b" || true)
   if [ -n "$bad" ]; then
