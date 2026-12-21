@@ -163,7 +163,15 @@ class SsmEcuSource(
                 }
                 val rebind = rebindAfterInit
                 if (rebind != null && initResponse != null) {
-                    val map = rebind(initResponse)
+                    val map = try {
+                        rebind(initResponse)
+                    } catch (e: VehicleSafetyRefusedException) {
+                        // S6: the post-init binding is over a limit (e.g. K-Line capacity with the
+                        // ECU-specific items included): stop with the reason, never poll a clamped plan.
+                        _state.value = SourceState(SourceStatus.ERROR, "ECU plan refused after init: ${e.message}")
+                        finalStop = true
+                        return
+                    }
                     defined = requested.mapNotNull { map[it] }
                     undefinedMissing = requested.filter { it !in map }.map { MissingValue(it, SsmMissingReasons.NOT_DEFINED) }
                     if (defined.isEmpty() || defined.size > config.maxParameters) {

@@ -49,12 +49,14 @@ screenshot daily-openport-refused
 tap_text exact "設定" 10 || record open_settings FAIL "設定 not found"
 if pos=$(scroll_find exact "合成SSM（試験用・合成データ）" 14); then adb shell input tap $pos; sleep 1; record mode_synthetic PASS "合成SSM selected"
 else record mode_synthetic FAIL "合成SSM option not found"; fi
-if pos=$(scroll_find exact "合成デモ定義を読込（合成）" 6); then adb shell input tap $pos; record load_synthetic PASS "synthetic definition requested"
-else record load_synthetic FAIL "合成デモ定義 button not found"; fi
+texts() { grep -o 'text="[^"]*"' "$OUT/ui-last.xml" | sed 's/^text=//' | grep -v '""' | tr '\n' ' ' | cut -c1-1500; }
+pos=$(scroll_find exact "合成デモ定義を読込（合成）" 8) || { scroll_top; pos=$(scroll_find exact "合成デモ定義を読込（合成）" 20); } || pos=
+if [ -n "$pos" ]; then adb shell input tap $pos; record load_synthetic PASS "synthetic definition requested"
+else record load_synthetic FAIL "合成デモ定義 button not found; screen texts: $(texts)"; fi
 if wait_for prefix "定義: synthetic" 20 >/dev/null || wait_for regex "^定義: .*合成|^合成$" 5 >/dev/null; then
   record definition_loaded PASS "synthetic definition active (labelled 合成)"
 else
-  record definition_loaded FAIL "synthetic definition not shown as loaded"
+  record definition_loaded FAIL "synthetic definition not shown as loaded; screen texts: $(texts)"
 fi
 screenshot daily-settings-definition
 if pos=$(scroll_find prefix "▶ 項目の対応状況" 6); then adb shell input tap $pos; sleep 1; screenshot daily-settings-params; record param_list PASS "parameter support list opened"

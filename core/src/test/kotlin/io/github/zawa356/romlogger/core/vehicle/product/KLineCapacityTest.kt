@@ -69,7 +69,7 @@ class KLineCapacityTest {
     @Test fun productPresetsAreValidStandardVocabularyAndWithinCapacity() {
         val validator = MeasurementProfileValidator()
         val productValidator = MeasurementProfileValidator(catalog.vocabulary())
-        assertEquals(setOf("vehicle_basic", "vehicle_boost", "vehicle_engine_state", "vehicle_fuel"), BuiltInProfiles.PRODUCT_IDS)
+        assertEquals(setOf("vehicle_first", "vehicle_basic", "vehicle_boost", "vehicle_engine_state", "vehicle_fuel"), BuiltInProfiles.PRODUCT_IDS)
         assertTrue(BuiltInProfiles.PRODUCT_IDS.none { it in BuiltInProfiles.IDS })
         for (p in BuiltInProfiles.PRODUCT) {
             assertTrue(validator.validate(p).isValid, "${p.profileId}: ${validator.validate(p).issues}")

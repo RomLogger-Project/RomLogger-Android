@@ -287,4 +287,19 @@ class DailyVehicleAccessTest {
         assertEquals(1, probe.usbOpens)
         assertTrue(probe.devices.single().closed)
     }
+
+    /** Review P1-1: a post-init refusal (e.g. K-Line capacity with ECU-specific items) stops once, no reconnect loop. */
+    @Test fun postInitRefusalStopsWithReasonWithoutReconnect() = runTest {
+        val probe = Probe { vehicle() }
+        val src = SsmEcuSource(DailyVehicleTransportFactory(auth(), clock) { probe.open() }, emptyMap(), backgroundScope, clock,
+            SsmEcuSourceConfig(), Provenance.SYNTHETIC, rebindAfterInit = {
+                throw io.github.zawa356.romlogger.core.vehicle.VehicleSafetyRefusedException("over K-Line capacity")
+            })
+        src.start(request) { }
+        runCurrent(); advanceTimeBy(60_000); runCurrent()
+        assertEquals(SourceStatus.ERROR, src.state.value.status)
+        assertTrue(src.state.value.detail!!.contains("over K-Line capacity"))
+        assertEquals(1, probe.usbOpens)
+        assertTrue(probe.devices.single().closed)
+    }
 }

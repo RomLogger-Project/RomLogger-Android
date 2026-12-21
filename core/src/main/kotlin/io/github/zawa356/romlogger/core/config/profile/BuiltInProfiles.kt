@@ -41,12 +41,17 @@ object BuiltInProfiles {
      * GNSS recording is on like the existing presets; GNSS UPLOAD is a separate privacy gate
      * (daily default OFF), not a profile flag.
      */
+    /** First real-vehicle step (same conditions as the #63 stop test: 2 standard items, 2 Hz). Default of the daily build. */
+    const val VEHICLE_FIRST = "vehicle_first"
     const val VEHICLE_BASIC = "vehicle_basic"
     const val VEHICLE_BOOST = "vehicle_boost"
     const val VEHICLE_ENGINE_STATE = "vehicle_engine_state"
     const val VEHICLE_FUEL = "vehicle_fuel"
 
     private val PRODUCT_JSON_SOURCES = listOf(
+        """{"schema_version":1,"profile_id":"vehicle_first","version":1,"name":"Vehicle First Check",
+           "ecu_parameters":["ecu.engine_speed","ecu.coolant_temp"],
+           "ecu_target_hz":2.0,"gnss_enabled":true,"gnss_hz":1.0,"imu_enabled":true,"imu_hz":20.0}""",
         """{"schema_version":1,"profile_id":"vehicle_basic","version":1,"name":"Vehicle Basic",
            "ecu_parameters":["ecu.engine_speed","ecu.vehicle_speed","ecu.throttle","ecu.coolant_temp"],
            "ecu_target_hz":5.0,"gnss_enabled":true,"gnss_hz":1.0,"imu_enabled":true,"imu_hz":20.0}""",

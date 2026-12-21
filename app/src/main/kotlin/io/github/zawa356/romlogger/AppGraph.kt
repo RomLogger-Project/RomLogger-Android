@@ -420,12 +420,12 @@ class AppGraph(context: Context) {
     /**
      * Profile of the next run. S6 daily: only the product presets (BuiltInProfiles.PRODUCT) are
      * offered; a stored ID outside them (e.g. the AppSettings default "standard") starts
-     * vehicle_basic. Other builds: unchanged.
+     * vehicle_first (2 items, 2 Hz, the #63 first-check conditions). Other builds: unchanged.
      */
     fun activeProfile(s: AppSettings = settings.settings.value): MeasurementProfile =
         if (vehicle != null) {
             BuiltInProfiles.PRODUCT.firstOrNull { it.profileId == s.activeMeasurementProfileId }
-                ?: BuiltInProfiles.byId(BuiltInProfiles.VEHICLE_BASIC)!!
+                ?: BuiltInProfiles.byId(BuiltInProfiles.VEHICLE_FIRST)!!
         } else {
             BuiltInProfiles.byId(s.activeMeasurementProfileId) ?: BuiltInProfiles.byId(BuiltInProfiles.STANDARD)!!
         }

@@ -19,6 +19,7 @@ import io.github.zawa356.romlogger.core.util.SystemClock
 import io.github.zawa356.romlogger.core.util.UuidGenerator
 import io.github.zawa356.romlogger.core.vehicle.EcuParameterSupport
 import io.github.zawa356.romlogger.core.vehicle.SsmEcuSource
+import io.github.zawa356.romlogger.core.vehicle.VehicleSafetyRefusedException
 import io.github.zawa356.romlogger.core.vehicle.SsmEcuSourceConfig
 import io.github.zawa356.romlogger.core.vehicle.SsmMissingReasons
 import io.github.zawa356.romlogger.core.vehicle.VehicleTransportFactory
@@ -161,7 +162,9 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         // Standard items must be bound now; ECU-specific ones are bound after the ECU init (ROM ID).
         val unbound = ids.filter { it !in pre.addresses && items[it]?.kind != CatalogItemKind.ECU_SPECIFIC }
         if (unbound.isNotEmpty()) refuse("読めない項目があります: " + unbound.joinToString { names(items, it) })
-        DailyCatalogBridge.kLineRefusal(pre, ids, targetHz)?.let { refuse(it) }
+        // ECU-specific items are bound only after the ECU init: when nothing is bound yet the
+        // capacity check runs after the init (rebindAfterInit below) instead of refusing here.
+        if (pre.addresses.isNotEmpty()) DailyCatalogBridge.kLineRefusal(pre, ids, targetHz)?.let { refuse(it) }
 
         // Run / switch authorization (vehicle only; the synthetic ECU touches no adapter).
         var auth: DailyRunAuthorization? = null
@@ -205,7 +208,16 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                 maxTargetHz = limits.ecuHz.endInclusive,
             ),
             provenance,
-            rebindAfterInit = { init -> cat.bind(ids, init).also { onRebound(it) }.addresses })
+            rebindAfterInit = { init ->
+                val b = cat.bind(ids, init).also { onRebound(it) }
+                // Review P1-1: re-check K-Line capacity with the ECU-specific items now bound.
+                // Over capacity -> the source stops with this reason (no silent rate shortfall).
+                DailyCatalogBridge.kLineRefusal(b, ids, targetHz)?.let {
+                    message("ECU 接続後の確認で停止しました: $it")
+                    throw VehicleSafetyRefusedException(it)
+                }
+                b.addresses
+            })
         val link = Link(ssm, openPortFactory, auth)
         val tapped = LinkSource(link) { o -> onObservation(o) }
         val w = scope.launch {
