@@ -166,3 +166,106 @@ class AdapterProbeTest {
         assertEquals(listOf("ati"), g.sent)
     }
 }
+
+/** Records every byte the guard forwards (PR #52 review P1-1). */
+private class RecordingIo : UsbBulkIo {
+    val writes = mutableListOf<ByteArray>()
+    val forwardedBytes: Int get() = writes.sumOf { it.size }
+    override fun bulkOut(bytes: ByteArray, timeoutMs: Int): Int { writes += bytes.copyOf(); return bytes.size }
+    override fun bulkIn(buffer: ByteArray, timeoutMs: Int): Int = 0
+    override fun close() {}
+}
+
+class S3CommandGuardWholeWriteTest {
+    private fun a(s: String) = s.toByteArray(Charsets.US_ASCII)
+
+    private fun assertRefused(bytes: ByteArray) {
+        val inner = RecordingIo()
+        val g = S3CommandGuardIo(inner)
+        assertEquals(-1, g.bulkOut(bytes, 100))
+        assertEquals(0, inner.forwardedBytes, "nothing may reach the adapter")
+        assertEquals(1, g.refused.size)
+        assertTrue(g.sent.isEmpty())
+    }
+
+    private fun assertAllowed(bytes: ByteArray, verb: String) {
+        val inner = RecordingIo()
+        val g = S3CommandGuardIo(inner)
+        assertEquals(bytes.size, g.bulkOut(bytes, 100))
+        assertEquals(listOf(verb), g.sent)
+        assertTrue(inner.writes.single().contentEquals(bytes))
+    }
+
+    @Test
+    fun exactProductWritesPass() {
+        assertAllowed(a("\r\n\r\n"), "resync")
+        assertAllowed(a("ati\r\n"), "ati")
+        assertAllowed(a("atr 16 256\r\n"), "atr 16")
+        assertAllowed(a("ata 65535\r\n"), "ata")
+        assertAllowed(a("ato3 4608 4800 0 258\r\n"), "ato3")
+        assertAllowed(a("atf3 1 0 1 259\r\n") + byteArrayOf(0, 0), "atf3")
+        assertAllowed(a("atc3 260\r\n"), "atc3")
+    }
+
+    @Test
+    fun allowedCommandWithTrailingJunkIsRefused() {
+        assertRefused(a("ati\r\nX"))
+        assertRefused(a("ata 300\r\n") + byteArrayOf(0))
+        assertRefused(a("atc3 300\r\n\r\n"))
+    }
+
+    @Test
+    fun secondCommandAppendedIsRefused() {
+        assertRefused(a("ati\r\natt3 7 0 20000 301\r\n") + ByteArray(7))
+        assertRefused(a("ata 300\r\nats3 1 2 301\r\n"))
+        assertRefused(a("\r\n\r\nati\r\n"))
+    }
+
+    @Test
+    fun wrongFilterSuffixIsRefused() {
+        assertRefused(a("atf3 1 0 1 300\r\n"))                              // payload missing
+        assertRefused(a("atf3 1 0 1 300\r\n") + byteArrayOf(0))             // too short
+        assertRefused(a("atf3 1 0 1 300\r\n") + byteArrayOf(0, 0, 0))       // too long
+        assertRefused(a("atf3 1 0 1 300\r\n") + byteArrayOf(0xFF.toByte(), 0)) // mask not pass-all
+        assertRefused(a("atf3 1 0 1 300\r\n") + byteArrayOf(0, 0x80.toByte())) // pattern differs
+        assertRefused(a("atf3 1 0 2 300\r\n") + byteArrayOf(0, 0, 0, 0))    // other filter shape
+    }
+
+    @Test
+    fun embeddedCrLfAndMalformedLinesAreRefused() {
+        assertRefused(a("at\ni\r\n"))
+        assertRefused(a("ati\r\r\n"))
+        assertRefused(a("ata\r300\r\n"))
+        assertRefused(a("ati\n"))
+        assertRefused(a("ati\r"))
+        assertRefused(a("ati"))
+        assertRefused(a("\r\n"))
+        assertRefused(a("\r\n\r\n\r\n"))
+        assertRefused(a("ata 255\r\n"))            // below product FIRST_SEQ
+        assertRefused(a("ata 0300\r\n"))           // product never zero-pads
+        assertRefused(a("ato3 512 4800 0 300\r\n")) // flags differ from product
+        assertRefused(a("ato3 4608 10400 0 300\r\n"))
+        assertRefused(a("att3 7 0 20000 300\r\n") + ByteArray(7))
+        assertRefused(ByteArray(0))
+    }
+
+    @Test
+    fun oversizedWriteIsRefused() {
+        assertRefused(a("ati\r\n") + ByteArray(S3CommandGuardIo.MAX_WRITE))
+        assertRefused(ByteArray(4096) { 'a'.code.toByte() })
+    }
+
+    @Test
+    fun productSessionSequencePassesThroughGuardUnchanged() {
+        val clock = StepClock()
+        val fake = FakeAdapterIo(clock, 130, numbered = true)
+        val guard = S3CommandGuardIo(fake)
+        val session = io.github.zawa356.romlogger.core.vehicle.openport.OpenPortSession(guard, clock)
+        session.identify()
+        session.openSsmTransport()
+        session.close()
+        assertTrue(guard.refused.isEmpty(), guard.refused.toString())
+        assertEquals(listOf("resync", "ati", "atr 16", "ata", "atr 16", "ato3", "atf3", "atc3", "ata"), guard.sent)
+        assertEquals(true, session.closeReport?.confirmed)
+    }
+}
