@@ -53,4 +53,12 @@ data class SessionSnapshot(
     val recentHz: Double?,
     val dropCount: Long,
     val writeFailure: String?,
+    /**
+     * Derived single-sensor revisions (GNSS/IMU) of the current segment set, in addition to
+     * [profileRevisionId] (primary). Empty when not logging. S5: lets a remote apply report
+     * name every revision that actually carries the applied plan's observations.
+     */
+    val sensorProfileRevisionIds: Map<ChannelKind, String> = emptyMap(),
+    /** Device time the current segment set began; values captured earlier belong to a previous segment. */
+    val segmentStartedAtMs: Long? = null,
 )

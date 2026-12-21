@@ -295,13 +295,13 @@ class LiveRemotePlanE2ETest {
         d.processor = d.newProcessor() // restart
         assertIs<ReconcileOutcome.Ok>(d.processor.reconcile())
         assertEquals("unknown", stage(admin.stages(p6), "application"))
-        assertEquals(PollOutcome.NoCommand, d.processor.pollOnce())
+        assertEquals(PollOutcome.NotAligned("action_required"), d.processor.pollOnce())
         val p7 = admin.draftAndApprove(dev.vehicleId, "S4-A3 synthetic: after unknown", "ecu.engine_speed:5")
         admin.issue(p7, dev.deviceId)
-        assertEquals(PollOutcome.NoCommand, d.processor.pollOnce(), "Server withholds claims while an outcome is unknown")
+        assertEquals(PollOutcome.NotAligned("action_required"), d.processor.pollOnce(), "S5: no claim while an outcome is unknown (Server also withholds)")
         assertEquals(switchesBefore, d.switcher.switches)
         assertEquals(before3, d.activeRevisionId())
-        log("B8 restart during apply: application=unknown, no re-execution, further claims withheld")
+        log("B8 restart during apply: application=unknown, no re-execution, device takes no lease while not aligned")
 
         // C. a non-simulated device cannot even be issued a plan.
         val real = admin.newDevice("S4-A3 synthetic non-simulated", vehicleId = dev.vehicleId)

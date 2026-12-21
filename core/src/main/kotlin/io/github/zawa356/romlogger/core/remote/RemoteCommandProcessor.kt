@@ -62,6 +62,8 @@ class RemoteCommandProcessor(
     private val clockSkewToleranceMs: Long = DEFAULT_CLOCK_SKEW_MS,
     /** Device-side stop switch for claim/reconcile/report traffic (#36). Read on every call. */
     private val enabled: () -> Boolean = { true },
+    /** S5: Server contract extensions (#144-#146 candidates); LEGACY = Server main dc82937 wire. */
+    private val features: RemoteContractFeatures = RemoteContractFeatures.LEGACY,
 ) {
     private var recovered = false
 
@@ -84,13 +86,33 @@ class RemoteCommandProcessor(
         if (!enabled()) return PollOutcome.NotConfigured(DISABLED_REASON)
         recoverInterrupted()
         val cfg = configured() ?: return PollOutcome.NotConfigured("device_not_provisioned")
+        reportFailure = null
         flushReports(cfg)
+        // S5: while an earlier report is still undelivered (e.g. waiting for the new profile's
+        // registration) the device state is not settled on the Server: do not take a new lease.
+        // A delivery error (network/5xx/429) is surfaced so the poll scheduler backs off.
+        if (journal.pendingReports().isNotEmpty()) {
+            return reportFailure?.let { PollOutcome.ReportsPending(failed = true, retryAfterSec = it) }
+                ?: PollOutcome.ReportsPending(failed = false, retryAfterSec = null)
+        }
         val snap = journal.reconcileSnapshot()
         val revision: String
-        if (snap == null || !snap.acknowledged || snap.fingerprint != fingerprint(buildReconcile(cfg, "", ""))) {
+        // With apply enabled, a lease is only accepted after an `aligned` reconcile; re-send the
+        // (verbatim) reconcile while the last answer was not aligned so a settled state is seen.
+        val applyEnabled = handlers[RemoteActions.APPLY_MEASUREMENT_PLAN]?.enabled == true
+        // Wire v1.3 (#146): `current_plan_revision_id` must track the approved scope even when the
+        // device state did not change (a new plan B approved while A is current), so the reconcile
+        // is re-sent (verbatim when unchanged) before every claim.
+        if (snap == null || !snap.acknowledged || snap.fingerprint != fingerprint(buildReconcile(cfg, "", "")) ||
+            (applyEnabled && journal.lastReconcileStatus != "aligned") || features.appliedPlanRevisionInClaim) {
             when (val r = sendReconcile(cfg)) {
-                is ReconcileOutcome.Ok -> revision = r.clientStateRevision
-                is ReconcileOutcome.Failed -> return PollOutcome.ReconcileFailed(r.reason)
+                is ReconcileOutcome.Ok -> {
+                    // S5: a lease must only be taken in a settled (aligned) state when apply is
+                    // enabled; otherwise the precheck would reject (and use up) an approved command.
+                    if (applyEnabled && r.status != "aligned") return PollOutcome.NotAligned(r.status.take(32))
+                    revision = r.clientStateRevision
+                }
+                is ReconcileOutcome.Failed -> return PollOutcome.ReconcileFailed(r.reason, r.retryAfterSec)
                 is ReconcileOutcome.NotConfigured -> return PollOutcome.NotConfigured(r.reason)
             }
         } else {
@@ -99,11 +121,13 @@ class RemoteCommandProcessor(
         val claim = api.claim(WireClaimRequest(
             deviceId = cfg.deviceId, vehicleId = cfg.vehicleId,
             currentPlanRevisionId = claimPlanRevision(),
-            clientStateRevision = revision))
+            clientStateRevision = revision,
+            appliedPlanRevisionId = if (features.appliedPlanRevisionInClaim) appliedPlanInEffect() else null,
+            includeAppliedPlan = features.appliedPlanRevisionInClaim))
         val lease = when (claim) {
             is ApiResult.Ok -> claim.body.command
                 ?: return PollOutcome.NoCommand
-            else -> return PollOutcome.ClaimFailed(describe(claim))
+            else -> return PollOutcome.ClaimFailed(describe(claim), (claim as? ApiResult.HttpError)?.retryAfterSec)
         }
         if (claim.body.status != "leased") return PollOutcome.NoCommand
         return handleLease(cfg, lease)
@@ -115,8 +139,17 @@ class RemoteCommandProcessor(
      * the plan adopted from reconcile (suspend_ai_changes matching, unchanged behaviour).
      */
     private fun claimPlanRevision(): String? =
-        if (handlers[RemoteActions.APPLY_MEASUREMENT_PLAN]?.enabled == true) journal.appliedPlanRevisionId?.takeIf { isUuid(it) }
+        // #146 candidate: the applied plan travels in its own field, so this keeps the approved-scope meaning.
+        if (features.appliedPlanRevisionInClaim) journal.currentPlanRevisionId
+        else if (handlers[RemoteActions.APPLY_MEASUREMENT_PLAN]?.enabled == true) appliedPlanInEffect()
         else journal.currentPlanRevisionId
+
+    /** Applied plan actually in effect (S5: not a plan of an earlier run or a replaced profile). */
+    private fun appliedPlanInEffect(): String? {
+        val h = handlers[RemoteActions.APPLY_MEASUREMENT_PLAN]
+        val p = if (h is ApplyMeasurementPlanHandler) h.currentAppliedPlan() else journal.appliedPlanRevisionId
+        return p?.takeIf { isUuid(it) }
+    }
 
     /** Local user decision: stop listing an `unknown` entry in reconcile (never re-executes it). */
     @Synchronized
@@ -223,7 +256,12 @@ class RemoteCommandProcessor(
         try { block() } catch (e: Exception) { HandlerResult.Failed("handler_error:${e.javaClass.simpleName}") }
 
     private fun record(commandId: String, state: CommandState, reason: String?) {
-        journal.transition(commandId, state, reason, observedProfile(), rfc3339(clock.nowMs()), ids::newId)
+        val multi = if (features.multiObservedRevisions && journal.get(commandId)?.action == RemoteActions.APPLY_MEASUREMENT_PLAN)
+            localState().observedProfileRevisionIds.filter { isUuid(it) }.distinct().takeIf { it.isNotEmpty() } else null
+        // v1.3: the single key must be one of the list (the Server checks), so it is the first
+        // registered revision (ECU primary when present, else the GNSS/IMU revision).
+        journal.transition(commandId, state, reason, multi?.first() ?: observedProfile(), rfc3339(clock.nowMs()), ids::newId,
+            observedProfileRevisionIds = multi)
     }
 
     private fun finish(cfg: Cfg, commandId: String, state: CommandState, reason: String?): PollOutcome {
@@ -249,6 +287,9 @@ class RemoteCommandProcessor(
     // ---------------------------------------------------------------- reports
 
     /** Sends pending reports in order; stops at the first retryable failure to keep order. */
+    /** Retry-After (or -1) of the last report delivery error in this poll; null = none. */
+    private var reportFailure: Long? = null
+
     private fun flushReports(cfg: Cfg) {
         for (r in journal.pendingReports()) {
             if (!sendReport(cfg, r)) return
@@ -261,7 +302,8 @@ class RemoteCommandProcessor(
             deviceId = cfg.deviceId, vehicleId = cfg.vehicleId, commandId = r.commandId,
             reportId = r.reportId, state = r.state.wire,
             observedProfileRevisionId = r.observedProfileRevisionId,
-            resultReason = r.resultReason, reportedAt = r.reportedAt)
+            resultReason = r.resultReason, reportedAt = r.reportedAt,
+            observedProfileRevisionIds = r.observedProfileRevisionIds?.takeIf { features.multiObservedRevisions })
         return when (val res = api.report(req)) {
             is ApiResult.Ok -> { journal.markReportSent(r.reportId); true }
             is ApiResult.HttpError -> when {
@@ -277,10 +319,10 @@ class RemoteCommandProcessor(
                 // Permanent for this report (state conflict, unknown command, invalid body):
                 // keep the local record, stop retrying, continue with later reports.
                 404, 409, 422 -> { journal.markReportUndeliverable(r.reportId, describe(res)); true }
-                else -> { journal.recordReportFailure(r.reportId, describe(res)); false }
+                else -> { journal.recordReportFailure(r.reportId, describe(res)); reportFailure = res.retryAfterSec ?: -1; false }
                 }
             }
-            else -> { journal.recordReportFailure(r.reportId, describe(res)); false }
+            else -> { journal.recordReportFailure(r.reportId, describe(res)); reportFailure = -1; false }
         }
     }
 
@@ -304,6 +346,7 @@ class RemoteCommandProcessor(
                 // Adopt the Server's active plan revision only when nothing is outstanding.
                 // It only selects which approved commands can be delivered; every lease is
                 // still validated locally.
+                if (features.serverResolvedUnknown) closeServerResolved(res.body.resolvedCommands)
                 if (res.body.status == "aligned") {
                     journal.currentPlanRevisionId = res.body.serverExpectedPlanRevisionId
                         ?.takeIf { isUuid(it) }
@@ -314,10 +357,24 @@ class RemoteCommandProcessor(
                 // 409 CLIENT_STATE_REVISION_CONFLICT / STALE_CLIENT_STATE: next attempt uses a
                 // new revision and a fresh reported_at.
                 if (res.httpStatus == 409) journal.invalidateReconcileSnapshot()
-                ReconcileOutcome.Failed(describe(res))
+                ReconcileOutcome.Failed(describe(res), res.retryAfterSec)
             }
             else -> ReconcileOutcome.Failed(describe(res))
         }
+    }
+
+    /**
+     * #144 candidate: an administrator closed these commands on the Server after checking the
+     * device. A matching local `unknown` entry stops being listed in reconcile (journal kept,
+     * nothing re-executed). Any other local state is left alone.
+     */
+    private fun closeServerResolved(resolved: List<io.github.zawa356.romlogger.core.sync.WireResolvedCommand>) {
+        var changed = false
+        for (r in resolved.take(MAX_LOCAL_RECORDS)) {
+            val e = journal.get(r.commandId) ?: continue
+            if (e.state == CommandState.UNKNOWN && !e.locallyClosed && journal.closeLocally(r.commandId)) changed = true
+        }
+        if (changed) journal.invalidateReconcileSnapshot()
     }
 
     private fun buildReconcile(cfg: Cfg, revision: String, reportedAt: String): WireReconcileRequest {

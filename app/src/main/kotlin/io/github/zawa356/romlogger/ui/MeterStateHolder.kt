@@ -2,6 +2,7 @@ package io.github.zawa356.romlogger.ui
 
 import io.github.zawa356.romlogger.core.acquisition.SessionSnapshot
 import io.github.zawa356.romlogger.core.config.display.DisplayPreset
+import io.github.zawa356.romlogger.core.remote.MeasurementChip
 import io.github.zawa356.romlogger.core.spool.SpoolStats
 import io.github.zawa356.romlogger.core.sync.SyncStatus
 import kotlinx.coroutines.CoroutineDispatcher
@@ -37,12 +38,13 @@ class MeterStateHolder(
     private val usbAttach: StateFlow<String?> = MutableStateFlow(null),
     private val notes: StateFlow<List<String>> = MutableStateFlow(emptyList()),
     private val cautions: StateFlow<List<String>> = MutableStateFlow(emptyList()),
+    private val measurement: StateFlow<List<MeasurementChip>?> = MutableStateFlow(emptyList()),
     private val clock: () -> Long = System::currentTimeMillis,
     periodMs: Long = DEFAULT_PERIOD_MS,
 ) {
     private fun current(): MeterUiState = MeterUiStateBuilder.build(
         snapshot.value, spoolStats.value, syncStatus.value, preset.value, usbAttach.value, notes.value, clock(),
-        cautions.value,
+        cautions.value, measurement.value ?: emptyList(),
     )
 
     val uiState: StateFlow<MeterUiState> = flow {

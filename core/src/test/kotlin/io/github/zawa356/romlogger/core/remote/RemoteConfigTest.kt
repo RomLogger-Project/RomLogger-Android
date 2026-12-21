@@ -339,7 +339,8 @@ class RemoteConfigTest {
             lease(payload = null) to "plan_payload_missing",
             lease(payload = "{broken") to "plan_malformed",
             lease(payload = planJson(uuid())) to "plan_revision_mismatch",
-            lease(planRev = applied) to "plan_already_current",
+            // S5: "already current" needs the applied plan's revision to be active (see
+            // RemotePlanRuntimeTest.samePlanCanBeAppliedAgainInANewRunButNotTwiceInOneRun).
         )
         for ((l, reason) in cases) {
             assertEquals(PollOutcome.Processed(l.commandId, CommandState.REJECTED, reason), poll(n, l), reason)
@@ -381,7 +382,9 @@ class RemoteConfigTest {
         server.reconcileStatus = "action_required"
         val n = start()
         val l = lease()
-        assertEquals(PollOutcome.Processed(l.commandId, CommandState.REJECTED, "server_state_not_aligned"), poll(n, l))
+        // S5: no claim at all while not aligned, so the approved command is not used up.
+        assertEquals(PollOutcome.NotAligned("action_required"), poll(n, l))
+        assertTrue(server.claims.isEmpty())
         assertEquals(0, logger.switches)
     }
 
@@ -485,7 +488,7 @@ class RemoteConfigTest {
         server.redeliverAlways = true
         val n2 = start()
         // Listed in reconcile -> Server withholds claims; the outcome is reported as unknown.
-        assertEquals(PollOutcome.NoCommand, n2.p.pollOnce())
+        assertEquals(PollOutcome.NotAligned("action_required"), n2.p.pollOnce()) // S5: no claim while not aligned
         assertEquals(CommandState.UNKNOWN, n2.journal.get(l.commandId)!!.state)
         assertTrue("unknown" in server.statesFor(l.commandId))
         // Even after the user closes it locally, a redelivered lease is not executed again.

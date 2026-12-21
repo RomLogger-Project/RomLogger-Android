@@ -58,6 +58,7 @@ fun StatusBar(state: MeterUiState, onOpenSettings: () -> Unit, modifier: Modifie
                 Chip("SYNTHETIC / 合成データ", Color.Black, MeterColors.Synthetic, bold = true)
             }
             Chip(loggerLabel(state.loggerState), loggerColor(state.loggerState), bold = true)
+            for (m in state.measurement) Chip(m.text, if (m.caution) MeterColors.Caution else MeterColors.Dim, bold = m.caution)
             state.runShortId?.let { Chip("run $it", MeterColors.Dim) }
             for (s in state.sources) {
                 Chip("${channelLabel(s.channel)}:${sourceLabel(s.status)}", sourceColor(s.status))
