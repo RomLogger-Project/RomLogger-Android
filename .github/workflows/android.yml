@@ -398,6 +398,7 @@ jobs:
           } > field-out/field-apk-facts.md
           cp field-facts/*.tsv field-out/
           cat field-out/field-apk-facts.md >> "$GITHUB_STEP_SUMMARY"
+          cat field-out/field-apk-facts.md  # also in the job log (summary is not in the log API)
           echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
           exit $rc
       - name: Upload field APK (safety checks + core tests + lint passed)
