@@ -48,8 +48,8 @@
 | 統合後（J2-A＋B〜E、`0667bea`） | 同上 | core 311（skip 1）/ j2534 287、失敗 0 |
 | レビュー対応後 | `./gradlew --no-daemon -q :j2534-compat:test` | j2534 288、失敗 0（core は無変更のため再実行していない） |
 | GitHub Actions（JDK 17、harness、エミュレーター API 33） | `j2534-experiment.yml` | PR 本文の CI URL を参照 |
-| Ubuntu Lab | — | **NOT RUN**。本スレッドから Lab への接続（MCP）が 502 で確立できなかった。性能比較（指示書 §10 の余力項目）も未実施 |
-| 実アダプター・実車・Beam Pro / X10 | — | **NOT RUN**（指示書 §2 により操作禁止。ADB・USB 許可要求もしていない） |
+| Ubuntu Lab | — | 当初 NOT RUN（コネクタ経由の接続が 502）。その後 Remote Control で実施: **§8 を参照** |
+| 実アダプター・実車・Beam Pro / X10 | — | 当初 NOT RUN。オーナーの許可後に Beam Pro と OpenPort 互換機（車両未接続）で実施: **§8 を参照**。実車と X10 は NOT RUN |
 
 ### 4.2 独立レビュー（統合後の差分、P0/P1 なし）
 
@@ -78,3 +78,32 @@
 1. 安全レビュー済みハーネスへの USB 許可（「常に」なし）と、車両未接続アダプターの識別・開閉・解放の確認（J2-A の P1 修正後の HEAD で。K-Line、新規送信なし）。
 2. `openport-can.md` §8 (a): 車両未接続での CAN チャネル観測。USB コーデックが BLOCKED のため、D1 の判断とコーデックの実装・レビューが先。
 3. `openport-can.md` §8 (b): CAN 車両での標準 OBD Mode 01 読み取り。BP5 は K-Line のため対象外で、対象車両の選定が要る。新規の車両向け送信は別許可。
+
+## 8. Ubuntu Lab・実機での追加検証（2026-12-21 11:30〜11:45 JST、HEAD `607edad`）
+
+§4.1 の「Ubuntu Lab: NOT RUN」「実アダプター: NOT RUN」を次のとおり更新する。Lab へは Remote Control で接続できた（§4.1 の 502 は別経路のコネクタの失敗だった）。実機の利用は、オーナーが同日 11:30 JST にスレッドで許可（Wireless adb 接続の XREAL Beam Pro と、その USB に挿した OpenPort 互換機。OBD 側は車両未接続と 11:32 JST に確認）。識別・開閉試験は決定カードで「代行して実施する」を選択。指示書 §2 の「今回は実機に触れない」は、この許可の範囲に限って解除した。
+
+| 項目 | 環境 | 結果 |
+| --- | --- | --- |
+| `:core:test` / `:j2534-compat:test` | Lab（4コア、15GB、OpenJDK 21、`--max-workers=2`） | **PASS**。core 311（skip 1）/ j2534 288、失敗 0、150秒 |
+| `:j2534-harness:testDebugUnitTest` / `assembleDebug` | Lab（Android SDK あり） | **PASS**。15件、APK ビルド成功、113秒 |
+| エミュレーター | Lab | **NOT RUN**（`/dev/kvm` なし）。CI の API 33 エミュレーターでは合成 PASS |
+| 性能比較 | Lab | **NOT RUN**（所要時間を比べる試験がない。値の一致試験は既存どおり PASS） |
+| ハーネス synthetic | Beam Pro 実機（API 34、ART） | **合成PASS**。14/14、400 ms |
+| ハーネス enumerate | Beam Pro ＋ OpenPort 互換機 | **FOUND**（VID:PID 0403:CC4D。列挙のみ、open なし） |
+| ハーネス grant（USB 許可） | 同上 | GRANTED（「常に」の選択肢はダイアログに無かった。抜くと失効） |
+| ハーネス adapter（識別・開閉・解放） | 同上、車両未接続 | **STOPPED（アダプターPASS ではない）**。PassThruOpen が ERR_DEVICE_NOT_CONNECTED。firmware・pin16 未取得、K-Line 未開設、送信 0 件 |
+| CAN / ISO15765 の実アダプター・実車 | — | **NOT RUN**（配線なし。変更なし） |
+
+### 8.1 adapter モードが止まった原因（読み取りで確認）
+
+端末のカーネル `cdc_acm` ドライバが OpenPort の両インターフェースに付いており（`/dev/ttyACM0` が存在）、ハーネスは `claimInterface(force=false)` のため取得できない。製品アプリは `force=true` で取得している。同じ結果になるため再試行せず、`force=true` への変更も行っていない（ハーネスのコードは J2-A の所有範囲）。
+
+- P2（ハーネス）: カーネルドライバが付く端末では adapter モードが常に失敗する。`force=true` にする場合は製品アプリを止めておくことが必須。
+- P3（`OpenPortKLineBackend`）: 例外のクラス名しか出さず、「claimInterface failed」等の理由がログに残らない。
+
+### 8.2 端末に残した状態
+
+- 製品アプリは試験のため 11:36 JST 頃に一時停止し、終了後にランチャーから起動し直した。**計測（MeasurementService）と OpenPort への再接続は自動では戻っていない。** 復旧には USB の抜き差しか、アプリでの計測開始操作が要る。データ削除・権限変更・uninstall はしていない。
+- ハーネスは `607edad` 版に入れ替えた（既存版と署名が異なったためハーネスだけ uninstall）。ハーネスの USB 権限はデバイスを抜くと消える。
+- Lab の作業用 worktree は削除済み。Gradle daemon は残していない。
