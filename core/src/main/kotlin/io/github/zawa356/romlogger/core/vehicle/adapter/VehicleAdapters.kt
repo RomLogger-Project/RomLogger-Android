@@ -4,12 +4,15 @@ import io.github.zawa356.romlogger.core.acquisition.AcquisitionSource
 import io.github.zawa356.romlogger.core.model.Provenance
 import io.github.zawa356.romlogger.core.util.Clock
 import io.github.zawa356.romlogger.core.util.SystemClock
+import io.github.zawa356.romlogger.core.vehicle.LiveEcuGate
 import io.github.zawa356.romlogger.core.vehicle.SsmEcuSource
 import io.github.zawa356.romlogger.core.vehicle.SsmEcuSourceConfig
 import io.github.zawa356.romlogger.core.vehicle.SsmParameterAddress
 import io.github.zawa356.romlogger.core.vehicle.UnsupportedEcuSource
 import io.github.zawa356.romlogger.core.vehicle.VehicleTransport
 import io.github.zawa356.romlogger.core.vehicle.VehicleTransportFactory
+import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortEcuTransportFactory
+import io.github.zawa356.romlogger.core.vehicle.openport.UsbBulkIo
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmDirection
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmFrame
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmOutcome
@@ -98,6 +101,27 @@ object VehicleAdapterRegistry {
         is VehicleAdapter.Mock -> SsmEcuSource(adapter.transportFactory(), catalog, scope, clock, config, adapter.provenance)
         is VehicleAdapter.Unsupported -> UnsupportedEcuSource(adapter.reason)
     }
+
+    /**
+     * Future live wiring point for OpenPort 2.0 (S4-A1; not called by the app yet).
+     * With [gate] closed (this build: [LiveEcuGate.build]) it returns an
+     * [UnsupportedEcuSource] and [openUsb] is never invoked. With an open gate it returns a
+     * MEASURED [SsmEcuSource] over [OpenPortEcuTransportFactory], which keeps the S3 pin 16
+     * adapter-only check, the allowlist and fail-stop.
+     */
+    fun openPortEcuSource(
+        gate: LiveEcuGate,
+        openUsb: () -> UsbBulkIo,
+        catalog: Map<String, SsmParameterAddress>,
+        scope: CoroutineScope,
+        clock: Clock = SystemClock,
+        config: SsmEcuSourceConfig = SsmEcuSourceConfig(),
+    ): AcquisitionSource =
+        if (!gate.isOpen) {
+            UnsupportedEcuSource(gate.reason)
+        } else {
+            SsmEcuSource(OpenPortEcuTransportFactory(gate, clock, openUsb = openUsb), catalog, scope, clock, config, Provenance.MEASURED)
+        }
 }
 
 /**

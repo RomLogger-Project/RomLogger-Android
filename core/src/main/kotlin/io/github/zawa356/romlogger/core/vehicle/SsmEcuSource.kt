@@ -111,6 +111,10 @@ class SsmEcuSource(
                 transportFactory.open()
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: VehicleSafetyRefusedException) {
+                // Closed live gate / vehicle voltage / unknown safety state: stop, never retry.
+                _state.value = SourceState(SourceStatus.ERROR, "vehicle link refused for safety: ${e.message}")
+                return
             } catch (e: Exception) {
                 _state.value = SourceState(SourceStatus.UNAVAILABLE, "vehicle interface not available: ${e.javaClass.simpleName}")
                 delay(config.reconnectDelayMs)
@@ -128,7 +132,6 @@ class SsmEcuSource(
                 }
                 if (initError != null) {
                     _state.value = SourceState(SourceStatus.ERROR, "ECU init failed ($initError)")
-                    delay(config.reconnectDelayMs)
                     continue
                 }
                 _state.value = SourceState(SourceStatus.RUNNING)
@@ -152,14 +155,14 @@ class SsmEcuSource(
                     val elapsed = clock.nowMs() - t0
                     delay((periodMs - elapsed).coerceIn(1, periodMs))
                 }
-                if (isActive) delay(config.reconnectDelayMs)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _state.value = SourceState(SourceStatus.ERROR, "ECU polling failed: ${e.javaClass.simpleName}")
-                delay(config.reconnectDelayMs)
             } finally {
+                // Close (adapter cleanup + USB) before backing off, never hold a failed link open.
                 try { transport.close() } catch (_: Exception) {}
+                if (isActive) delay(config.reconnectDelayMs)
             }
         }
     }

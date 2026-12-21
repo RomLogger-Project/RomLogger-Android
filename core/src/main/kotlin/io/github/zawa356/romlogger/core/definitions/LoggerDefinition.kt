@@ -68,6 +68,12 @@ data class DefinedParameter(
     /** Parameter IDs referenced via `<depends><ref parameter=.../>`. */
     val dependsOn: List<String>,
     val conversions: List<DefinedConversion>,
+    /**
+     * Optional `ecubyteindex` / `ecubit` attributes: which bit of the SSM init response says
+     * the ECU supports this parameter. Both null when the definition does not say.
+     */
+    val ecuByteIndex: Int? = null,
+    val ecuBit: Int? = null,
 ) {
     val units: List<String> get() = conversions.map { it.units }
     val primaryUnit: String get() = conversions.firstOrNull()?.units ?: ""
