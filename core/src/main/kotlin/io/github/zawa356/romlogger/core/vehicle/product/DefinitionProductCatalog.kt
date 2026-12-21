@@ -1,0 +1,177 @@
+package io.github.zawa356.romlogger.core.vehicle.product
+
+import io.github.zawa356.romlogger.core.definitions.DefinedParameter
+import io.github.zawa356.romlogger.core.definitions.LoggerDefinition
+import io.github.zawa356.romlogger.core.definitions.ParameterCatalog
+import io.github.zawa356.romlogger.core.model.ParameterDef
+import io.github.zawa356.romlogger.core.vehicle.EcuParameterStatus
+import io.github.zawa356.romlogger.core.vehicle.EcuParameterSupport
+import io.github.zawa356.romlogger.core.vehicle.SsmDefinitionBinder
+import io.github.zawa356.romlogger.core.vehicle.SsmDefinitionBinding
+import io.github.zawa356.romlogger.core.vehicle.SsmParameterAddress
+import io.github.zawa356.romlogger.core.vehicle.product.ProductSsmVocabulary.Resolution
+import io.github.zawa356.romlogger.core.vehicle.ssm.SsmInitResponse
+
+/**
+ * S6-B [ProductCatalog] over a parsed, validated [LoggerDefinition] (see [ProductSsmVocabulary]).
+ * Immutable; build with [DefinitionProductCatalog.build] or through [DefinitionCatalogStore].
+ *
+ * Product IDs are the standard vocabulary. Definition IDs and addresses stay inside: bound
+ * addresses are re-keyed to the standard IDs, and statuses/details never contain ROM IDs.
+ */
+class DefinitionProductCatalog private constructor(
+    override val definition: LoggerDefinition,
+    override val summary: CatalogSummary,
+    private val resolutions: List<Resolution>,
+) : ProductCatalog {
+    private val byStd: Map<String, Resolution> = resolutions.associateBy { it.standard.parameterId }
+
+    /** Items before any ECU init (ECU-specific items: ECU_ID_MISMATCH "ECU 未接続"). */
+    override fun items(): List<CatalogItem> = items(null)
+
+    /**
+     * Items for a connected ECU: ECU-specific items resolved by the init ROM ID and every
+     * bindable item checked against the init capability bits (clear -> NOT_SUPPORTED_BY_ECU).
+     * Additive to the [ProductCatalog] contract.
+     */
+    fun items(init: SsmInitResponse?): List<CatalogItem> = resolutions.map { r -> item(r, init) }
+
+    /**
+     * Items that can be selected: STANDARD items and ECU-specific items with at least one
+     * candidate (whether the connected ECU has an address is decided by [bind]; an unbound
+     * item is then reported missing with its reason, never read from a guessed address).
+     */
+    override fun vocabulary(): ParameterCatalog = Vocabulary
+
+    private val vocabularyIds: Set<String> = resolutions.filter { it !is Resolution.Unavailable }.map { it.standard.parameterId }.toSet()
+
+    private val Vocabulary = object : ParameterCatalog {
+        override fun find(parameterId: String): ParameterDef? =
+            if (parameterId in vocabularyIds) byStd[parameterId]?.standard else null
+    }
+
+    override fun bind(standardIds: List<String>, init: SsmInitResponse?): SsmDefinitionBinding {
+        val ids = standardIds.distinct()
+        val chosen = LinkedHashMap<String, DefinedParameter>() // std -> definition parameter
+        val statuses = LinkedHashMap<String, EcuParameterStatus>()
+        for (id in ids) {
+            val r = byStd[id]
+            if (r == null) {
+                statuses[id] = EcuParameterStatus(id, EcuParameterSupport.NOT_IN_DEFINITION, "not a product ECU parameter")
+                continue
+            }
+            when (val pick = pick(r, init)) {
+                is Pick.Use -> chosen[id] = pick.parameter
+                is Pick.No -> statuses[id] = EcuParameterStatus(id, supportOf(pick.reason), pick.wireDetail, r.standard.unit)
+            }
+        }
+        if (chosen.isEmpty()) return SsmDefinitionBinding(emptyMap(), ids.associateWith { statuses.getValue(it) })
+        val stdByDef = chosen.entries.associate { (std, p) -> p.id to std }
+        val unitByDef = chosen.entries.associate { (std, p) -> p.id to byStd.getValue(std).standard.unit }
+        val b = SsmDefinitionBinder.bind(definition, chosen.values.map { it.id }, init = init, preferredUnit = { unitByDef[it] })
+        val addresses = LinkedHashMap<String, SsmParameterAddress>()
+        for ((defId, a) in b.addresses) {
+            val std = stdByDef.getValue(defId)
+            addresses[std] = SsmParameterAddress(std, a.addresses, a.byteLength, a.decode)
+        }
+        for ((defId, st) in b.statuses) {
+            val std = stdByDef.getValue(defId)
+            statuses[std] = st.copy(parameterId = std)
+        }
+        // Keep the caller's order for statuses.
+        val ordered = LinkedHashMap<String, EcuParameterStatus>()
+        for (id in ids) ordered[id] = statuses.getValue(id)
+        val orderedAddresses = LinkedHashMap<String, SsmParameterAddress>()
+        for (id in ids) addresses[id]?.let { orderedAddresses[id] = it }
+        return SsmDefinitionBinding(orderedAddresses, ordered)
+    }
+
+    private sealed interface Pick {
+        class Use(val parameter: DefinedParameter) : Pick
+        class No(val reason: UnsupportedReason, val detail: String, val wireDetail: String) : Pick
+    }
+
+    private fun pick(r: Resolution, init: SsmInitResponse?): Pick = when (r) {
+        is Resolution.Standard -> Pick.Use(r.parameter)
+        is Resolution.Unavailable -> Pick.No(r.reason, r.detail, wireDetailOf(r.reason))
+        is Resolution.EcuSpecific -> {
+            if (init == null) {
+                Pick.No(UnsupportedReason.ECU_ID_MISMATCH, "ECU 固有項目: ECU 未接続（接続後に ROM ID で判定）",
+                    "ECU-specific parameter but ECU not initialised")
+            } else {
+                val rom = init.romIdHex()
+                val matches = r.candidates.filter { it.addressesFor(rom).isNotEmpty() }
+                when (matches.size) {
+                    1 -> Pick.Use(matches.single())
+                    0 -> Pick.No(UnsupportedReason.ECU_ID_MISMATCH, "接続中の ECU 用のアドレスが定義にありません",
+                        "no address for this ECU ID")
+                    else -> Pick.No(UnsupportedReason.AMBIGUOUS, "接続中の ECU 用の候補が ${matches.size} 件あり、推測しません",
+                        "ambiguous: ${matches.size} ECU-specific candidates")
+                }
+            }
+        }
+    }
+
+    private fun item(r: Resolution, init: SsmInitResponse?): CatalogItem {
+        val std = r.standard
+        fun unavailable(reason: UnsupportedReason, detail: String, kind: CatalogItemKind, name: String = std.name) =
+            CatalogItem(std.parameterId, name, std.unit, kind, available = false, unsupported = reason, detail = detail)
+        val kind = if (r is Resolution.EcuSpecific) CatalogItemKind.ECU_SPECIFIC else CatalogItemKind.STANDARD
+        return when (val pick = pick(r, init)) {
+            is Pick.No -> unavailable(pick.reason, pick.detail, kind, nameOf(r))
+            is Pick.Use -> {
+                val name = pick.parameter.name.trim()
+                if (init == null && r is Resolution.Standard) {
+                    CatalogItem(std.parameterId, name, std.unit, kind, available = true, detail = "定義上は読取可能（実 ECU 未確認）")
+                } else {
+                    val st = bind(listOf(std.parameterId), init).statuses.getValue(std.parameterId)
+                    when (st.support) {
+                        EcuParameterSupport.NOT_SUPPORTED ->
+                            unavailable(UnsupportedReason.NOT_SUPPORTED_BY_ECU, "ECU の対応ビットが未設定です", kind, name)
+                        EcuParameterSupport.POSSIBLY_SUPPORTED ->
+                            CatalogItem(std.parameterId, name, std.unit, kind, available = true, detail = "定義上は読取可能（実 ECU 未確認）")
+                        else -> unavailable(UnsupportedReason.CONVERSION_UNSUPPORTED, "変換・格納型を安全に評価できません", kind, name)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun nameOf(r: Resolution): String = when (r) {
+        is Resolution.Standard -> r.parameter.name.trim()
+        is Resolution.EcuSpecific -> ProductSsmVocabulary.baseName(r.candidates.first().name)
+        is Resolution.Unavailable -> r.standard.name
+    }
+
+    companion object {
+        fun build(definition: LoggerDefinition, fileLabel: String, importedAtMs: Long, synthetic: Boolean): DefinitionProductCatalog {
+            val res = ProductSsmVocabulary.resolve(definition)
+            val summary = CatalogSummary(
+                fingerprint = definition.fingerprint,
+                version = definition.version,
+                fileLabel = fileLabel,
+                importedAtMs = importedAtMs,
+                totalParameters = definition.parametersOf(SsmDefinitionBinder.PROTOCOL_SSM).size,
+                mappedParameters = res.count { it !is Resolution.Unavailable },
+                skippedEntries = definition.skippedParameters,
+                synthetic = synthetic,
+            )
+            return DefinitionProductCatalog(definition, summary, res)
+        }
+
+        private fun supportOf(reason: UnsupportedReason): EcuParameterSupport = when (reason) {
+            UnsupportedReason.NOT_IN_DEFINITION -> EcuParameterSupport.NOT_IN_DEFINITION
+            UnsupportedReason.NOT_SUPPORTED_BY_ECU -> EcuParameterSupport.NOT_SUPPORTED
+            UnsupportedReason.CONVERSION_UNSUPPORTED, UnsupportedReason.ECU_ID_MISMATCH, UnsupportedReason.AMBIGUOUS ->
+                EcuParameterSupport.DEFINITION_MISMATCH
+        }
+
+        private fun wireDetailOf(reason: UnsupportedReason): String = when (reason) {
+            UnsupportedReason.NOT_IN_DEFINITION -> "no unique match in the loaded definition"
+            UnsupportedReason.CONVERSION_UNSUPPORTED -> "conversion or storage type not supported"
+            UnsupportedReason.ECU_ID_MISMATCH -> "no address for this ECU ID"
+            UnsupportedReason.NOT_SUPPORTED_BY_ECU -> "ECU capability bit clear"
+            UnsupportedReason.AMBIGUOUS -> "ambiguous: more than one definition parameter matches"
+        }
+    }
+}
