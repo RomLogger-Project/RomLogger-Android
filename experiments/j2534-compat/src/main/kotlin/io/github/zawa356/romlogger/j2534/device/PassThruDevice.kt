@@ -330,7 +330,9 @@ class PassThruDevice @JvmOverloads constructor(
         if (wanted < 0 || wanted > msgs.size) return fail(S.ERR_NULL_PARAMETER, "PassThruWriteMsgs: numMsgs $wanted > array ${msgs.size}")
         if (timeoutMs < 0) return fail(S.ERR_FAILED, "PassThruWriteMsgs: negative timeout")
         for (i in 0 until wanted) {
-            val msg = msgs[i]
+            // A Java caller can leave a slot null; the native API answers that with a status.
+            @Suppress("UNCHECKED_CAST")
+            val msg = (msgs as Array<PassThruMsg?>)[i] ?: return fail(S.ERR_NULL_PARAMETER, "PassThruWriteMsgs[$i]: null message")
             if (msg.protocolId != ch.protocolId) {
                 return fail(S.ERR_MSG_PROTOCOL_ID, "PassThruWriteMsgs[$i]: ${J2534Protocol.name(msg.protocolId)} on ${J2534Protocol.name(ch.protocolId)} channel")
             }
@@ -343,7 +345,13 @@ class PassThruDevice @JvmOverloads constructor(
                 }
             }
             val out = msg.copy()
-            ch.policy.check(out)?.let { return fail(S.ERR_INVALID_MSG, "PassThruWriteMsgs[$i]: refused by transmit policy: $it") }
+            // Fail closed: a policy that cannot judge the message (throws) refuses it.
+            val refusal = try {
+                ch.policy.check(out)
+            } catch (e: RuntimeException) {
+                "policy could not check the message (${e.javaClass.simpleName})"
+            }
+            refusal?.let { return fail(S.ERR_INVALID_MSG, "PassThruWriteMsgs[$i]: refused by transmit policy: $it") }
             try {
                 ch.backend.transmit(out, timeoutMs)
             } catch (e: J2534Exception) {
