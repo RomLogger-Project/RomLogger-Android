@@ -74,7 +74,7 @@ class FakeCommandServer(var planRevisionId: String? = null) : AgentApi {
         if (last == null || last.clientStateRevision != req.clientStateRevision) return none()
         if (last.localExecutionRecords.isNotEmpty()) return none()
         val lease = queue.firstOrNull() ?: return none()
-        if (useAppliedPlanField && lease.action == "apply_measurement_plan" && req.appliedPlanRevisionId == lease.planRevisionId) return none()
+        if (useAppliedPlanField && req.includeAppliedPlan && lease.action == "apply_measurement_plan" && req.appliedPlanRevisionId == lease.planRevisionId) return none()
         if (!redeliverAlways && status[lease.commandId] != null && status[lease.commandId] != "leased") {
             queue.removeFirst()
             return claim(req)

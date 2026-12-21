@@ -38,6 +38,8 @@ class RemotePlanRuntime(
     scope: () -> Pair<String?, String?>,
     /** True when the session records from a measuring source (vehicle, phone sensors). */
     private val measuredSourcesBound: () -> Boolean,
+    /** Server wire extensions in use (M3 enables GNSS/IMU-only plans via the multi-revision report). */
+    features: RemoteContractFeatures = RemoteContractFeatures.LEGACY,
 ) {
     private val flagEnabled = flags.applyMeasurementPlan
 
@@ -54,6 +56,7 @@ class RemotePlanRuntime(
         sessionEnabled = { testSession.isActive() },
         environmentCheck = ::environmentProblem,
         currentRunId = { session.snapshot.value.let { if (it.loggerState == LoggerState.LOGGING) it.runId else null } },
+        sensorOnlyPlansAllowed = features.multiObservedRevisions,
     )
 
     /** Claim/reconcile may run for this feature (OR-ed by the app with the build constant). */
@@ -66,15 +69,19 @@ class RemotePlanRuntime(
     }
 
     /**
-     * Profile revisions that carry the observations of the configuration in effect: the
-     * primary revision (ECU, events) and the derived GNSS/IMU revisions (wire v1 §4.5).
-     * Used for the multi-revision apply report candidate (#145).
+     * Registered profile revisions that carry the observations of the configuration in effect
+     * (#145 report): the primary revision only when it has ECU parameters (otherwise it is not
+     * registered as an ECU profile — WireMapper.toProfileRequest — and carries events only), plus
+     * the derived GNSS/IMU revisions (wire v1 §4.5). One per sensor_kind; primary first.
      */
     fun observedRevisionIds(): List<String> {
         val snap = session.snapshot.value
         if (snap.loggerState != LoggerState.LOGGING) return emptyList()
         val primary = snap.profileRevisionId ?: return emptyList()
-        return listOf(primary) + ChannelKind.entries.mapNotNull { snap.sensorProfileRevisionIds[it] }
+        val primaryHasEcu = switcher.activeRevision()?.takeIf { it.profileRevisionId == primary }
+            ?.parameters?.any { it.channel == ChannelKind.ECU } == true
+        return listOfNotNull(primary.takeIf { primaryHasEcu }) +
+            listOf(ChannelKind.GNSS, ChannelKind.IMU).mapNotNull { snap.sensorProfileRevisionIds[it] }
     }
 
     fun summary(): RemotePlanSummary {

@@ -123,14 +123,17 @@ const val API_PREFIX = "/api/agent/v1"
     @SerialName("current_plan_revision_id") val currentPlanRevisionId: String?,
     @SerialName("client_state_revision") val clientStateRevision: String,
     /**
-     * S5 candidate for RomRaiderServer #146 (not in Server main dc82937): the plan this device
-     * actually applied, separate from [currentPlanRevisionId] (approved scope). Omitted from the
-     * JSON unless set (an old Server forbids unknown keys); only sent when the Server contract
-     * is declared ([io.github.zawa356.romlogger.core.remote.RemoteContractFeatures]).
+     * Wire v1.3 (RomRaiderServer M3 #146, PR #147): the plan this device actually applied and is
+     * running, separate from [currentPlanRevisionId] (approved scope). Absent key (legacy) and
+     * explicit null (no plan applied) MEAN DIFFERENT THINGS to the Server, so the key is written
+     * only when [includeAppliedPlan] is true — then always, null included — by
+     * [OkHttpAgentApi.encodeClaim]. Pre-v1.3 Servers reject the key (extra=forbid).
      */
     @OptIn(ExperimentalSerializationApi::class)
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("applied_plan_revision_id") val appliedPlanRevisionId: String? = null,
+    /** Not on the wire: whether to send `applied_plan_revision_id` (including an explicit null). */
+    @kotlinx.serialization.Transient val includeAppliedPlan: Boolean = false,
 )
 
 @Serializable data class WireCommandLease(

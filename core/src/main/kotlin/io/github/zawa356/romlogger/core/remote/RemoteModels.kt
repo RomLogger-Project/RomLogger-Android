@@ -48,22 +48,32 @@ data class LocalRemoteState(
 )
 
 /**
- * Server contract extensions this Agent may use (S5 candidates for RomRaiderServer #144-#146).
- * ALL OFF by default = exactly the Server main dc82937 wire (old Servers forbid unknown request
- * keys). Turned on only once the Server publishes the confirmed contract (pinned SHA, recorded in
- * docs/progress/S5-remote-plan-integration.md) — in isolated tests against fixtures until then.
+ * Server contract extensions this Agent may use. ALL OFF by default = exactly the Server main
+ * dc82937 wire (old Servers forbid unknown request keys). [M3] = wire v1.3 confirmed in
+ * RomRaiderServer PR #147 (sprint/m3-remote-plan-integration bfd50a2, docs
+ * measurement_plan_v1.md §3-4); enabled in a build only when its Server runs v1.3.
  */
 data class RemoteContractFeatures(
-    /** #146: claim carries `applied_plan_revision_id`; `current_plan_revision_id` keeps the approved-scope meaning. */
+    /**
+     * #146: claim always carries `applied_plan_revision_id` (UUID or explicit null);
+     * `current_plan_revision_id` is the approved scope from a reconcile re-sent before each claim.
+     */
     val appliedPlanRevisionInClaim: Boolean = false,
-    /** #145: apply reports carry `observed_profile_revision_ids` (all revisions of the applied configuration). */
+    /**
+     * #145: apply reports carry `observed_profile_revision_ids` (registered revisions that carry
+     * the applied observations, one per sensor_kind). Also allows plans without ECU parameters.
+     */
     val multiObservedRevisions: Boolean = false,
-    /** #144: reconcile `resolved_commands` closes matching local `unknown` entries (never re-executes). */
+    /**
+     * NOT in the confirmed #144 contract (the Server resolves `unknown` by operator CLI and does
+     * not tell the device). Kept only as an inert fixture hook; always false in [M3].
+     */
     val serverResolvedUnknown: Boolean = false,
 ) {
     companion object {
         val LEGACY = RemoteContractFeatures()
-        val S5_CANDIDATE = RemoteContractFeatures(true, true, true)
+        /** Wire v1.3 (Server PR #147). */
+        val M3 = RemoteContractFeatures(appliedPlanRevisionInClaim = true, multiObservedRevisions = true)
     }
 }
 

@@ -93,6 +93,14 @@ export DATABASE_URL="$DATABASE_URL"
 exec "$VENV/bin/python" -m "\$@"
 ADMIN
 chmod 700 "$STATE/admin.sh"
+# Test-only SQL helper for synthetic rows the Server has no CLI for (e.g. a queued
+# suspend_ai_changes on an approved scope, as the Server's own M3 tests do). THIS disposable DB only.
+cat > "$STATE/sql.sh" <<SQL
+#!/usr/bin/env bash
+set -euo pipefail
+exec psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -At -c "\$1"
+SQL
+chmod 700 "$STATE/sql.sh"
 python3 - "$STATE/device.json" "$PORT" "$STATE/admin.sh" > "$STATE/env.sh" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
@@ -101,6 +109,7 @@ print(f"export ROMLOGGER_LIVE_SERVER_TOKEN={d['device_token']}")
 print(f"export ROMLOGGER_LIVE_SERVER_DEVICE_ID={d['device_id']}")
 print(f"export ROMLOGGER_LIVE_SERVER_VEHICLE_ID={d['vehicle_id']}")
 print(f"export ROMLOGGER_LIVE_ADMIN_CMD='bash {sys.argv[3]}'")
+print(f"export ROMLOGGER_LIVE_SQL_CMD='bash {sys.argv[3][:-len('admin.sh')]}sql.sh'")
 PY
 trap - ERR
 

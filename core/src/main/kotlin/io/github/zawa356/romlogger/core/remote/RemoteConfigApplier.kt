@@ -128,12 +128,17 @@ class ApplyMeasurementPlanHandler(
      * (still never twice in one run, never the same command twice). null = global (S4-A3).
      */
     private val currentRunId: () -> String? = { null },
+    /**
+     * S5/M3: plans without ECU parameters (GNSS/IMU only) need the multi-revision report (#145):
+     * the primary revision then carries no registered observations. Rejected when false.
+     */
+    private val sensorOnlyPlansAllowed: Boolean = false,
 ) : CommandHandler {
     private val flagEnabled = flags.applyMeasurementPlan
     override val enabled: Boolean get() = flagEnabled || sessionEnabled()
     override val requiresCurrentPlanMatch: Boolean get() = false
 
-    private class Accepted(val profile: MeasurementProfile, val scope: Pair<String?, String?>)
+    private class Accepted(val profile: MeasurementProfile, val scope: Pair<String?, String?>, val runId: String?)
 
     private val accepted = HashMap<String, Accepted>()
     private val targets = HashMap<String, String>()
@@ -153,13 +158,18 @@ class ApplyMeasurementPlanHandler(
         if (plan.planRevisionId != lease.planRevisionId) return "plan_revision_mismatch"
         return when (val t = translator.translate(plan)) {
             is MeasurementPlanTranslator.Result.Rejected -> "plan_rejected:${t.code}"
-            is MeasurementPlanTranslator.Result.Ok -> { accepted[lease.commandId] = Accepted(t.profile, scope()); null }
+            is MeasurementPlanTranslator.Result.Ok -> {
+                if (t.profile.ecuParameters.isEmpty() && !sensorOnlyPlansAllowed) return "plan_rejected:sensor_only_plan_unsupported"
+                accepted[lease.commandId] = Accepted(t.profile, scope(), currentRunId()); null
+            }
         }
     }
 
     override fun apply(lease: WireCommandLease): HandlerResult {
         val a = accepted.remove(lease.commandId) ?: return HandlerResult.Failed("not_accepted")
         if (scope() != a.scope) return HandlerResult.Failed("scope_changed")
+        // Never apply an instruction accepted in one run to another run (stop/start in between).
+        if (currentRunId() != a.runId) return HandlerResult.Failed("run_changed")
         if (!enabled) return HandlerResult.Failed("remote_apply_disabled_before_apply")
         environmentCheck()?.let { return HandlerResult.Failed(it) }
         return when (val r = applier.applyMeasurement(a.profile)) {

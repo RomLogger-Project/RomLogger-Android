@@ -234,6 +234,7 @@ class AppGraph(context: Context) {
             bindings = { p, r -> sourcesFor(r, p) },
             scope = { settings.settings.value.let { it.deviceId to it.vehicleId } },
             measuredSourcesBound = { effectiveAcquisitionMode() != AcquisitionMode.MOCK },
+            features = RemoteCommandPolicy.CONTRACT_FEATURES,
         )
     }
 
@@ -260,6 +261,15 @@ class AppGraph(context: Context) {
             features = RemoteCommandPolicy.CONTRACT_FEATURES,
         )
     }
+
+    /**
+     * Local user decision after checking the device (Server M3 #144 resolves its side by operator
+     * CLI and does not notify the device): stop listing `unknown` remote commands in reconcile.
+     * Never re-executes them. Returns how many were closed.
+     */
+    fun acknowledgeUnknownRemoteCommands(): Int =
+        journal.openEntries().filter { it.state == io.github.zawa356.romlogger.core.remote.CommandState.UNKNOWN }
+            .count { remote.acknowledgeUnknownByUser(it.commandId) }
 
     /** Meter chips: configuration in effect, last remote request, missing/stale values (S5-A1). */
     fun measurementChips(nowMs: Long = SystemClock.nowMs()): List<MeasurementChip> {

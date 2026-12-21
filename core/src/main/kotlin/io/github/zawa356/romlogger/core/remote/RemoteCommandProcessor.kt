@@ -100,8 +100,11 @@ class RemoteCommandProcessor(
         // With apply enabled, a lease is only accepted after an `aligned` reconcile; re-send the
         // (verbatim) reconcile while the last answer was not aligned so a settled state is seen.
         val applyEnabled = handlers[RemoteActions.APPLY_MEASUREMENT_PLAN]?.enabled == true
+        // Wire v1.3 (#146): `current_plan_revision_id` must track the approved scope even when the
+        // device state did not change (a new plan B approved while A is current), so the reconcile
+        // is re-sent (verbatim when unchanged) before every claim.
         if (snap == null || !snap.acknowledged || snap.fingerprint != fingerprint(buildReconcile(cfg, "", "")) ||
-            (applyEnabled && journal.lastReconcileStatus != "aligned")) {
+            (applyEnabled && journal.lastReconcileStatus != "aligned") || features.appliedPlanRevisionInClaim) {
             when (val r = sendReconcile(cfg)) {
                 is ReconcileOutcome.Ok -> {
                     // S5: a lease must only be taken in a settled (aligned) state when apply is
@@ -119,7 +122,8 @@ class RemoteCommandProcessor(
             deviceId = cfg.deviceId, vehicleId = cfg.vehicleId,
             currentPlanRevisionId = claimPlanRevision(),
             clientStateRevision = revision,
-            appliedPlanRevisionId = if (features.appliedPlanRevisionInClaim) appliedPlanInEffect() else null))
+            appliedPlanRevisionId = if (features.appliedPlanRevisionInClaim) appliedPlanInEffect() else null,
+            includeAppliedPlan = features.appliedPlanRevisionInClaim))
         val lease = when (claim) {
             is ApiResult.Ok -> claim.body.command
                 ?: return PollOutcome.NoCommand
@@ -254,7 +258,9 @@ class RemoteCommandProcessor(
     private fun record(commandId: String, state: CommandState, reason: String?) {
         val multi = if (features.multiObservedRevisions && journal.get(commandId)?.action == RemoteActions.APPLY_MEASUREMENT_PLAN)
             localState().observedProfileRevisionIds.filter { isUuid(it) }.distinct().takeIf { it.isNotEmpty() } else null
-        journal.transition(commandId, state, reason, observedProfile(), rfc3339(clock.nowMs()), ids::newId,
+        // v1.3: the single key must be one of the list (the Server checks), so it is the first
+        // registered revision (ECU primary when present, else the GNSS/IMU revision).
+        journal.transition(commandId, state, reason, multi?.first() ?: observedProfile(), rfc3339(clock.nowMs()), ids::newId,
             observedProfileRevisionIds = multi)
     }
 

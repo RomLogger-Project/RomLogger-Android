@@ -48,11 +48,33 @@
 | P2 試験開始の拒否理由が無表示 | Toast で表示（記録中のみ開始できます 等） |
 | P2 `resolved_commands` の state 未使用 | 現状はローカル終結のみ（安全側）。#144 確定契約で照合 |
 
+## ChatGPT レビュー（PR #61、HEAD 14249ac）対応と Server #147 確定契約の結合（2026-12-21 JST）
+
+確定契約: RomRaiderServer PR #147（Wire v1.3、レビュー時 f52c471、結合時 head **bfd50a2**）。`RemoteContractFeatures.M3`
+= applied_plan_revision_id（#146）+ observed_profile_revision_ids（#145）、`serverResolvedUnknown`（#144）は **OFF**
+（確定契約に resolved_commands が無いため）。製品の `CONTRACT_FEATURES` は **LEGACY のまま**（本番 Server が v1.3 に
+なってから、または Field Test 統合時に S4-B が切替える）。
+
+| 指摘 | 対応 |
+| --- | --- |
+| P1-1 #146 明示 null | `includeAppliedPlan`（M3 のみ true）で `OkHttpAgentApi.encodeClaim` が `applied_plan_revision_id` を null／UUID で必ず出力、LEGACY ではキー自体を出さない。実 JSON を単体試験で確認、#147 実 Server で null（初回配送）と UUID（適用済み A は再配送されない）を E2E 確認 |
+| P1-2 承認範囲の更新 | M3 では reconcile を毎回送り、claim の current = 承認済み scope、applied = 実適用計画。#147 実 Server で「D 適用中に E を承認（apply 未発行・端末状態不変）→ E の scope の suspend を投入」→ **217 ms で配送・verified** |
+| #144 | 確定契約に resolved_commands 無し → 機能 OFF。実経路 = 端末で利用者が「結果不明の遠隔指示を確認済みにする」+ 運用者 `resolve-unknown --device-state-checked`。#147 実 Server で apply 中のプロセス停止 → unknown → resolve-unknown(failed) + ローカル確認 → 次の command が verified、終結済み command は verified にならない、を確認 |
+| #145 | report は登録済みの実 revision のみ: ECU 項目のない primary は含めない、primary と派生 GNSS/IMU は sensor_kind ごと。GNSS/IMU のみの計画は M3 のときだけ許可、それ以外は `plan_rejected:sensor_only_plan_unsupported` で明示拒否。#147 実 Server で ECU+GNSS+IMU（3 revision）と GNSS のみ（1 revision）がともに quality=observed |
+| Field Test 条件 | 実 bindings は未統合（S4-B が統合）。旧指示の別 run 適用防止: Accepted 時の run を保持し、apply 時に run が変わっていれば `run_changed`、試験セッション終了なら `remote_apply_disabled_before_apply` で失敗（旧設定維持）。適用済み記録は run 単位 |
+| P2 「旧設定を維持」 | 切替前に止まった理由（not_accepted、scope_changed、run_changed 等）のときだけ「失敗・旧設定を維持」、それ以外は「失敗・計測状態を確認」 |
+
+隔離 E2E（Server bfd50a2、PG16、loopback、合成データのみ）:
+- `LiveM3ContractE2ETest`（新規、`ROMLOGGER_LIVE_CONTRACT=m3`）: PASS。suspend は Server に CLI が無いため、Server 自身の M3 試験と同じ INSERT を試験用 `sql.sh`（live-server-up.sh が隔離 DB 用に生成）で投入。
+- `LiveRemotePlanLatencyE2ETest`（M3）: 6 回、記録開始 最小 434 / 中央値 712 / 最大 2,011 ms、Server verified ≦ 4,863 ms（目標 10 秒）。
+- LEGACY 構成の既存 Live E2E（S4-A3、同期、センサ契約、遅延）も #147 上で PASS（後方互換）。後片付け: `rl_live_*` DB 0。
+- 実サービス（本番 Server・実回線・実 ECU）での遅延は未確認。Field Test で確認する。
+
 ## 契約待ち・未完了
 
 | 項目 | 状態 |
 | --- | --- |
-| Server #145/#146/#144 | Server 側の確定契約・SHA 未受領。Android は候補名で既定 OFF 実装・fake 検証済み。確定後に名称を合わせ、`RemoteCommandPolicy.CONTRACT_FEATURES` を切り替えて隔離 Server で照合する |
+| Server #145/#146/#144 | #147（bfd50a2）で確定・隔離 Server で照合済み（上節）。製品の `CONTRACT_FEATURES` は LEGACY。本番 Server の v1.3 反映後、または Field Test 統合時に M3 へ切替 |
 | 能力 snapshot（IF-004）の端末送信 | 未接続（P2）。隔離試験は従来どおり試験コードが合成 snapshot を登録 |
 | Field Test への組込み | S4-B 統括が統合時に fieldTest の `REMOTE_TEST_SESSION_ALLOWED` と Server 接続、実 ECU 用 bindings（定義 XML の catalog）を接続する。標準ビルドの gate 検査は main ソースのみ対象なので fieldTest 側は S4-B の field 検査で扱う |
 | 表示プリセット | Server #94 待ち（今回対象外） |

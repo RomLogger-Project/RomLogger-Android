@@ -155,6 +155,14 @@ class MainActivity : ComponentActivity() {
                         }
                         android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
                     },
+                    onAcknowledgeUnknown = {
+                        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            val n = runCatching { graph.acknowledgeUnknownRemoteCommands() }.getOrDefault(0)
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                android.widget.Toast.makeText(this@MainActivity, "結果不明の遠隔指示 ${n}件を確認済みにしました", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
                 ),
                 enrollment = enrollmentUi,
             )

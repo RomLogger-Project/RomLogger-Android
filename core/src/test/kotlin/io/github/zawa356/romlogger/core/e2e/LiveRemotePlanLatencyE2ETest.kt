@@ -66,6 +66,9 @@ class LiveRemotePlanLatencyE2ETest {
     private val url = System.getenv("ROMLOGGER_LIVE_SERVER_URL")?.trimEnd('/')
     private val adminCmd = System.getenv("ROMLOGGER_LIVE_ADMIN_CMD")
     private val rounds = System.getenv("ROMLOGGER_LIVE_LATENCY_ROUNDS")?.toIntOrNull() ?: 6
+    /** `m3` = wire v1.3 (Server PR #147); default legacy (Server main). */
+    private val features = if (System.getenv("ROMLOGGER_LIVE_CONTRACT") == "m3")
+        io.github.zawa356.romlogger.core.remote.RemoteContractFeatures.M3 else io.github.zawa356.romlogger.core.remote.RemoteContractFeatures.LEGACY
     private val files = mutableListOf<File>()
     private val closers = mutableListOf<() -> Unit>()
 
@@ -111,13 +114,14 @@ class LiveRemotePlanLatencyE2ETest {
             currentRunId = { session.snapshot.value.let { if (it.loggerState == LoggerState.LOGGING) it.runId else null } })
         val rt = RemotePlanRuntime(RemoteConfigFlags.PRODUCTION, testSession, journal, session, spool,
             MeasurementPlanTranslator(StandardParameterCatalog), factory, { fp }, ::bindings,
-            { dev.deviceId to dev.vehicleId }, measuredSourcesBound = { false })
+            { dev.deviceId to dev.vehicleId }, measuredSourcesBound = { false }, features = features)
         val rf = RemoteFlags(journal)
         val processor = RemoteCommandProcessor(api, journal, settings, clock, UuidGenerator,
             mapOf(RemoteActions.SUSPEND_AI_CHANGES to SuspendAiChangesHandler(rf), RemoteActions.APPLY_MEASUREMENT_PLAN to rt.handler),
             DefaultLocalSafetyGate({ false }, { false }, { rf.aiChangesSuspended }),
             { session.snapshot.value.let { LocalRemoteState(it.runId, it.profileRevisionId, rt.observedRevisionIds()) } },
-            enabled = { rt.remoteTrafficAllowed() })
+            enabled = { rt.remoteTrafficAllowed() }, features = features)
+        log("contract=${if (features.appliedPlanRevisionInClaim) "m3" else "legacy"}")
 
         // Product default: nothing is sent before the owner enables the session.
         val std = BuiltInProfiles.byId(BuiltInProfiles.STANDARD)!!

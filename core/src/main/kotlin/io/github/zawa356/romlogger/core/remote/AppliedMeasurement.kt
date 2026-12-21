@@ -105,7 +105,10 @@ object MeasurementStatusText {
             val applied = c.state == CommandState.VERIFIED && c.planRevisionId == activePlan
             if (!applied) {
                 val reason = c.reason?.let { " ($it)".take(48) } ?: ""
-                out += MeasurementChip("遠隔要求 ${c.planRevisionId?.take(8) ?: "?"}: ${stateLabel(c.state)}$reason",
+                // "previous settings kept" only when the failure happened before any switch.
+                val kept = if (c.state == CommandState.FAILED && c.reason in FAILED_BEFORE_SWITCH) "・旧設定を維持"
+                    else if (c.state == CommandState.FAILED) "・計測状態を確認" else ""
+                out += MeasurementChip("遠隔要求 ${c.planRevisionId?.take(8) ?: "?"}: ${stateLabel(c.state)}$kept$reason",
                     c.state in setOf(CommandState.REJECTED, CommandState.FAILED, CommandState.UNKNOWN, CommandState.EXPIRED))
             }
         }
@@ -117,13 +120,17 @@ object MeasurementStatusText {
         return out
     }
 
+    /** Handler failure reasons that occur before the session switch (nothing changed). */
+    val FAILED_BEFORE_SWITCH = setOf("not_accepted", "scope_changed", "run_changed", "remote_apply_disabled_before_apply",
+        "not_logging", "measured_sources_need_owner_session", "profile_switch_refused", "expired_before_apply")
+
     fun stateLabel(s: CommandState): String = when (s) {
         CommandState.RECEIVED -> "受信"
         CommandState.APPLYING -> "適用中"
         CommandState.APPLIED_UNVERIFIED -> "確認中"
         CommandState.VERIFIED -> "適用済み"
         CommandState.REJECTED -> "拒否"
-        CommandState.FAILED -> "失敗（旧設定を維持）"
+        CommandState.FAILED -> "失敗"
         CommandState.EXPIRED -> "期限切れ"
         CommandState.CANCELLED -> "取消"
         CommandState.UNKNOWN -> "結果不明（再実行しない）"

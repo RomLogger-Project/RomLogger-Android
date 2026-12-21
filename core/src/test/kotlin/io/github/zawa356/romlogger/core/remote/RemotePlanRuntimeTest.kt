@@ -69,10 +69,10 @@ class RemotePlanRuntimeTest {
     }
 
     private fun runtime(flags: RemoteConfigFlags = RemoteConfigFlags.PRODUCTION, buildAllowed: Boolean = true,
-                        features: RemoteContractFeatures = RemoteContractFeatures.LEGACY): Pair<RemotePlanRuntime, RemoteCommandProcessor> {
+                        features: RemoteContractFeatures = RemoteContractFeatures.LEGACY, onApply: () -> Unit = {}): Pair<RemotePlanRuntime, RemoteCommandProcessor> {
         val ts = RemoteTestSession(buildAllowed, { clock.now }, { session.snapshot.value.runId.takeIf { session.snapshot.value.loggerState == io.github.zawa356.romlogger.core.acquisition.LoggerState.LOGGING } })
         val rt = RemotePlanRuntime(flags, ts, journal, session, spool, MeasurementPlanTranslator(StandardParameterCatalog),
-            factory, { fp }, ::bindings, { settings.deviceId to settings.vehicleId }, { measured })
+            factory, { fp }, { pr, r -> onApply(); bindings(pr, r) }, { settings.deviceId to settings.vehicleId }, { measured }, features)
         val p = RemoteCommandProcessor(server, journal, { settings }, clock, UuidGenerator,
             mapOf(RemoteActions.SUSPEND_AI_CHANGES to SuspendAiChangesHandler(RemoteFlags(journal)),
                 RemoteActions.APPLY_MEASUREMENT_PLAN to rt.handler),
@@ -220,7 +220,7 @@ class RemotePlanRuntimeTest {
     }
 
     @Test fun candidateReportsAllObservedRevisionsAndSeparatesAppliedPlan() {
-        val (rt, p) = runtime(features = RemoteContractFeatures.S5_CANDIDATE)
+        val (rt, p) = runtime(features = RemoteContractFeatures.M3)
         server.planRevisionId = uuid()      // approved scope adopted from reconcile
         server.useAppliedPlanField = true
         startLogging(); rt.testSession.enableByOwner()
@@ -240,7 +240,8 @@ class RemotePlanRuntimeTest {
     }
 
     @Test fun serverResolvedUnknownIsClosedLocallyAndNeverReexecuted() {
-        val (rt, p) = runtime(features = RemoteContractFeatures.S5_CANDIDATE)
+        // Inert fixture hook (not in the confirmed #144 contract; M3 keeps it off).
+        val (rt, p) = runtime(features = RemoteContractFeatures(appliedPlanRevisionInClaim = true, multiObservedRevisions = true, serverResolvedUnknown = true))
         startLogging(); rt.testSession.enableByOwner()
         // Simulate an apply interrupted by a restart: journal entry left in APPLYING.
         val l = lease()
@@ -322,6 +323,73 @@ class RemotePlanRuntimeTest {
         assertEquals(third.commandId, out.commandId)
         assertEquals(CommandState.VERIFIED, out.state, out.reason)
         assertTrue(server.claims.dropLast(1).last().currentPlanRevisionId == null, "claim in the new run did not report the old plan")
+    }
+
+    // ------------------------------------------------------------ wire v1.3 (Server PR #147)
+
+    @Test fun m3ClaimSendsExplicitNullBeforeAnyApplyAndLegacyOmitsTheKey() {
+        val base = io.github.zawa356.romlogger.core.sync.WireClaimRequest(deviceId = uuid(), vehicleId = uuid(),
+            currentPlanRevisionId = uuid(), clientStateRevision = "1")
+        val enc = io.github.zawa356.romlogger.core.sync.OkHttpAgentApi.Companion::encodeClaim
+        assertFalse("applied_plan_revision_id" in enc(base), "legacy: key absent")
+        assertTrue("\"applied_plan_revision_id\":null" in enc(base.copy(includeAppliedPlan = true)), enc(base.copy(includeAppliedPlan = true)))
+        val id = uuid()
+        assertTrue("\"applied_plan_revision_id\":\"$id\"" in enc(base.copy(includeAppliedPlan = true, appliedPlanRevisionId = id)))
+
+        val (rt, p) = runtime(features = RemoteContractFeatures.M3)
+        startLogging(); rt.testSession.enableByOwner()
+        p.pollOnce()
+        val c = server.claims.last()
+        assertTrue(c.includeAppliedPlan && c.appliedPlanRevisionId == null, "M3: explicit null before any apply")
+    }
+
+    @Test fun m3ApprovedScopeFollowsNewPlanWithoutLocalChange() {
+        val (rt, p) = runtime(features = RemoteContractFeatures.M3)
+        startLogging(); rt.testSession.enableByOwner()
+        val a = uuid(); server.planRevisionId = a
+        p.pollOnce()
+        assertEquals(a, server.claims.last().currentPlanRevisionId)
+        val b = uuid(); server.planRevisionId = b // plan B approved on the Server, device unchanged
+        p.pollOnce()
+        assertEquals(b, server.claims.last().currentPlanRevisionId, "reconcile re-sent before claim adopts B")
+        // A suspend for B's task is now matched against B and applied.
+        val suspend = WireCommandLease(uuid(), RemoteActions.SUSPEND_AI_CHANGES, uuid(), b, uuid(),
+            rfc3339(clock.now - 1_000), rfc3339(clock.now + 60_000), null, rfc3339(clock.now + 30_000))
+        server.queue += suspend
+        assertEquals(CommandState.VERIFIED, assertIs<PollOutcome.Processed>(p.pollOnce()).state)
+    }
+
+    @Test fun sensorOnlyPlanRejectedOnLegacyAndReportedWithRegisteredRevisionsOnM3() {
+        val gnssOnly = """{"parameter_id":"gnss.latitude","unit":"deg","sensor_kind":"gnss","rate_hz":1.0}"""
+        run {
+            val (rt, p) = runtime()
+            startLogging(); rt.testSession.enableByOwner()
+            server.queue += lease(params = gnssOnly)
+            assertEquals("plan_rejected:sensor_only_plan_unsupported", assertIs<PollOutcome.Processed>(p.pollOnce()).reason)
+            session.stop()
+        }
+        val (rt, p) = runtime(features = RemoteContractFeatures.M3)
+        startLogging(); rt.testSession.enableByOwner()
+        server.queue += lease(params = gnssOnly)
+        assertEquals(CommandState.VERIFIED, assertIs<PollOutcome.Processed>(p.pollOnce()).state)
+        val snap = session.snapshot.value
+        val gnssRev = snap.sensorProfileRevisionIds.getValue(ChannelKind.GNSS)
+        val verified = server.reports.last { it.state == "verified" }
+        assertEquals(listOf(gnssRev), verified.observedProfileRevisionIds, "unregistered primary (no ECU) not reported")
+        assertEquals(gnssRev, verified.observedProfileRevisionId, "single key is a member of the list")
+    }
+
+    @Test fun instructionAcceptedInOneRunIsNeverAppliedToAnother() {
+        val (rt, p) = runtime(features = RemoteContractFeatures.M3)
+        startLogging(); rt.testSession.enableByOwner()
+        p.reconcile() // aligned
+        val l = lease()
+        val before = session.snapshot.value.runId
+        assertNull(rt.handler.precheck(l)) // accepted in this run
+        session.stop(); startLogging(); rt.testSession.enableByOwner() // stop + new run before apply
+        assertNotEquals(before, session.snapshot.value.runId)
+        assertEquals(HandlerResult.Failed("run_changed"), rt.handler.apply(l))
+        assertNull(rt.summary().appliedPlanRevisionId)
     }
 
     @Test fun resolvedListIsIgnoredWithLegacyFeatures() {
