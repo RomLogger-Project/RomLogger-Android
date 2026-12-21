@@ -8,6 +8,7 @@ import io.github.zawa356.romlogger.core.config.display.WidgetDisplay
 import io.github.zawa356.romlogger.core.config.display.WidgetStateResolver
 import io.github.zawa356.romlogger.core.model.ChannelKind
 import io.github.zawa356.romlogger.core.model.Provenance
+import io.github.zawa356.romlogger.core.remote.MeasurementChip
 import io.github.zawa356.romlogger.core.spool.SpoolStats
 import io.github.zawa356.romlogger.core.sync.SyncPhase
 import io.github.zawa356.romlogger.core.sync.SyncStatus
@@ -48,6 +49,8 @@ data class MeterUiState(
     val notes: List<String>,
     /** Runtime problems that reduce what is recorded (e.g. no location permission). */
     val cautions: List<String> = emptyList(),
+    /** S5: measurement configuration in effect, last remote request, missing/stale counts. */
+    val measurement: List<MeasurementChip> = emptyList(),
 )
 
 object MeterUiStateBuilder {
@@ -66,6 +69,7 @@ object MeterUiStateBuilder {
         notes: List<String>,
         nowMs: Long,
         cautions: List<String> = emptyList(),
+        measurement: List<MeasurementChip> = emptyList(),
     ): MeterUiState {
         val widgets = WidgetStateResolver.resolveAll(preset, snapshot.latest, nowMs)
         val anySynthetic = widgets.any { it.provenance == Provenance.SYNTHETIC } ||
@@ -98,6 +102,7 @@ object MeterUiStateBuilder {
             usbAttach = usbAttach,
             notes = notes,
             cautions = cautions,
+            measurement = measurement,
         )
     }
 }

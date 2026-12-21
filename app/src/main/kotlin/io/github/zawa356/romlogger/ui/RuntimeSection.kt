@@ -34,6 +34,8 @@ data class RuntimeUi(
     val deviceSensorModeAvailable: Boolean = false,
     /** Stored choice: measured GNSS/IMU with ECU UNSUPPORTED instead of MOCK. */
     val deviceSensorMode: Boolean = false,
+    /** S5: this build may offer the owner-enabled remote measurement test session. */
+    val remoteTestAvailable: Boolean = false,
 )
 
 data class RuntimeCallbacks(
@@ -42,6 +44,10 @@ data class RuntimeCallbacks(
     val onSetUsbAutoStart: (Boolean) -> Unit = {},
     val onSetGnssUpload: (Boolean) -> Unit = {},
     val onSetDeviceSensorMode: (Boolean) -> Unit = {},
+    /** S5: owner turns the remote measurement test session on (current run only) or off. */
+    val onRemoteTestSession: (Boolean) -> Unit = {},
+    /** S5: owner confirms `unknown` remote commands after checking the device (never re-executed). */
+    val onAcknowledgeUnknown: () -> Unit = {},
 )
 
 /** Settings section; used while parked only (no prompt is shown from the meter). */
@@ -89,6 +95,22 @@ fun RuntimeSection(ui: RuntimeUi, callbacks: RuntimeCallbacks, modifier: Modifie
         )
         if (ui.gnssUploadPending) Text("切替を反映中…（通信中の送信の完了を待っています）", color = MeterColors.Caution)
         if (ui.gnssUploadFailed) Text(gnssUploadFailureText(ui.gnssUpload), color = MeterColors.Caution)
+        if (ui.remoteTestAvailable) {
+            Text("遠隔計測変更の試験（停車中・所有者のみ）", color = MeterColors.Text)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedButton(onClick = { callbacks.onRemoteTestSession(true) }) { Text("この記録で試験を開始") }
+                OutlinedButton(onClick = { callbacks.onRemoteTestSession(false) }) { Text("終了") }
+            }
+            OutlinedButton(onClick = callbacks.onAcknowledgeUnknown) { Text("結果不明の遠隔指示を確認済みにする") }
+            Text(
+                "記録中のみ開始できます。開始すると、承認済みの計測計画（読み取り項目と周期だけ）をServerから受け取り、" +
+                    "この記録の中で切り替えます。記録の停止・別の記録・60分経過・アプリ再起動で自動的に終了します。" +
+                    "Serverから有効にすることはできません。状態はメーター上部に表示されます。" +
+                    "「結果不明」は再実行しません。端末の実際の計測状態を確認してから確認済みにしてください" +
+                    "（Server側は管理者が別途終結します）。",
+                color = MeterColors.Dim, fontSize = 13.sp,
+            )
+        }
         if (ui.deviceSensorModeAvailable) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("【debug】端末のGNSS/IMUを実測で記録", color = MeterColors.Text, modifier = Modifier.weight(1f))

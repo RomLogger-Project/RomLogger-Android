@@ -45,6 +45,10 @@ class FakeCommandServer(var planRevisionId: String? = null) : AgentApi {
     /** Every network call (stop-switch tests). */
     val calls: Int get() = reconciles.size + claims.size + reports.size + rejectedReports
     var rejectedReports = 0
+    /** S5 #144 candidate: commands closed by an administrator, returned in reconcile. */
+    val resolved = mutableListOf<io.github.zawa356.romlogger.core.sync.WireResolvedCommand>()
+    /** S5 #146 candidate: when true, apply is not delivered if claim.applied_plan_revision_id == lease plan. */
+    var useAppliedPlanField = false
 
     override fun putProfileRevision(req: WireProfileRevisionRequest): ApiResult<WireProfileRevisionResponse> = error("unused")
     override fun postBatch(req: WireBatchRequest): ApiResult<WireBatchResponse> = error("unused")
@@ -61,7 +65,7 @@ class FakeCommandServer(var planRevisionId: String? = null) : AgentApi {
             req.localExecutionRecords.isNotEmpty() -> "action_required"
             else -> "aligned"
         }
-        return ApiResult.Ok(200, WireReconcileResponse(status, planRevisionId, null))
+        return ApiResult.Ok(200, WireReconcileResponse(status, planRevisionId, null, resolved.toList()))
     }
 
     override fun claim(req: WireClaimRequest): ApiResult<WireClaimResponse> {
@@ -70,6 +74,7 @@ class FakeCommandServer(var planRevisionId: String? = null) : AgentApi {
         if (last == null || last.clientStateRevision != req.clientStateRevision) return none()
         if (last.localExecutionRecords.isNotEmpty()) return none()
         val lease = queue.firstOrNull() ?: return none()
+        if (useAppliedPlanField && req.includeAppliedPlan && lease.action == "apply_measurement_plan" && req.appliedPlanRevisionId == lease.planRevisionId) return none()
         if (!redeliverAlways && status[lease.commandId] != null && status[lease.commandId] != "leased") {
             queue.removeFirst()
             return claim(req)

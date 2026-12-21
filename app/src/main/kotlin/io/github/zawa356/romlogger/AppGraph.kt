@@ -23,7 +23,15 @@ import io.github.zawa356.romlogger.core.model.ProfileRevision
 import io.github.zawa356.romlogger.core.remote.CommandJournal
 import io.github.zawa356.romlogger.core.remote.DefaultLocalSafetyGate
 import io.github.zawa356.romlogger.core.remote.LocalRemoteState
-import io.github.zawa356.romlogger.core.remote.MockApplyMeasurementPlanHandler
+import io.github.zawa356.romlogger.core.remote.AppliedMeasurementView
+import io.github.zawa356.romlogger.core.remote.MeasurementChip
+import io.github.zawa356.romlogger.core.remote.MeasurementPlanTranslator
+import io.github.zawa356.romlogger.core.remote.MeasurementStatusText
+import io.github.zawa356.romlogger.core.remote.RemoteConfigFlags
+import io.github.zawa356.romlogger.core.remote.RemotePlanRuntime
+import io.github.zawa356.romlogger.core.remote.RemoteTestSession
+import io.github.zawa356.romlogger.core.definitions.StandardParameterCatalog
+import io.github.zawa356.romlogger.core.config.profile.MeasurementProfile
 import io.github.zawa356.romlogger.core.remote.RemoteActions
 import io.github.zawa356.romlogger.core.remote.RemoteCommandProcessor
 import io.github.zawa356.romlogger.core.remote.RemoteFlags
@@ -197,15 +205,46 @@ class AppGraph(context: Context) {
 
     @Volatile var loggingStoppedByUser: Boolean = false
 
+    /**
+     * S5-A1: owner-enabled remote measurement test session. Only a build with
+     * [RemoteCommandPolicy.REMOTE_TEST_SESSION_ALLOWED] (none of the standard builds) can enable
+     * it, from the device UI, for the current run only.
+     */
+    val remoteTestSession: RemoteTestSession by lazy {
+        RemoteTestSession(RemoteCommandPolicy.REMOTE_TEST_SESSION_ALLOWED, SystemClock::nowMs, {
+            session.snapshot.value.let { if (it.loggerState == io.github.zawa356.romlogger.core.acquisition.LoggerState.LOGGING) it.runId else null }
+        })
+    }
+
+    /**
+     * S5-A1: `apply_measurement_plan` wired to the recording session (same run, new segment).
+     * RemoteConfigFlags.PRODUCTION keeps the flag off; only an owner session enables it.
+     * Mock vocabulary (StandardParameterCatalog) until a user definition XML is wired (S4-B).
+     */
+    val remotePlan: RemotePlanRuntime by lazy {
+        RemotePlanRuntime(
+            flags = RemoteConfigFlags.PRODUCTION,
+            testSession = remoteTestSession,
+            journal = journal,
+            session = session,
+            spool = spool,
+            translator = MeasurementPlanTranslator(StandardParameterCatalog),
+            revisions = revisionFactory,
+            definitionFingerprint = { definitionFingerprint },
+            bindings = { p, r -> sourcesFor(r, p) },
+            scope = { settings.settings.value.let { it.deviceId to it.vehicleId } },
+            measuredSourcesBound = { effectiveAcquisitionMode() != AcquisitionMode.MOCK },
+            features = RemoteCommandPolicy.CONTRACT_FEATURES,
+        )
+    }
+
     val remote: RemoteCommandProcessor by lazy {
         RemoteCommandProcessor(
             api, journal, { settings.settings.value }, SystemClock, UuidGenerator,
             handlers = mapOf(
                 RemoteActions.SUSPEND_AI_CHANGES to SuspendAiChangesHandler(remoteFlags),
-                // Remote plan changes are fixed OFF for the product / real vehicle (Server b2c46fc
-                // delivers plans only to admin-labelled simulated devices; see RemoteCommandPolicy).
-                RemoteActions.APPLY_MEASUREMENT_PLAN to MockApplyMeasurementPlanHandler(
-                    enabled = false, validatePlan = { false }, applyPlan = { false }, isPlanActive = { false }),
+                // Disabled unless the owner enabled a remote test session on this device (S5).
+                RemoteActions.APPLY_MEASUREMENT_PLAN to remotePlan.handler,
             ),
             localGate = DefaultLocalSafetyGate(
                 remoteChangesPaused = { false },
@@ -214,10 +253,30 @@ class AppGraph(context: Context) {
             ),
             localState = {
                 val s = snapshotForCurrentAssignment()
-                LocalRemoteState(currentRunId = s.runId, observedProfileRevisionId = s.profileRevisionId)
+                LocalRemoteState(currentRunId = s.runId, observedProfileRevisionId = s.profileRevisionId,
+                    observedProfileRevisionIds = if (s.runId != null) remotePlan.observedRevisionIds() else emptyList())
             },
-            enabled = { RemoteCommandPolicy.CLAIM_RECONCILE_ENABLED },
+            enabled = { RemoteCommandPolicy.CLAIM_RECONCILE_ENABLED || remotePlan.remoteTrafficAllowed() },
+            // Server #144-#146 extensions stay off until the Server publishes the confirmed contract.
+            features = RemoteCommandPolicy.CONTRACT_FEATURES,
         )
+    }
+
+    /**
+     * Local user decision after checking the device (Server M3 #144 resolves its side by operator
+     * CLI and does not notify the device): stop listing `unknown` remote commands in reconcile.
+     * Never re-executes them. Returns how many were closed.
+     */
+    fun acknowledgeUnknownRemoteCommands(): Int =
+        journal.openEntries().filter { it.state == io.github.zawa356.romlogger.core.remote.CommandState.UNKNOWN }
+            .count { remote.acknowledgeUnknownByUser(it.commandId) }
+
+    /** Meter chips: configuration in effect, last remote request, missing/stale values (S5-A1). */
+    fun measurementChips(nowMs: Long = SystemClock.nowMs()): List<MeasurementChip> {
+        val snap = session.snapshot.value
+        val rev = snap.profileRevisionId?.let { runCatching { spool.profileRevision(it) }.getOrNull() }
+        val summary = runCatching { remotePlan.summary() }.getOrNull()
+        return MeasurementStatusText.chips(summary, AppliedMeasurementView.build(snap, rev, nowMs), remoteTestSession.remainingMs())
     }
 
     private val statusReporter by lazy {
@@ -230,6 +289,11 @@ class AppGraph(context: Context) {
             statusReport = { statusReporter.report(snapshotForCurrentAssignment(), spool.stats()) },
             remoteReconcile = { remote.reconcile() },
             remotePoll = { remote.pollOnce() },
+            // S5: 2 s claim polling only while recording with remote changes enabled.
+            remoteFast = {
+                session.snapshot.value.loggerState == io.github.zawa356.romlogger.core.acquisition.LoggerState.LOGGING &&
+                    (RemoteCommandPolicy.CLAIM_RECONCILE_ENABLED || remotePlan.remoteTrafficAllowed())
+            },
             purgeAcked = {
                 val st = settings.settings.value
                 spool.purgeAcked(st.ackedRetentionDays * 86_400_000L, st.maxAckedBytes)
@@ -283,22 +347,26 @@ class AppGraph(context: Context) {
      * PERMISSION_DENIED/UNAVAILABLE instead of values when they cannot measure.
      * One run never mixes synthetic and measured sources of the same channel.
      */
-    fun sourcesFor(revision: ProfileRevision): List<SourceBinding> {
+    fun sourcesFor(revision: ProfileRevision, profile: MeasurementProfile? = null): List<SourceBinding> {
         val s = settings.settings.value
+        // A remote plan's profile carries its own rates (S5); the built-in profiles use settings.
+        val ecuHz = profile?.ecuTargetHz ?: ecuTargetHz()
+        val gnssHz = profile?.gnssHz ?: s.gnssHz
+        val imuHz = profile?.imuHz ?: s.imuHz
         val ecuIds = revision.parameters.filter { it.channel == ChannelKind.ECU }.map { it.parameterId }
         val gnssIds = revision.parameters.filter { it.channel == ChannelKind.GNSS }.map { it.parameterId }
         val imuIds = revision.parameters.filter { it.channel == ChannelKind.IMU }.map { it.parameterId }
         val out = ArrayList<SourceBinding>()
         when (effectiveAcquisitionMode(s)) {
             AcquisitionMode.MOCK -> {
-                if (ecuIds.isNotEmpty()) out += SourceBinding(MockEcuSource(ticker), AcquisitionRequest(ecuIds, ecuTargetHz()))
-                if (gnssIds.isNotEmpty()) out += SourceBinding(MockGnssSource(ticker), AcquisitionRequest(gnssIds, s.gnssHz))
-                if (imuIds.isNotEmpty()) out += SourceBinding(MockImuSource(ticker), AcquisitionRequest(imuIds, s.imuHz))
+                if (ecuIds.isNotEmpty()) out += SourceBinding(MockEcuSource(ticker), AcquisitionRequest(ecuIds, ecuHz))
+                if (gnssIds.isNotEmpty()) out += SourceBinding(MockGnssSource(ticker), AcquisitionRequest(gnssIds, gnssHz))
+                if (imuIds.isNotEmpty()) out += SourceBinding(MockImuSource(ticker), AcquisitionRequest(imuIds, imuHz))
             }
             AcquisitionMode.REAL_ECU_UNSUPPORTED -> {
-                if (ecuIds.isNotEmpty()) out += SourceBinding(UnsupportedEcuSource(), AcquisitionRequest(ecuIds, ecuTargetHz()))
-                if (gnssIds.isNotEmpty()) out += SourceBinding(AndroidGnssSource(appContext), AcquisitionRequest(gnssIds, s.gnssHz))
-                if (imuIds.isNotEmpty()) out += SourceBinding(AndroidImuSource(appContext), AcquisitionRequest(imuIds, s.imuHz))
+                if (ecuIds.isNotEmpty()) out += SourceBinding(UnsupportedEcuSource(), AcquisitionRequest(ecuIds, ecuHz))
+                if (gnssIds.isNotEmpty()) out += SourceBinding(AndroidGnssSource(appContext), AcquisitionRequest(gnssIds, gnssHz))
+                if (imuIds.isNotEmpty()) out += SourceBinding(AndroidImuSource(appContext), AcquisitionRequest(imuIds, imuHz))
             }
         }
         return out

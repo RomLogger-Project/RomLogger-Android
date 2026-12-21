@@ -12,9 +12,8 @@
 #      find the gate constant fixed to false.
 #   2. OpenPortProbe is launched only from the debug source set (release has no entry point).
 #   3. Real sensor mode stays debug-only (deviceSensorModeAllowed = BuildConfig.DEBUG).
-#   4. Vehicle send gate constant(s): every match of VEHICLE_GATE_REGEX in core/ and app/
-#      main sources must be assigned `false`. No match = NOT FOUND (warning only), because the
-#      S4-A1 gate name is aligned at integration. Override the pattern with VEHICLE_GATE_REGEX.
+#   4. Gate constants (REQUIRED_GATE_CONSTANTS), each individually: present once and `false`;
+#      any other match of VEHICLE_GATE_REGEX must be `false` too.
 # Prints "vehicle_send_gate=<summary>" as the last line (consumed by the workflow).
 set -u
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
@@ -35,25 +34,32 @@ grep -rqE 'deviceSensorModeAllowed\s*(:\s*Boolean)?\s*=\s*BuildConfig\.DEBUG' "$
   || fails+=("deviceSensorModeAllowed is no longer BuildConfig.DEBUG")
 
 # 4
-# S4-A integration: LiveEcuGate.BUILD_ENABLED (core/vehicle, S4-A1) and
-# RemoteCommandPolicy.CLAIM_RECONCILE_ENABLED (app/sync, S4-A3) must both be const false.
-re=${VEHICLE_GATE_REGEX:-'\b(BUILD_ENABLED|CLAIM_RECONCILE_ENABLED|(VEHICLE|REAL_VEHICLE|LIVE_VEHICLE|LIVE_ECU|REAL_ECU)_[A-Z_]*(SEND|TX|TRANSMIT|IO|ACCESS)[A-Z_]*(ENABLED|ALLOWED))\b'}
-gate_lines=$(grep -rnE "$re" "$root/core/src/main" "$root/app/src/main" 2>/dev/null | grep -E "$re[^=]*=" | grep -vE '^\S+:\s*(//|\*)' || true)
-if [ -z "$gate_lines" ] && [ -n "${ALLOW_ADAPTER_PATH_FILES:-}" ]; then
-  fails+=("adapter path allowed for ${ALLOW_ADAPTER_PATH_FILES} but no gate constant fixed to false was found")
-  gate="NOT FOUND"
-elif [ -z "$gate_lines" ]; then
-  fails+=("vehicle send gate constant not found (pattern: $re)")
-  gate="NOT FOUND"
-else
-  bad=$(echo "$gate_lines" | grep -vE "$re[^=]*=\s*false\b" || true)
-  if [ -n "$bad" ]; then
-    fails+=("vehicle send gate not fixed to false: $(echo "$bad" | sed "s|$root/||" | head -3 | tr '\n' ' ')")
-    gate="NOT FALSE"
+# Each required gate constant is checked on its own (#59 P2): it must exist exactly once in
+# core/ or app/ main sources and be assigned `false`. A missing, duplicated or non-false
+# constant fails the check by name. Extra matches of VEHICLE_GATE_REGEX must also be false.
+#   LiveEcuGate.BUILD_ENABLED (core/vehicle, S4-A1)
+#   RemoteCommandPolicy.CLAIM_RECONCILE_ENABLED (app/sync, S4-A3)
+#   RemoteCommandPolicy.REMOTE_TEST_SESSION_ALLOWED (app/sync, S5: owner remote test session)
+required=${REQUIRED_GATE_CONSTANTS:-"BUILD_ENABLED CLAIM_RECONCILE_ENABLED REMOTE_TEST_SESSION_ALLOWED"}
+gate_parts=()
+for name in $required; do
+  lines=$(grep -rnE "\bconst val $name\b" "$root/core/src/main" "$root/app/src/main" 2>/dev/null || true)
+  n=$(printf '%s' "$lines" | grep -c . || true)
+  if [ "$n" -eq 0 ]; then
+    fails+=("gate constant $name not found"); gate_parts+=("$name=NOT FOUND")
+  elif [ "$n" -gt 1 ]; then
+    fails+=("gate constant $name defined $n times: $(echo "$lines" | sed "s|$root/||" | cut -d: -f1,2 | tr '\n' ' ')"); gate_parts+=("$name=DUPLICATE")
+  elif ! echo "$lines" | grep -qE "\bconst val $name\s*(:\s*Boolean)?\s*=\s*false\b"; then
+    fails+=("gate constant $name not fixed to false: $(echo "$lines" | sed "s|$root/||" | cut -d: -f1,2)"); gate_parts+=("$name=NOT FALSE")
   else
-    gate="false ($(echo "$gate_lines" | sed "s|$root/||" | cut -d: -f1,2 | tr '\n' ' '))"
+    gate_parts+=("$name=false($(echo "$lines" | sed "s|$root/||" | cut -d: -f1,2))")
   fi
-fi
+done
+re=${VEHICLE_GATE_REGEX:-'\b((VEHICLE|REAL_VEHICLE|LIVE_VEHICLE|LIVE_ECU|REAL_ECU)_[A-Z_]*(SEND|TX|TRANSMIT|IO|ACCESS)[A-Z_]*(ENABLED|ALLOWED))\b'}
+extra=$(grep -rnE "$re" "$root/core/src/main" "$root/app/src/main" 2>/dev/null | grep -E "$re[^=]*=" | grep -vE '^\S+:\s*(//|\*)' || true)
+bad=$(echo "$extra" | grep -vE "$re[^=]*=\s*false\b" | grep . || true)
+[ -z "$bad" ] || fails+=("vehicle send gate not fixed to false: $(echo "$bad" | sed "s|$root/||" | head -3 | tr '\n' ' ')")
+gate="${gate_parts[*]}"
 
 echo "check-vehicle-gate: product ECU path=UNSUPPORTED/MOCK only, probe=debug only, sensor mode=debug only"
 if [ ${#fails[@]} -gt 0 ]; then

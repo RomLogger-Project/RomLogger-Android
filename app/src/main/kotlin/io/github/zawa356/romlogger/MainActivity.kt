@@ -88,6 +88,7 @@ class MainActivity : ComponentActivity() {
                 gnssUploadFailed = gnss.third,
                 deviceSensorModeAvailable = graph.deviceSensorModeAllowed,
                 deviceSensorMode = graph.effectiveAcquisitionMode(s) == AcquisitionMode.REAL_ECU_UNSUPPORTED,
+                remoteTestAvailable = io.github.zawa356.romlogger.sync.RemoteCommandPolicy.REMOTE_TEST_SESSION_ALLOWED,
             )
         }.stateIn(lifecycleScope, SharingStarted.Eagerly, RuntimeUi())
         val holder = MeterStateHolder(
@@ -98,6 +99,7 @@ class MainActivity : ComponentActivity() {
             syncStatus = graph.sync.status,
             usbAttach = usbFlow,
             cautions = cautions,
+            measurement = pollingStateFlowMeasurement(),
         )
         // Only "configured or not" reaches the UI, never the token itself.
         val tokenConfigured = MutableStateFlow(graph.tokenStore.getToken() != null)
@@ -144,11 +146,32 @@ class MainActivity : ComponentActivity() {
                     onSetUsbAutoStart = { graph.runtimePrefs.setUsbAutoStart(it) },
                     onSetGnssUpload = { graph.setGnssUpload(it) },
                     onSetDeviceSensorMode = { graph.setDeviceSensorMode(it) },
+                    onRemoteTestSession = { on ->
+                        val msg = if (!on) { graph.remoteTestSession.end(); "遠隔計測変更の試験を終了しました" }
+                        else when (val r = graph.remoteTestSession.enableByOwner()) {
+                            is io.github.zawa356.romlogger.core.remote.RemoteTestSession.EnableResult.Enabled -> "遠隔計測変更の試験を開始しました（この記録のみ）"
+                            is io.github.zawa356.romlogger.core.remote.RemoteTestSession.EnableResult.Refused ->
+                                if (r.reason == "not_logging") "記録中のみ開始できます" else "このビルドでは利用できません"
+                        }
+                        android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
+                    },
+                    onAcknowledgeUnknown = {
+                        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            val n = runCatching { graph.acknowledgeUnknownRemoteCommands() }.getOrDefault(0)
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                android.widget.Toast.makeText(this@MainActivity, "結果不明の遠隔指示 ${n}件を確認済みにしました", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
                 ),
                 enrollment = enrollmentUi,
             )
         }
     }
+
+    /** S5: measurement chips (journal/spool reads) once per second, off the main thread. */
+    private fun pollingStateFlowMeasurement(): StateFlow<List<io.github.zawa356.romlogger.core.remote.MeasurementChip>?> =
+        io.github.zawa356.romlogger.ui.pollingStateFlow(lifecycleScope, 1_000) { graph.measurementChips() }
 
     /** Polls spool counters off the main thread; a failed read shows as unknown (null). */
     private fun spoolStatsFlow(): StateFlow<SpoolStats?> = flow {

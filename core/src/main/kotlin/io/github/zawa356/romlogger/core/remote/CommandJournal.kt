@@ -46,6 +46,8 @@ class CommandJournal(private val db: SqlDriver, private val clock: Clock) {
         val delivery: Delivery,
         val attempts: Long,
         val lastError: String?,
+        /** S5 (#145 candidate): all observed revisions, null when not recorded. */
+        val observedProfileRevisionIds: List<String>? = null,
     )
 
     /** Last reconcile body for the current client_state_revision. */
@@ -83,6 +85,11 @@ class CommandJournal(private val db: SqlDriver, private val clock: Clock) {
                 last_error TEXT,
                 UNIQUE(command_id, state))""")
         db.execute("CREATE TABLE IF NOT EXISTS remote_meta(key TEXT PRIMARY KEY, value TEXT)")
+        // S5 additive migration: multi-revision observed list (#145 candidate). Existing rows keep NULL.
+        val cols = db.query("PRAGMA table_info(remote_reports)", emptyList()) { it.string("name") }
+        if ("observed_profile_revision_ids" !in cols) {
+            db.execute("ALTER TABLE remote_reports ADD COLUMN observed_profile_revision_ids TEXT")
+        }
     }
 
     // ---- commands ----
@@ -116,6 +123,7 @@ class CommandJournal(private val db: SqlDriver, private val clock: Clock) {
         reportedAt: String,
         newReportId: () -> String,
         queueReport: Boolean = true,
+        observedProfileRevisionIds: List<String>? = null,
     ): Boolean = db.transaction {
         val now = clock.nowMs()
         val inserted = db.update(
@@ -125,7 +133,7 @@ class CommandJournal(private val db: SqlDriver, private val clock: Clock) {
             listOf(commandId, action, planRevisionId, leaseJson, initialState.wire,
                 if (initialState.terminal) 1L else 0L, reason, now, now)) == 1
         if (inserted && queueReport) {
-            queue(newReportId(), commandId, initialState, reason, observedProfileRevisionId, reportedAt)
+            queue(newReportId(), commandId, initialState, reason, observedProfileRevisionId, reportedAt, observedProfileRevisionIds)
         }
         inserted
     }
@@ -142,6 +150,7 @@ class CommandJournal(private val db: SqlDriver, private val clock: Clock) {
         reportedAt: String,
         newReportId: () -> String,
         queueReport: Boolean = true,
+        observedProfileRevisionIds: List<String>? = null,
     ) {
         db.transaction {
             val now = clock.nowMs()
@@ -150,20 +159,20 @@ class CommandJournal(private val db: SqlDriver, private val clock: Clock) {
                 listOf(state.wire, if (state.terminal) 1L else 0L, reason, now, commandId))
             check(n == 1) { "command not journaled" }
             if (queueReport) {
-                queue(newReportId(), commandId, state, reason, observedProfileRevisionId, reportedAt)
+                queue(newReportId(), commandId, state, reason, observedProfileRevisionId, reportedAt, observedProfileRevisionIds)
             }
         }
     }
 
     private fun queue(reportId: String, commandId: String, state: CommandState, reason: String?,
-                      observedProfileRevisionId: String?, reportedAt: String) {
+                      observedProfileRevisionId: String?, reportedAt: String, observedIds: List<String>?) {
         // UNIQUE(command_id, state): a state already queued keeps its original report_id.
         db.update(
             """INSERT OR IGNORE INTO remote_reports
-               (report_id,command_id,state,result_reason,observed_profile_revision_id,reported_at,delivery,attempts)
-               VALUES (?,?,?,?,?,?,?,0)""",
+               (report_id,command_id,state,result_reason,observed_profile_revision_id,reported_at,delivery,attempts,observed_profile_revision_ids)
+               VALUES (?,?,?,?,?,?,?,0,?)""",
             listOf(reportId, commandId, state.wire, reason, observedProfileRevisionId,
-                reportedAt, Delivery.PENDING.name))
+                reportedAt, Delivery.PENDING.name, observedIds?.joinToString(",")))
     }
 
     /** Local decision to stop reporting an `unknown` entry in reconcile. Never re-executes. */
@@ -281,6 +290,7 @@ class CommandJournal(private val db: SqlDriver, private val clock: Clock) {
         delivery = Delivery.valueOf(r.string("delivery")),
         attempts = r.long("attempts"),
         lastError = r.stringOrNull("last_error"),
+        observedProfileRevisionIds = r.stringOrNull("observed_profile_revision_ids")?.split(',')?.filter { it.isNotEmpty() },
     )
 
     companion object {

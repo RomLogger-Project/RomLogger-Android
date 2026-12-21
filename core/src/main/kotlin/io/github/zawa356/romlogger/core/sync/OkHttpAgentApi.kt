@@ -1,5 +1,9 @@
 package io.github.zawa356.romlogger.core.sync
 
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.KSerializer
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -53,7 +57,7 @@ class OkHttpAgentApi(
 
     override fun claim(req: WireClaimRequest): ApiResult<WireClaimResponse> =
         call("POST", listOf("commands", "claim"),
-            WireJson.keepNulls.encodeToString(WireClaimRequest.serializer(), req),
+            encodeClaim(req),
             WireClaimResponse.serializer())
 
     override fun report(req: WireReportRequest): ApiResult<WireStatusResult> =
@@ -133,6 +137,16 @@ class OkHttpAgentApi(
     }
 
     companion object {
+        /**
+         * Claim JSON. `applied_plan_revision_id` is present only when [WireClaimRequest.includeAppliedPlan]
+         * (wire v1.3), then as a UUID or an explicit null; otherwise the key is absent (legacy).
+         */
+        fun encodeClaim(req: WireClaimRequest): String {
+            val base = WireJson.keepNulls.encodeToJsonElement(WireClaimRequest.serializer(), req).jsonObject
+            if (!req.includeAppliedPlan) return JsonObject(base - "applied_plan_revision_id").toString()
+            return JsonObject(base + ("applied_plan_revision_id" to (req.appliedPlanRevisionId?.let { JsonPrimitive(it) } ?: JsonNull))).toString()
+        }
+
         /**
          * Factory for scope-pinned clients: URL and token always come from the same
          * [ConnectionScope], so one server's token is never sent to another server.
