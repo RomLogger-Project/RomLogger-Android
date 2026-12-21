@@ -90,7 +90,7 @@ class RemoteCommandProcessor(
         if (snap == null || !snap.acknowledged || snap.fingerprint != fingerprint(buildReconcile(cfg, "", ""))) {
             when (val r = sendReconcile(cfg)) {
                 is ReconcileOutcome.Ok -> revision = r.clientStateRevision
-                is ReconcileOutcome.Failed -> return PollOutcome.ReconcileFailed(r.reason)
+                is ReconcileOutcome.Failed -> return PollOutcome.ReconcileFailed(r.reason, r.retryAfterSec)
                 is ReconcileOutcome.NotConfigured -> return PollOutcome.NotConfigured(r.reason)
             }
         } else {
@@ -103,7 +103,7 @@ class RemoteCommandProcessor(
         val lease = when (claim) {
             is ApiResult.Ok -> claim.body.command
                 ?: return PollOutcome.NoCommand
-            else -> return PollOutcome.ClaimFailed(describe(claim))
+            else -> return PollOutcome.ClaimFailed(describe(claim), (claim as? ApiResult.HttpError)?.retryAfterSec)
         }
         if (claim.body.status != "leased") return PollOutcome.NoCommand
         return handleLease(cfg, lease)
@@ -314,7 +314,7 @@ class RemoteCommandProcessor(
                 // 409 CLIENT_STATE_REVISION_CONFLICT / STALE_CLIENT_STATE: next attempt uses a
                 // new revision and a fresh reported_at.
                 if (res.httpStatus == 409) journal.invalidateReconcileSnapshot()
-                ReconcileOutcome.Failed(describe(res))
+                ReconcileOutcome.Failed(describe(res), res.retryAfterSec)
             }
             else -> ReconcileOutcome.Failed(describe(res))
         }

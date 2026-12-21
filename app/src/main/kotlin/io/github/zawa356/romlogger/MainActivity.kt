@@ -88,6 +88,7 @@ class MainActivity : ComponentActivity() {
                 gnssUploadFailed = gnss.third,
                 deviceSensorModeAvailable = graph.deviceSensorModeAllowed,
                 deviceSensorMode = graph.effectiveAcquisitionMode(s) == AcquisitionMode.REAL_ECU_UNSUPPORTED,
+                remoteTestAvailable = io.github.zawa356.romlogger.sync.RemoteCommandPolicy.REMOTE_TEST_SESSION_ALLOWED,
             )
         }.stateIn(lifecycleScope, SharingStarted.Eagerly, RuntimeUi())
         val holder = MeterStateHolder(
@@ -98,6 +99,7 @@ class MainActivity : ComponentActivity() {
             syncStatus = graph.sync.status,
             usbAttach = usbFlow,
             cautions = cautions,
+            measurement = pollingStateFlowMeasurement(),
         )
         // Only "configured or not" reaches the UI, never the token itself.
         val tokenConfigured = MutableStateFlow(graph.tokenStore.getToken() != null)
@@ -144,11 +146,18 @@ class MainActivity : ComponentActivity() {
                     onSetUsbAutoStart = { graph.runtimePrefs.setUsbAutoStart(it) },
                     onSetGnssUpload = { graph.setGnssUpload(it) },
                     onSetDeviceSensorMode = { graph.setDeviceSensorMode(it) },
+                    onRemoteTestSession = { on ->
+                        if (on) graph.remoteTestSession.enableByOwner() else graph.remoteTestSession.end()
+                    },
                 ),
                 enrollment = enrollmentUi,
             )
         }
     }
+
+    /** S5: measurement chips (journal/spool reads) once per second, off the main thread. */
+    private fun pollingStateFlowMeasurement(): StateFlow<List<io.github.zawa356.romlogger.core.remote.MeasurementChip>?> =
+        io.github.zawa356.romlogger.ui.pollingStateFlow(lifecycleScope, 1_000) { graph.measurementChips() }
 
     /** Polls spool counters off the main thread; a failed read shows as unknown (null). */
     private fun spoolStatsFlow(): StateFlow<SpoolStats?> = flow {

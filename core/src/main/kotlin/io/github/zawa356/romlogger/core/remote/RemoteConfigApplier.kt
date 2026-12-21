@@ -115,8 +115,16 @@ class ApplyMeasurementPlanHandler(
     private val switcher: MeasurementProfileSwitcher,
     /** Current (device_id, vehicle_id) assignment. */
     private val scope: () -> Pair<String?, String?>,
+    /**
+     * S5: device-side enable switch read on every lease, OR-ed with [RemoteConfigFlags.applyMeasurementPlan]
+     * (isolated tests). The product passes the owner-enabled [RemoteTestSession]; default off.
+     */
+    private val sessionEnabled: () -> Boolean = { false },
+    /** S5: extra device precondition right before acceptance and application; a reject reason or null. */
+    private val environmentCheck: () -> String? = { null },
 ) : CommandHandler {
-    override val enabled: Boolean = flags.applyMeasurementPlan
+    private val flagEnabled = flags.applyMeasurementPlan
+    override val enabled: Boolean get() = flagEnabled || sessionEnabled()
     override val requiresCurrentPlanMatch: Boolean get() = false
 
     private class Accepted(val profile: MeasurementProfile, val scope: Pair<String?, String?>)
@@ -131,6 +139,7 @@ class ApplyMeasurementPlanHandler(
         targets.clear()
         // No remote change before the Server state is known (aligned reconcile).
         if (journal.lastReconcileStatus != "aligned") return "server_state_not_aligned"
+        environmentCheck()?.let { return it }
         if (lease.planRevisionId == journal.appliedPlanRevisionId) return "plan_already_current"
         if (isApplied(lease.planRevisionId)) return "plan_already_applied"
         val raw = planPayload(lease) ?: return "plan_payload_missing"
@@ -145,6 +154,8 @@ class ApplyMeasurementPlanHandler(
     override fun apply(lease: WireCommandLease): HandlerResult {
         val a = accepted.remove(lease.commandId) ?: return HandlerResult.Failed("not_accepted")
         if (scope() != a.scope) return HandlerResult.Failed("scope_changed")
+        if (!enabled) return HandlerResult.Failed("remote_apply_disabled_before_apply")
+        environmentCheck()?.let { return HandlerResult.Failed(it) }
         return when (val r = applier.applyMeasurement(a.profile)) {
             is RemoteApplyResult.MeasurementSwitched -> { targets[lease.commandId] = r.profileRevisionId; HandlerResult.Ok }
             is RemoteApplyResult.MeasurementUnchanged -> { targets[lease.commandId] = r.profileRevisionId; HandlerResult.Ok }

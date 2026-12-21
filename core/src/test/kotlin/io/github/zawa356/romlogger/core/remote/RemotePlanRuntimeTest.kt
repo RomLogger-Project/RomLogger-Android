@@ -1,0 +1,234 @@
+package io.github.zawa356.romlogger.core.remote
+
+import io.github.zawa356.romlogger.core.acquisition.AcquisitionRequest
+import io.github.zawa356.romlogger.core.acquisition.ManualTicker
+import io.github.zawa356.romlogger.core.acquisition.MockEcuSource
+import io.github.zawa356.romlogger.core.acquisition.MockGnssSource
+import io.github.zawa356.romlogger.core.acquisition.SessionManager
+import io.github.zawa356.romlogger.core.acquisition.SourceBinding
+import io.github.zawa356.romlogger.core.config.AppSettings
+import io.github.zawa356.romlogger.core.config.profile.BuiltInProfiles
+import io.github.zawa356.romlogger.core.config.profile.MeasurementProfile
+import io.github.zawa356.romlogger.core.config.profile.ProfileRevisionFactory
+import io.github.zawa356.romlogger.core.definitions.StandardParameterCatalog
+import io.github.zawa356.romlogger.core.model.ChannelKind
+import io.github.zawa356.romlogger.core.model.ProfileRevision
+import io.github.zawa356.romlogger.core.model.RecordKind
+import io.github.zawa356.romlogger.core.spool.SqliteSpool
+import io.github.zawa356.romlogger.core.sync.MutableClock
+import io.github.zawa356.romlogger.core.sync.WireCommandLease
+import io.github.zawa356.romlogger.core.testutil.JdbcSqlDriver
+import io.github.zawa356.romlogger.core.util.UuidGenerator
+import io.github.zawa356.romlogger.core.util.rfc3339
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import java.io.File
+import java.util.UUID
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * S5-A1: product wiring ([RemotePlanRuntime]) end to end with a real [SessionManager], synthetic
+ * sources and the fake command Server: owner session gating, switching while recording, the
+ * applied-measurement view and the default-off state.
+ */
+class RemotePlanRuntimeTest {
+    private val dbFile = File.createTempFile("runtime", ".db").also { it.delete() }
+    private val driver = JdbcSqlDriver(dbFile.path)
+    private val clock = MutableClock(1_800_000_000_000L)
+    private val spool = SqliteSpool(driver, clock)
+    private val ticker = ManualTicker(clock.now)
+    private val settings = AppSettings(serverBaseUrl = "https://example.invalid",
+        deviceId = UUID.randomUUID().toString(), vehicleId = UUID.randomUUID().toString())
+    private val session = SessionManager(spool, clock, UuidGenerator, { settings })
+    private val factory = ProfileRevisionFactory(UuidGenerator, clock)
+    private val journal = CommandJournal(driver, clock)
+    private val server = FakeCommandServer()
+    private val fp = "romlogger-standard-parameters-v1"
+    private var measured = false
+    private var userStopped = false
+
+    @AfterTest fun close() { session.close(); driver.close(); dbFile.delete() }
+
+    private fun uuid() = UUID.randomUUID().toString()
+
+    private fun bindings(p: MeasurementProfile, rev: ProfileRevision): List<SourceBinding> {
+        val out = ArrayList<SourceBinding>()
+        val ecu = rev.parameters.filter { it.channel == ChannelKind.ECU }.map { it.parameterId }
+        val gnss = rev.parameters.filter { it.channel == ChannelKind.GNSS }.map { it.parameterId }
+        if (ecu.isNotEmpty()) out += SourceBinding(MockEcuSource(ticker), AcquisitionRequest(ecu, p.ecuTargetHz))
+        if (gnss.isNotEmpty()) out += SourceBinding(MockGnssSource(ticker), AcquisitionRequest(gnss, p.gnssHz))
+        return out
+    }
+
+    private fun runtime(flags: RemoteConfigFlags = RemoteConfigFlags.PRODUCTION, buildAllowed: Boolean = true): Pair<RemotePlanRuntime, RemoteCommandProcessor> {
+        val ts = RemoteTestSession(buildAllowed, { clock.now }, { session.snapshot.value.runId.takeIf { session.snapshot.value.loggerState == io.github.zawa356.romlogger.core.acquisition.LoggerState.LOGGING } })
+        val rt = RemotePlanRuntime(flags, ts, journal, session, spool, MeasurementPlanTranslator(StandardParameterCatalog),
+            factory, { fp }, ::bindings, { settings.deviceId to settings.vehicleId }, { measured })
+        val p = RemoteCommandProcessor(server, journal, { settings }, clock, UuidGenerator,
+            mapOf(RemoteActions.SUSPEND_AI_CHANGES to SuspendAiChangesHandler(RemoteFlags(journal)),
+                RemoteActions.APPLY_MEASUREMENT_PLAN to rt.handler),
+            DefaultLocalSafetyGate({ false }, { userStopped }),
+            { session.snapshot.value.let { LocalRemoteState(it.runId, it.profileRevisionId) } },
+            enabled = { rt.remoteTrafficAllowed() })
+        return rt to p
+    }
+
+    private fun tick(ms: Long) { clock.advance(ms); ticker.advanceTo(clock.now); session.flush() }
+
+    private fun startLogging(): ProfileRevision {
+        val std = BuiltInProfiles.byId(BuiltInProfiles.STANDARD)!!
+        val rev = factory.create(std, fp)
+        session.start(rev, bindings(std, rev))
+        tick(1_000)
+        return rev
+    }
+
+    private fun lease(planRev: String = uuid(), params: String = ECU_GNSS): WireCommandLease {
+        val plan = """{"schema":"romlogger.measurement_plan.v1","plan_revision_id":"$planRev","content_hash":"${"b".repeat(64)}",
+            "purpose":"synthetic","capability_snapshot_id":null,"parameters":[$params]}"""
+        return WireCommandLease(uuid(), RemoteActions.APPLY_MEASUREMENT_PLAN, uuid(), planRev, uuid(),
+            rfc3339(clock.now - 1_000), rfc3339(clock.now + 60_000), null, rfc3339(clock.now + 30_000),
+            Json.parseToJsonElement(plan) as JsonObject)
+    }
+
+    @Test fun productDefaultSendsNothingAndAppliesNothing() {
+        val (rt, p) = runtime()
+        startLogging()
+        server.queue += lease()
+        assertIs<PollOutcome.NotConfigured>(p.pollOnce())
+        assertEquals(0, server.calls)
+        assertFalse(rt.summary().remoteApplyEnabled)
+    }
+
+    @Test fun ownerSessionRequiresBuildAllowanceAndRecording() {
+        val (rt, _) = runtime(buildAllowed = false)
+        startLogging()
+        assertIs<RemoteTestSession.EnableResult.Refused>(rt.testSession.enableByOwner())
+        val (rt2, _) = runtime()
+        session.stop()
+        assertEquals("not_logging", assertIs<RemoteTestSession.EnableResult.Refused>(rt2.testSession.enableByOwner()).reason)
+    }
+
+    @Test fun ownerSessionSwitchesWhileRecordingAndViewFollowsAppliedRevision() {
+        val (rt, p) = runtime()
+        val first = startLogging()
+        val run = session.snapshot.value.runId!!
+        assertIs<RemoteTestSession.EnableResult.Enabled>(rt.testSession.enableByOwner())
+        val l = lease()
+        server.queue += l
+        clock.advance(1) // the switch happens after the last sample (no tick: no new samples yet)
+        val out = assertIs<PollOutcome.Processed>(p.pollOnce())
+        assertEquals(CommandState.VERIFIED, out.state, out.reason)
+        val snap = session.snapshot.value
+        assertEquals(run, snap.runId)
+        assertNotEquals(first.profileRevisionId, snap.profileRevisionId)
+        assertTrue(ChannelKind.GNSS in snap.sensorProfileRevisionIds, "derived GNSS revision exposed")
+        assertEquals(listOf(snap.profileRevisionId!!, snap.sensorProfileRevisionIds.getValue(ChannelKind.GNSS)), rt.observedRevisionIds())
+
+        // Immediately after the switch: values from before the new segment are not shown as current.
+        val active = rt.switcher.activeRevision()!!
+        val before = AppliedMeasurementView.build(session.snapshot.value, active, clock.now)
+        // ECU exactly as planned; GNSS is enabled as a group (MeasurementPlanTranslator).
+        assertEquals(setOf("ecu.engine_speed", "ecu.boost"), before.filter { it.channel == ChannelKind.ECU }.map { it.parameterId }.toSet())
+        assertTrue(before.any { it.parameterId == "gnss.latitude" })
+        assertTrue(before.none { it.status == AppliedValueStatus.MEASURED }, "synthetic never shown as measured")
+        assertTrue(before.filter { it.parameterId == "ecu.engine_speed" }.all { it.status == AppliedValueStatus.PREVIOUS_SEGMENT && it.value == null }, "B $before")
+
+        tick(2_000)
+        val after = AppliedMeasurementView.build(session.snapshot.value, active, clock.now)
+        assertTrue(after.filter { it.channel == ChannelKind.ECU }.all { it.status == AppliedValueStatus.SYNTHETIC && it.value != null }, "A $after")
+        // Saved records under the new revision carry exactly the applied ECU parameters.
+        val obs = spool.records(run, 10_000, -1).filter { it.kind == RecordKind.OBSERVATION && it.profileRevisionId == active.profileRevisionId }
+        assertTrue(obs.isNotEmpty() && obs.all { o -> o.values.map { it.parameterId }.toSet() == setOf("ecu.engine_speed", "ecu.boost") })
+        session.stop()
+        val s = rt.summary()
+        assertEquals(l.planRevisionId, s.appliedPlanRevisionId)
+        assertFalse(s.appliedPlanActive, "stopped: applied plan no longer recording")
+        assertEquals(CommandState.VERIFIED, s.lastCommand!!.state)
+        assertFalse(rt.testSession.isActive(), "session ends with the run")
+        assertFalse(rt.remoteTrafficAllowed())
+    }
+
+    @Test fun sessionExpiresAndEndsOnNewRun() {
+        val (rt, _) = runtime()
+        startLogging()
+        rt.testSession.enableByOwner(10_000)
+        assertTrue(rt.testSession.isActive())
+        clock.advance(10_000)
+        assertFalse(rt.testSession.isActive())
+        rt.testSession.enableByOwner()
+        session.stop(); startLogging()
+        assertFalse(rt.testSession.isActive(), "a new run needs a new owner action")
+    }
+
+    @Test fun measuredSourcesNeedOwnerSessionEvenWithTestFlag() {
+        val (_, p) = runtime(RemoteConfigFlags(applyMeasurementPlan = true))
+        measured = true
+        val first = startLogging()
+        server.queue += lease()
+        val out = assertIs<PollOutcome.Processed>(p.pollOnce())
+        assertEquals(CommandState.REJECTED, out.state)
+        assertEquals("measured_sources_need_owner_session", out.reason)
+        assertEquals(first.profileRevisionId, session.snapshot.value.profileRevisionId)
+    }
+
+    @Test fun notRecordingIsRejectedNotFailed() {
+        val (_, p) = runtime(RemoteConfigFlags(applyMeasurementPlan = true))
+        server.queue += lease()
+        val out = assertIs<PollOutcome.Processed>(p.pollOnce())
+        assertEquals(CommandState.REJECTED, out.state)
+        assertEquals("not_logging", out.reason)
+    }
+
+    @Test fun userStopWinsOverActiveSession() {
+        val (rt, p) = runtime()
+        val first = startLogging()
+        rt.testSession.enableByOwner()
+        userStopped = true
+        server.queue += lease()
+        val out = assertIs<PollOutcome.Processed>(p.pollOnce())
+        assertEquals("local_safety_gate:logging_stopped_by_user", out.reason)
+        assertEquals(first.profileRevisionId, session.snapshot.value.profileRevisionId)
+        assertNull(rt.summary().appliedPlanRevisionId)
+    }
+
+    companion object {
+        private const val ECU_GNSS = """
+            {"parameter_id":"ecu.engine_speed","name":"Engine Speed","unit":"rpm","sensor_kind":"ecu","rate_hz":5.0},
+            {"parameter_id":"ecu.boost","unit":"kPa","sensor_kind":"ecu","rate_hz":5.0},
+            {"parameter_id":"gnss.latitude","unit":"deg","sensor_kind":"gnss","rate_hz":1.0}"""
+    }
+}
+
+class MeasurementStatusTextTest {
+    private fun p(status: AppliedValueStatus) = AppliedParameter("ecu.x", "X", "u", ChannelKind.ECU, status, null, null)
+
+    @Test fun localProfileWithMissingValues() {
+        val chips = MeasurementStatusText.chips(null, listOf(p(AppliedValueStatus.SYNTHETIC), p(AppliedValueStatus.MISSING), p(AppliedValueStatus.STALE)), null)
+        assertEquals(listOf("計測: 端末設定", "未取得 1/3項目", "古い値 1項目"), chips.map { it.text })
+    }
+
+    @Test fun failedRequestKeepsLocalLabelAndIsHighlighted() {
+        val plan = UUID.randomUUID().toString()
+        val s = RemotePlanSummary(true, null, false, LastRemoteCommand(UUID.randomUUID().toString(),
+            RemoteActions.APPLY_MEASUREMENT_PLAN, plan, CommandState.FAILED, "profile_switch_refused", 0))
+        val chips = MeasurementStatusText.chips(s, emptyList(), 30 * 60_000L)
+        assertEquals("計測: 端末設定", chips[0].text)
+        assertTrue(chips[1].caution && chips[1].text.startsWith("遠隔要求 ${plan.take(8)}: 失敗"))
+        assertEquals("遠隔試験中 残り30分", chips[2].text)
+    }
+
+    @Test fun verifiedActivePlanShowsOnlyPlanLabel() {
+        val plan = UUID.randomUUID().toString()
+        val s = RemotePlanSummary(true, plan, true, LastRemoteCommand(UUID.randomUUID().toString(),
+            RemoteActions.APPLY_MEASUREMENT_PLAN, plan, CommandState.VERIFIED, null, 0))
+        assertEquals(listOf("計測: 遠隔計画 ${plan.take(8)}"), MeasurementStatusText.chips(s, emptyList(), null).map { it.text })
+    }
+}

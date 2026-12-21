@@ -14,4 +14,13 @@ package io.github.zawa356.romlogger.sync
  */
 object RemoteCommandPolicy {
     const val CLAIM_RECONCILE_ENABLED: Boolean = false
+
+    /**
+     * S5: this build may offer the owner-enabled remote measurement test session
+     * (`RemoteTestSession`: device UI only, one run, time limited, never from the Server).
+     * false in standard debug/release. The integrated Field Test candidate is the only build
+     * meant to set it true (S4-B integration, docs/progress/S5-remote-plan-integration.md).
+     * While false, claim/reconcile/apply stay off exactly as before.
+     */
+    const val REMOTE_TEST_SESSION_ALLOWED: Boolean = false
 }

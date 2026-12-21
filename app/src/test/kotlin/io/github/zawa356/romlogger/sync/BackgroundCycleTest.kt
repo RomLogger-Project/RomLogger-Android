@@ -32,4 +32,23 @@ class BackgroundCycleTest {
         now += 31_000; c.runOnce()
         assertEquals(listOf(3, 2, 1, 2, 1), listOf(telemetryRuns, status, reconcile, poll, purge))
     }
+
+    @Test fun fastRemotePollsEveryTwoSecondsBeforeTelemetry() {
+        val order = mutableListOf<String>()
+        var fast = false
+        val tel = object : SyncRunner {
+            override val status: StateFlow<SyncStatus> = MutableStateFlow(SyncStatus(SyncPhase.IDLE))
+            override fun runOnce(): SyncCycleResult { order += "telemetry"; return SyncCycleResult.PROGRESS }
+        }
+        val c = BackgroundCycle(tel, clock, statusReport = {}, remoteReconcile = { Unit }, remotePoll = { order += "poll"; Unit },
+            remoteFast = { fast })
+        c.runOnce()
+        assertEquals(listOf("telemetry", "poll"), order)
+        order.clear(); now += 2_000; c.runOnce()
+        assertEquals(listOf("telemetry"), order) // slow: 30 s
+        order.clear(); fast = true; now += 100; c.runOnce()
+        assertEquals(listOf("poll", "telemetry"), order) // enabling polls at once, before telemetry
+        order.clear(); now += 2_000; c.runOnce()
+        assertEquals(listOf("poll", "telemetry"), order)
+    }
 }

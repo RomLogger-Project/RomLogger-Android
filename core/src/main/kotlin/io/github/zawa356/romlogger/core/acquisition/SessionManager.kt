@@ -134,6 +134,7 @@ class SessionManager(
     /** GNSS/IMU -> (segment ID, derived single-sensor revision ID) of the current segment set. */
     private val sensorSegments = HashMap<ChannelKind, Pair<String, String>>()
     private var nextSeq = 0L
+    private var segmentStartedAtMs: Long? = null
     private var failed = false
     private val buffer = ArrayList<StoredRecord>()
     private var bufferSinceNanos = 0L
@@ -179,7 +180,8 @@ class SessionManager(
         }
         if (ok && !failed) {
             _snapshot.update {
-                it.copy(loggerState = LoggerState.LOGGING, runId = runId, segmentId = segmentId, profileRevisionId = revisionId)
+                it.copy(loggerState = LoggerState.LOGGING, runId = runId, segmentId = segmentId, profileRevisionId = revisionId,
+                    sensorProfileRevisionIds = sensorRevisionIds(), segmentStartedAtMs = segmentStartedAtMs)
             }
             startSources(sources)
         }
@@ -199,7 +201,10 @@ class SessionManager(
             flushBuffer()
         }
         if (ok && !failed) {
-            _snapshot.update { it.copy(segmentId = segmentId, profileRevisionId = revisionId) }
+            _snapshot.update {
+                it.copy(segmentId = segmentId, profileRevisionId = revisionId,
+                    sensorProfileRevisionIds = sensorRevisionIds(), segmentStartedAtMs = segmentStartedAtMs)
+            }
             startSources(sources)
         }
     }
@@ -223,7 +228,10 @@ class SessionManager(
             runId = null; segmentId = null; revisionId = null; sensorSegments.clear()
         }
         // After a write failure the ERROR state (and writeFailure) stays visible until the next start().
-        _snapshot.update { it.copy(loggerState = if (failed) LoggerState.ERROR else LoggerState.STOPPED, recentHz = null) }
+        _snapshot.update {
+            it.copy(loggerState = if (failed) LoggerState.ERROR else LoggerState.STOPPED, recentHz = null,
+                sensorProfileRevisionIds = emptyMap(), segmentStartedAtMs = null)
+        }
     }
 
     /** Blocks until everything queued so far is persisted (diagnostics/tests). */
@@ -414,6 +422,7 @@ class SessionManager(
         spool.saveSegment(SegmentInfo(seg, run, revision.profileRevisionId, now))
         segmentId = seg
         revisionId = revision.profileRevisionId
+        segmentStartedAtMs = now
         bufferEvent(EventTypes.SEGMENT_START, sessionProvenance, now) {
             put("segment_id", seg)
             put("profile_revision_id", revision.profileRevisionId)
@@ -446,6 +455,9 @@ class SessionManager(
             }
         }
     }
+
+    /** Writer-thread state copied into the snapshot after start/switch (read after submit returns). */
+    private fun sensorRevisionIds(): Map<ChannelKind, String> = sensorSegments.mapValues { it.value.second }
 
     private fun missingEvent(channel: ChannelKind, prov: Provenance, atMs: Long, missing: List<MissingValue>) {
         val last = lastMissingEventMs[channel]

@@ -111,8 +111,8 @@ interface CommandHandler {
 /** Result of [RemoteCommandProcessor.pollOnce]. */
 sealed class PollOutcome {
     data class NotConfigured(val reason: String) : PollOutcome()
-    data class ReconcileFailed(val reason: String) : PollOutcome()
-    data class ClaimFailed(val reason: String) : PollOutcome()
+    data class ReconcileFailed(val reason: String, val retryAfterSec: Long? = null) : PollOutcome()
+    data class ClaimFailed(val reason: String, val retryAfterSec: Long? = null) : PollOutcome()
     object NoCommand : PollOutcome()
     /** Redelivered command already in the journal: not executed again, last report re-sent. */
     data class Duplicate(val commandId: String, val state: CommandState) : PollOutcome()
@@ -123,5 +123,5 @@ sealed class PollOutcome {
 sealed class ReconcileOutcome {
     data class NotConfigured(val reason: String) : ReconcileOutcome()
     data class Ok(val clientStateRevision: String, val status: String, val reason: String?) : ReconcileOutcome()
-    data class Failed(val reason: String) : ReconcileOutcome()
+    data class Failed(val reason: String, val retryAfterSec: Long? = null) : ReconcileOutcome()
 }
