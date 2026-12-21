@@ -78,37 +78,38 @@ class RemoteConfigApplier(
 }
 
 /**
- * `apply_measurement_plan` handler (S2-D). Disabled unless
- * [RemoteConfigFlags.applyMeasurementPlan] is set, which production wiring does not do.
+ * `apply_measurement_plan` handler (S2-D, connected to wire v1.2 in S4-A3). Disabled unless
+ * [RemoteConfigFlags.applyMeasurementPlan] is set, which production wiring never does
+ * (only isolated synthetic tests do).
  *
- * [planPayload] returns the raw `measurement_plan` JSON for a lease. Server main has no
- * such field and [WireCommandLease] does not carry it, so today only tests/mock wiring
- * supply it; the real source is added once the Server contract (RomRaiderServer #84 or
- * successor) is merged into Server main.
+ * [planPayload] returns the raw `measurement_plan` JSON of a lease (default: the lease's
+ * [WireCommandLease.measurementPlan], RomRaiderServer main b2c46fc measurement_plan_v1.md §4).
  *
- * PROVISIONAL revision rule: taken from the unmerged RomRaiderServer #84, where an apply
- * lease carries the NEW plan. Server main's claim only returns leases whose
- * plan_revision_id equals current_plan_revision_id, so against main every lease would be
- * rejected as `plan_already_current` (harmless while the flag is OFF). Re-derive this rule
- * once a plan delivery contract is merged into Server main.
- *
- * Not checked yet (deferred until the contract defines them): `content_hash` against the
- * plan content (the Server's canonical hashing is not specified) and
- * `capability_snapshot_id` (the Agent keeps no capability snapshot IDs).
- *
- * Local rules on top of the processor's generic checks (expiry, duplicate command_id,
- * local safety gate incl. `suspend_ai_changes`, allowlist):
- * - the lease installs a NEW plan, so it does not require the reconciled current plan;
- *   a lease for the plan that is already current, or for a plan already applied by an
- *   earlier command, is rejected (no repeated application);
+ * Revision rule (re-derived from Server b2c46fc `commands.claim`): an apply lease installs a
+ * NEW plan; the Server delivers it only when the claim's `current_plan_revision_id` differs,
+ * and the processor then reports the locally applied plan there. Locally:
+ * - the Server state must be known: the last reconcile was `aligned` (no outstanding or
+ *   unknown execution); otherwise `server_state_not_aligned`;
+ * - a lease for the plan already applied here (`plan_already_current`) or for a plan an
+ *   earlier command applied (`plan_already_applied`) is rejected: no repeated application;
  * - the payload's plan_revision_id must equal the lease's;
- * - the plan must translate to a valid local profile ([MeasurementPlanTranslator]);
+ * - the plan must translate to a valid local profile ([MeasurementPlanTranslator]: schema,
+ *   known parameters, units, sensor kinds, rates, K-Line limit);
  * - the device/vehicle assignment must be unchanged between acceptance and application.
+ *
+ * Previous settings are kept when a plan is refused (`rejected`, nothing changed) and when
+ * a switch fails (`failed: profile_switch_refused`, the previous revision stays active);
+ * the two are reported differently.
+ *
+ * Not checked (P2, documented in docs/progress/S4-A3-server-e2e.md): `content_hash`
+ * (Server-side canonical digest, not meant to be recomputed by the Agent per
+ * measurement_plan_v1.md §6) and `capability_snapshot_id` (the Agent sends no capability
+ * snapshots yet).
  */
 class ApplyMeasurementPlanHandler(
     flags: RemoteConfigFlags,
     private val journal: CommandJournal,
-    private val planPayload: (WireCommandLease) -> String?,
+    private val planPayload: (WireCommandLease) -> String? = { it.measurementPlan?.toString() },
     private val translator: MeasurementPlanTranslator,
     private val applier: RemoteConfigApplier,
     private val switcher: MeasurementProfileSwitcher,
@@ -128,13 +129,12 @@ class ApplyMeasurementPlanHandler(
         // (e.g. its pre-apply recheck failed) is stale and must never be applied.
         accepted.clear()
         targets.clear()
-        // Still require a plan adopted from an aligned reconcile, even though this action
-        // installs a different one: no remote change before the Server state is known.
-        val current = journal.currentPlanRevisionId ?: return "no_current_plan"
-        if (lease.planRevisionId == current) return "plan_already_current"
+        // No remote change before the Server state is known (aligned reconcile).
+        if (journal.lastReconcileStatus != "aligned") return "server_state_not_aligned"
+        if (lease.planRevisionId == journal.appliedPlanRevisionId) return "plan_already_current"
         if (isApplied(lease.planRevisionId)) return "plan_already_applied"
         val raw = planPayload(lease) ?: return "plan_payload_missing"
-        val plan = try { DraftMeasurementPlanJson.decode(raw) } catch (e: IllegalArgumentException) { return "plan_malformed" }
+        val plan = try { MeasurementPlanJson.decode(raw) } catch (e: IllegalArgumentException) { return "plan_malformed" }
         if (plan.planRevisionId != lease.planRevisionId) return "plan_revision_mismatch"
         return when (val t = translator.translate(plan)) {
             is MeasurementPlanTranslator.Result.Rejected -> "plan_rejected:${t.code}"
@@ -158,6 +158,7 @@ class ApplyMeasurementPlanHandler(
         val target = targets.remove(lease.commandId) ?: return HandlerResult.Failed("no_target_revision")
         if (switcher.activeRevision()?.profileRevisionId != target) return HandlerResult.Failed("profile_not_active")
         journal.setMeta(appliedKey(lease.planRevisionId), target)
+        journal.appliedPlanRevisionId = lease.planRevisionId
         return HandlerResult.Ok
     }
 

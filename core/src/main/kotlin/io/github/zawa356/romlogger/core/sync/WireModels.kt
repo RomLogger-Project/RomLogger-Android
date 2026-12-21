@@ -132,6 +132,12 @@ const val API_PREFIX = "/api/agent/v1"
     @SerialName("expires_at") val expiresAt: String,
     @SerialName("expected_profile_revision_id") val expectedProfileRevisionId: String? = null,
     @SerialName("lease_until") val leaseUntil: String? = null,
+    /**
+     * wire v1.2 (RomRaiderServer main b2c46fc, measurement_plan_v1.md §4): optional, present only
+     * on `apply_measurement_plan` leases. Kept as raw JSON; [io.github.zawa356.romlogger.core.remote.MeasurementPlanJson]
+     * decodes it strictly (unknown keys rejected) only when the apply handler is enabled.
+     */
+    @SerialName("measurement_plan") val measurementPlan: JsonObject? = null,
 )
 
 @Serializable data class WireClaimResponse(

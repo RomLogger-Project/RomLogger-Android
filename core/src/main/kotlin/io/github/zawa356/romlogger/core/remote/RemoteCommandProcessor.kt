@@ -37,6 +37,16 @@ import java.time.format.DateTimeFormatter
  * revision with different reconcile content is a 409, so an unchanged reconcile body is
  * re-sent verbatim and any change gets a new (monotonic) revision.
  *
+ * `apply_measurement_plan` (wire v1.2, Server b2c46fc) is delivered only when the claim's
+ * `current_plan_revision_id` DIFFERS from the plan (the Server treats an equal value as
+ * "already applied"), while reconcile reports the approved plan as expected. So when the
+ * apply handler is enabled (isolated synthetic tests only) the claim reports the plan this
+ * device actually applied ([CommandJournal.appliedPlanRevisionId]); otherwise the adopted
+ * Server plan as before. Production keeps the handler disabled (behaviour unchanged).
+ *
+ * [enabled] is the device-side stop switch for claim/reconcile (#36): when it returns
+ * false no remote command request is sent at all (status reports are separate).
+ *
  * All public methods are synchronized; call from a background thread (blocking I/O).
  */
 class RemoteCommandProcessor(
@@ -50,6 +60,8 @@ class RemoteCommandProcessor(
     private val localState: () -> LocalRemoteState = { LocalRemoteState() },
     /** Tolerated device-vs-server clock difference for `issued_at` in the future. */
     private val clockSkewToleranceMs: Long = DEFAULT_CLOCK_SKEW_MS,
+    /** Device-side stop switch for claim/reconcile/report traffic (#36). Read on every call. */
+    private val enabled: () -> Boolean = { true },
 ) {
     private var recovered = false
 
@@ -59,6 +71,7 @@ class RemoteCommandProcessor(
      */
     @Synchronized
     fun reconcile(): ReconcileOutcome {
+        if (!enabled()) return ReconcileOutcome.NotConfigured(DISABLED_REASON)
         recoverInterrupted()
         val cfg = configured() ?: return ReconcileOutcome.NotConfigured("device_not_provisioned")
         flushReports(cfg)
@@ -68,6 +81,7 @@ class RemoteCommandProcessor(
     /** One claim cycle. Reconciles first when local state changed since the last reconcile. */
     @Synchronized
     fun pollOnce(): PollOutcome {
+        if (!enabled()) return PollOutcome.NotConfigured(DISABLED_REASON)
         recoverInterrupted()
         val cfg = configured() ?: return PollOutcome.NotConfigured("device_not_provisioned")
         flushReports(cfg)
@@ -84,7 +98,7 @@ class RemoteCommandProcessor(
         }
         val claim = api.claim(WireClaimRequest(
             deviceId = cfg.deviceId, vehicleId = cfg.vehicleId,
-            currentPlanRevisionId = journal.currentPlanRevisionId,
+            currentPlanRevisionId = claimPlanRevision(),
             clientStateRevision = revision))
         val lease = when (claim) {
             is ApiResult.Ok -> claim.body.command
@@ -94,6 +108,15 @@ class RemoteCommandProcessor(
         if (claim.body.status != "leased") return PollOutcome.NoCommand
         return handleLease(cfg, lease)
     }
+
+    /**
+     * Plan revision reported in claim. See the class comment: with the apply handler enabled
+     * it is the locally applied plan (so a newly approved plan can be delivered once), else
+     * the plan adopted from reconcile (suspend_ai_changes matching, unchanged behaviour).
+     */
+    private fun claimPlanRevision(): String? =
+        if (handlers[RemoteActions.APPLY_MEASUREMENT_PLAN]?.enabled == true) journal.appliedPlanRevisionId?.takeIf { isUuid(it) }
+        else journal.currentPlanRevisionId
 
     /** Local user decision: stop listing an `unknown` entry in reconcile (never re-executes it). */
     @Synchronized
@@ -241,11 +264,21 @@ class RemoteCommandProcessor(
             resultReason = r.resultReason, reportedAt = r.reportedAt)
         return when (val res = api.report(req)) {
             is ApiResult.Ok -> { journal.markReportSent(r.reportId); true }
-            is ApiResult.HttpError -> when (res.httpStatus) {
+            is ApiResult.HttpError -> when {
+                // wire v1.2: an applied/verified apply report needs its observed profile
+                // registered first. Profile registration is the SyncEngine's job (definition
+                // first, as soon as records of the new segment are pending), so wait for it
+                // (bounded) instead of dropping the report; later reports keep their order.
+                res.httpStatus == 422 && res.error?.error?.code == "UNKNOWN_PROFILE_REVISION" &&
+                    r.observedProfileRevisionId != null && r.attempts + 1 < MAX_PROFILE_WAIT_ATTEMPTS -> {
+                    journal.recordReportFailure(r.reportId, describe(res)); false
+                }
+                else -> when (res.httpStatus) {
                 // Permanent for this report (state conflict, unknown command, invalid body):
                 // keep the local record, stop retrying, continue with later reports.
                 404, 409, 422 -> { journal.markReportUndeliverable(r.reportId, describe(res)); true }
                 else -> { journal.recordReportFailure(r.reportId, describe(res)); false }
+                }
             }
             else -> { journal.recordReportFailure(r.reportId, describe(res)); false }
         }
@@ -267,6 +300,7 @@ class RemoteCommandProcessor(
         return when (val res = api.reconcile(body)) {
             is ApiResult.Ok -> {
                 journal.saveReconcileSnapshot(snap.copy(acknowledged = true))
+                journal.lastReconcileStatus = res.body.status.take(32)
                 // Adopt the Server's active plan revision only when nothing is outstanding.
                 // It only selects which approved commands can be delivered; every lease is
                 // still validated locally.
@@ -336,6 +370,10 @@ class RemoteCommandProcessor(
         const val DEFAULT_CLOCK_SKEW_MS = 120_000L
         /** Server ReconcileRequest.local_execution_records max_length. */
         const val MAX_LOCAL_RECORDS = 64
+        /** Report attempts while the Server does not yet know the observed profile (then undeliverable). */
+        const val MAX_PROFILE_WAIT_ATTEMPTS = 20
+        /** Outcome reason when the device-side claim/reconcile stop switch is off. */
+        const val DISABLED_REASON = "remote_commands_disabled"
         private val JSON = Json { encodeDefaults = true }
 
         /** Parses RFC 3339 with offset (`Z` or `+00:00`, any fraction). Null when invalid. */

@@ -52,6 +52,7 @@ import io.github.zawa356.romlogger.sensors.AndroidGnssSource
 import io.github.zawa356.romlogger.sensors.AndroidImuSource
 import io.github.zawa356.romlogger.service.ServiceLoggerControl
 import io.github.zawa356.romlogger.sync.BackgroundCycle
+import io.github.zawa356.romlogger.sync.RemoteCommandPolicy
 import io.github.zawa356.romlogger.service.RuntimePrefs
 import io.github.zawa356.romlogger.usb.UsbAttachHandler
 import io.github.zawa356.romlogger.usb.UsbAutoStartController
@@ -201,8 +202,8 @@ class AppGraph(context: Context) {
             api, journal, { settings.settings.value }, SystemClock, UuidGenerator,
             handlers = mapOf(
                 RemoteActions.SUSPEND_AI_CHANGES to SuspendAiChangesHandler(remoteFlags),
-                // Server b9f97cd never delivers this action and wire v1 has no plan payload:
-                // disabled in production wiring (mock/test only).
+                // Remote plan changes are fixed OFF for the product / real vehicle (Server b2c46fc
+                // delivers plans only to admin-labelled simulated devices; see RemoteCommandPolicy).
                 RemoteActions.APPLY_MEASUREMENT_PLAN to MockApplyMeasurementPlanHandler(
                     enabled = false, validatePlan = { false }, applyPlan = { false }, isPlanActive = { false }),
             ),
@@ -215,6 +216,7 @@ class AppGraph(context: Context) {
                 val s = snapshotForCurrentAssignment()
                 LocalRemoteState(currentRunId = s.runId, observedProfileRevisionId = s.profileRevisionId)
             },
+            enabled = { RemoteCommandPolicy.CLAIM_RECONCILE_ENABLED },
         )
     }
 
