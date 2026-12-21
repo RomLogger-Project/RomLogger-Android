@@ -3,6 +3,7 @@ package io.github.zawa356.romlogger.j2534;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmRequests;
@@ -99,5 +100,36 @@ public class JavaCallabilityTest {
         assertEquals(J2534Status.STATUS_NOERROR, api.passThruClose(deviceId[0]));
         assertEquals(1, backend.getCloseCalls());
         assertFalse(((PassThruDevice) api).isOpen());
+    }
+
+    /**
+     * DOCUMENTED DIFFERENCE (api-compat-s2.md): a native J2534 DLL answers a NULL pointer
+     * with ERR_NULL_PARAMETER. This JVM interface declares its array/holder parameters
+     * non-null, so a Java caller passing null gets a NullPointerException before the
+     * implementation runs. Only empty arrays and null array slots map to ERR_NULL_PARAMETER.
+     */
+    @Test
+    public void nullHolderFromJavaThrowsInsteadOfErrNullParameter() {
+        VirtualClock clock = new VirtualClock();
+        VirtualKLineBackend backend = new VirtualKLineBackend(new VirtualSsmEcu(), clock, clock);
+        PassThruDevice device = new PassThruDevice(name -> backend, clock);
+        PassThruApi api = device;
+
+        assertThrows(NullPointerException.class, () -> api.passThruOpen(null, null));
+        assertFalse(device.isOpen());
+        assertEquals(0, backend.getOpenCalls());
+        assertEquals(J2534Status.ERR_NULL_PARAMETER, api.passThruOpen(null, new int[0]));
+
+        int[] deviceId = new int[1];
+        assertEquals(J2534Status.STATUS_NOERROR, api.passThruOpen(null, deviceId));
+        int[] channelId = new int[1];
+        assertEquals(J2534Status.STATUS_NOERROR, api.passThruConnect(deviceId[0], J2534Protocol.ISO9141,
+                J2534ConnectFlags.ISO9141_NO_CHECKSUM, 4800, channelId));
+        int[] n = {1};
+        assertEquals(J2534Status.ERR_NULL_PARAMETER,
+                api.passThruWriteMsgs(channelId[0], new PassThruMsg[] {null}, n, 100));
+        assertEquals(0, n[0]);
+        assertEquals(0, backend.getTransmitted().size());
+        assertEquals(J2534Status.STATUS_NOERROR, api.passThruClose(deviceId[0]));
     }
 }
