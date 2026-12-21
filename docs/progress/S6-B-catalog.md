@@ -1,0 +1,93 @@
+# S6-B 定義カタログ／複数項目／プリセット（進捗・測定）
+
+担当: S6-B（`task/s6-b-catalog`、基点 `sprint/s6-product-logger` a8afb5c）。指示書 §1「S6-B」、契約 `docs/progress/S6-contract.md`。
+**すべて仮想 ECU・合成定義での結果。実車・実 ECU・実 OpenPort は未確認（NOT RUN）。**
+
+## 実装（`core/.../core/vehicle/product/`）
+
+| ファイル | 内容 |
+| --- | --- |
+| `DefinitionCatalogStore.kt` | `ProductCatalogStore` 実装。取込 = サイズ上限 8 MiB → 既存 `LoggerDefinitionParser`（UTF-8 のみ、NUL 拒否、ENTITY 宣言と RomRaider 形式以外の DOCTYPE 拒否、外部実体・外部 DTD・XInclude 無効、式は安全な `ConversionExpression` のみ＝XML からのコード実行なし）→ SSM 項目の有無・標準項目の対応 1 件以上 → `catalog-<sha256>.xml` 書込 → メタ `active_catalog.meta`（コミット点、原子的置換）→ 成功後にのみ active 切替・旧 XML 削除。どの段階の失敗でも旧カタログとファイルは不変。起動時はメタ→XML→sha256 照合→再検証で復元し、破損・不一致は `active()==null`（削除しない、`restoreProblem` に理由）。同梱合成定義と同一バイトは `synthetic=true` を強制。 |
+| `DefinitionFilesImpl.kt` | `DirectoryDefinitionFiles`（temp→fsync→ATOMIC_MOVE、ファイル名のみ許可）と `InMemoryDefinitionFiles`。 |
+| `ProductSsmVocabulary.kt` | 製品語彙（12 標準 ID）。#63 の `FieldSsmVocabulary` は変更なし。 |
+| `DefinitionProductCatalog.kt` | `ProductCatalog` 実装。`items()`（接続前）、追加の `items(init)`（ROM ID・対応ビット反映）、`vocabulary()`、`bind(ids, init)`（標準 ID へ re-key、定義 ID・アドレス・ROM ID は外へ出さない）。 |
+| `KLineCapacity.kt` | `KLineTiming`（時間モデル）、`KLineCapacity.estimate` / `refusal`。 |
+| `SyntheticSsmEcu.kt` | 合成 SSM ECU（0xBF/0xA8 のみ応答、エコー付き、K-Line 時間モデル・無応答注入）、`SyntheticProductDefinition`（同梱合成定義の読込）、`SyntheticSsmEcu.transportFactory(...)`。 |
+| `src/main/resources/.../product/synthetic_product_definition.xml` | 自作の合成定義（ID S*/X*、アドレス 0x0E1xxx、ECU ID `5E5E5E5E5E` はいずれも創作。RomRaider 定義由来ではない）。標準 11 項目＋ECU 固有 1 項目（FBKC）＋充填 12 項目＋計算項目 1。 |
+| `config/profile/BuiltInProfiles.kt` | 製品プリセット `PRODUCT`（下表）。既存 `ALL`/`IDS`（standard/engine/driving/logger）は不変。`byId` は ALL の次に PRODUCT を検索（ID 重複なし、既存 ID の結果は不変）。 |
+
+**S6-C への注意:** `SyntheticSsmEcu` 経由のデータは必ず `Provenance.SYNTHETIC`（`SsmEcuSource(provenance = SYNTHETIC)`）。合成定義を取り込んだカタログは `summary.synthetic == true`。
+
+## 標準 ID → 定義項目の対応（1 つの意味に固定）
+
+照合: 定義の項目名から末尾 `*`/`**` と幅表記 ` (1-byte)/(2-byte)/(4-byte)` を除いた名前が正規表現に**全体一致**し、かつ標準単位の変換を持つこと（`SsmDefinitionBinder.unitsMatch`、別単位へ読み替えない）。計算項目（depends）は直接読まない。STANDARD `<parameter>` が一意ならそれを使い、無い場合のみ ECU 固有 `<ecuparam>` を候補とし、接続後の ROM ID でアドレスがちょうど 1 件の候補だけ束縛する。候補複数は AMBIGUOUS（推測しない）。名前・単位は所有者の定義（logger_METRIC_EN v370）の命名をローカルで照合して決めた（内容は転載していない）。
+
+| 標準 ID | 単位 | 名前パターン（全体一致・大小無視） | 主な種別 | 意味・根拠 |
+| --- | --- | --- | --- | --- |
+| ecu.engine_speed | rpm | `engine speed` | STANDARD | 回転数。"Engine Speed Delta" 等は不一致 |
+| ecu.vehicle_speed | km/h | `vehicle speed` | STANDARD | 車速（mph のみの定義は CONVERSION_UNSUPPORTED） |
+| ecu.throttle | % | `throttle (opening )?angle` | STANDARD | #63 と同じ。"Throttle Plate Opening Angle"（電制スロットル板）は別物として対象外 |
+| ecu.boost | kPa | `manifold relative pressure` | STANDARD | 大気圧基準の吸気管圧。"(Direct)"/"(Corrected)" 等の派生や "kPa relative" 等の別単位表記は不一致 |
+| ecu.coolant_temp | C | `coolant temp(erature)?` | STANDARD | 冷却水温（F が主変換でも C 変換を選ぶ） |
+| ecu.intake_air_temp | C | `intake air temp(erature)?` | STANDARD | 吸気温。"(combined)" は対象外 |
+| ecu.battery_voltage | V | `battery voltage` | STANDARD | |
+| ecu.maf | g/s | `mass air ?flow` | STANDARD | "Mass Airflow Sensor Voltage" は不一致 |
+| ecu.ignition_timing | deg | `ignition (total )?timing` | STANDARD | 最終点火時期（degrees↔deg は同一視） |
+| ecu.iam | multiplier | `iam` | STANDARD 優先 / ECU 固有 | 標準 "IAM" があれば固定アドレス。無ければ "IAM*"・"IAM (n-byte)*" を ROM ID で選択 |
+| ecu.knock_correction | deg | `feedback knock correction` | ECU 固有 | **FBKC（即時のノック由来遅角）に固定**。"Knock Correction Advance"（IAM×マップの進角量）や "Fine Learning Knock Correction"（学習値）は意味が異なるので割り当てない。Server の合成 DB も同名を使う |
+| ecu.afr | AFR | `a/f sensor #1` | STANDARD | A/F センサー#1 の AFR 変換のみ。"estimated AFR"・lambda のみは不一致 |
+
+### 未対応の分類（`UnsupportedReason`）
+
+| 理由 | いつ | 利用者への表示（detail） |
+| --- | --- | --- |
+| NOT_IN_DEFINITION | 該当名の項目なし／標準語彙外 | 定義に該当する項目名がありません |
+| CONVERSION_UNSUPPORTED | 計算項目のみ・標準単位の変換なし・式/格納型/幅を安全に評価できない | 理由別の文言 |
+| ECU_ID_MISMATCH | ECU 固有項目で ECU 未接続、または接続 ECU の ROM ID にアドレスなし | 「ECU 未接続（接続後に ROM ID で判定）」／「接続中の ECU 用のアドレスが定義にありません」 |
+| NOT_SUPPORTED_BY_ECU | init の対応ビットが 0 | ECU の対応ビットが未設定です |
+| AMBIGUOUS | 同名・同単位の候補が複数（標準、または同一 ROM ID の ECU 固有） | 推測しません |
+
+通信失敗（タイムアウト等）は束縛後の `SsmReadClassifier`（COMMUNICATION_ERROR）で区別。「定義上は読取可能」は常に「実 ECU 未確認」と表示し、MEASURED の読取成功でのみ VERIFIED_READABLE になる（既存挙動）。
+
+`vocabulary()` は「束縛できる可能性がある項目」= STANDARD 対応済み＋候補のある ECU 固有項目。ECU 固有項目が接続 ECU で束縛できない場合は `bind` が理由付き status を返し、取得側は欠測として記録する（ゼロ埋めしない）。
+
+## K-Line 容量見積（`KLineCapacity`）
+
+仮定（実車未確認）: 4800 bps 8N1（10 bit/byte）。1 要求 = 要求フレーム（5+2+3n バイト）＋ECU 応答遅延 20 ms＋応答フレーム（5+1+n バイト）＋要求間ギャップ 5 ms。半二重エコーは送信中に受信されるため追加時間なし。チャンク分割は `SsmReader.plan` そのもの（1 要求 84 アドレス上限）。推奨上限 = 推定上限 Hz × 0.8。
+
+`refusal(binding, ids, targetHz)` は次で**拒否**（間引き・クランプなし、日本語理由と収まる周期を提示）: 0 件・重複・20 件超（`ProfileLimits.maxEcuParameters`）・周期が `ProfileLimits.ecuHz` 外・束縛できる項目が 0・推奨上限超過。一部未束縛は拒否せず欠測として扱う。
+
+## 測定（仮想 ECU、`ProductThroughputTest`）
+
+条件: `SyntheticSsmEcu`（エコーあり）＋`KLineTiming()` 既定値、仮想クロック、既存 `SsmReader`（既定タイムアウト）で 50 周期。4/8/12 は標準項目（エンジン回転 2 byte、MAF 2 byte）、20 は標準 12＋充填 8。
+
+| 項目数 | アドレス数 | 要求/周期 | バイト/周期 | 実測周期 ms（仮想） | 実効 Hz | 推定周期 ms | 推奨上限 Hz (×0.8) | 欠測 | タイムアウト | 周期数 | 備考 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 4 | 5 | 1 | 33 | 93.8 | 10.7 | 93.8 | 8.5 | 0 | 0 | 50 | 正常 |
+| 8 | 10 | 1 | 53 | 135.4 | 7.4 | 135.4 | 5.9 | 0 | 0 | 50 | 正常 |
+| 12 | 14 | 1 | 69 | 168.8 | 5.9 | 168.8 | 4.7 | 0 | 0 | 50 | 正常 |
+| 20 | 22 | 1 | 101 | 235.4 | 4.2 | 235.4 | 3.4 | 0 | 0 | 50 | 正常 |
+| 12 | 14 | 1 | 62 | 249.1 | 4.0 | 168.8 | 4.7 | 60 | 5 | 50 | 10 要求ごとに 1 回無応答 |
+
+読み方: 20 項目でも 1 要求に収まる（84 アドレス未満）。周期はバイト数でほぼ線形に伸びる。無応答 1 回は約 0.5 s（既定 `responseMs`）を消費し、その周期の全項目が欠測（値なし）になる。
+
+**限界:** 仮想 ECU。実測周期は時間モデルをそのまま反映するため推定と一致するのは当然で、検証できているのは「分割・エコー除去・復号・欠測計上が既存リーダーで 20 項目まで動くこと」と「タイムアウト時の周期悪化」。実 ECU の応答遅延、OpenPort/USB の往復時間、ECU 側の要求間隔要件は未測定。実車ではまず #63 の 2 Hz・1〜2 項目から段階的に増やす。
+
+### 発見（変更せず報告）
+
+既存 `engine` プリセット（10 項目・8 Hz）は本見積の推奨上限（合成定義の幅で約 5.3 Hz）を超える。`KLineCapacity.refusal` は拒否する。既存 4 プリセットは Server/遠隔/テストが依存するため S6-B では変更していない（統括判断事項）。`standard`（7 項目 5 Hz）、`driving`（4 項目 5 Hz）、`logger`（12 項目 2 Hz）は範囲内。
+
+## 製品プリセット（`BuiltInProfiles.PRODUCT`）
+
+| ID | 項目 | ECU Hz | GNSS | IMU |
+| --- | --- | --- | --- | --- |
+| vehicle_basic | 回転・車速・スロットル・水温 | 5 | 記録 ON 1 Hz | ON 20 Hz |
+| vehicle_boost | 回転・車速・スロットル・ブースト・MAF・点火時期 | 5 | 同上 | 同上 |
+| vehicle_engine_state | 回転・IAM・ノック補正(FBKC)・点火時期・水温・吸気温・電圧 | 2 | 同上 | 同上 |
+| vehicle_fuel | 回転・スロットル・ブースト・MAF・AFR・水温 | 2 | 同上 | 同上 |
+
+いずれも `MeasurementProfileValidator`（標準語彙・製品語彙）で有効、合成定義で全項目束縛、容量見積内（全項目 2 byte 幅と仮定しても範囲内）をテストで確認。GNSS は既存プリセットと同じく「記録」ON。**送信**は daily の別ゲート（既定 OFF・明示許可）でありプロファイルの値ではない。プリセットは `ALL`/`IDS` に入れていないため、standard/fieldTest の UI・Server・遠隔計画に見える一覧は不変。daily 側（S6-A/C）が `BuiltInProfiles.PRODUCT` を明示的に列挙・`ProfileRepository` の builtIns に加える。表示プリセット（画面）と計測プリセットは別概念のまま。
+
+## テスト
+
+`core/src/test/.../vehicle/product/`: `ProductCatalogTest`（合成定義で 12 項目、re-key・復号、一意一致・単位・計算項目・危険式・派生名、ECU 固有の ROM ID 一致/不一致/曖昧、標準優先、対応ビット 0）、`DefinitionCatalogStoreTest`（保存・復元・置換・clear、サイズ/空/ENTITY/DOCTYPE/NUL/構文/非 logger/SSM なし/対応なしの拒否で旧カタログ・ファイル不変、メタ書込失敗、破損・指紋不一致・XML 欠落で null かつ非削除、合成ラベル強制、ディレクトリ実装の原子性・名前検査）、`KLineCapacityTest`、`ProductThroughputTest`。実 ROM ID・実定義内容は含まない。

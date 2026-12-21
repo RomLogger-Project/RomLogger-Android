@@ -165,7 +165,7 @@ class DefinitionCatalogStore(
             val m = msg.lowercase()
             val category = when {
                 "larger than" in m -> "定義ファイルが大きすぎます"
-                "entity" in m -> "ENTITY 宣言・外部実体は許可されていません"
+                "entity declarations" in m || "external entities" in m -> "ENTITY 宣言・外部実体は許可されていません"
                 "doctype" in m -> "DOCTYPE は RomRaider 形式の単純な宣言以外許可されていません"
                 "utf-8" in m || "encoding" in m -> "UTF-8 の定義ファイルのみ対応しています"
                 "empty" in m -> "定義ファイルが空です"

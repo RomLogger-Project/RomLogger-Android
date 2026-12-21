@@ -1,0 +1,139 @@
+package io.github.zawa356.romlogger.core.vehicle.product
+
+import io.github.zawa356.romlogger.core.definitions.LoggerDefinitionParser
+import io.github.zawa356.romlogger.core.model.StandardParameters as SP
+import io.github.zawa356.romlogger.core.vehicle.EcuParameterSupport
+import io.github.zawa356.romlogger.core.vehicle.ssm.SsmInitResponse
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** SYNTHETIC definitions only (invented IDs, addresses and ROM IDs; no real definition content). */
+class ProductCatalogTest {
+    private fun catalog(xml: String) =
+        DefinitionProductCatalog.build(LoggerDefinitionParser().parse(xml.byteInputStream()), "t.xml", 1L, synthetic = true)
+
+    private fun init(rom: String, caps: ByteArray = byteArrayOf(0xFF.toByte(), 0xFF.toByte())) =
+        SsmInitResponse(ByteArray(3), rom.chunked(2).map { it.toInt(16).toByte() }.toByteArray(), caps)
+
+    private fun wrap(params: String, ecuparams: String = "") =
+        """<logger version="t1"><protocols><protocol id="SSM"><parameters>$params</parameters><ecuparams>$ecuparams</ecuparams></protocol></protocols></logger>"""
+
+    private fun p(id: String, name: String, conv: String, addr: String = "0x000010", extra: String = "") =
+        """<parameter id="$id" name="$name" $extra><address>$addr</address><conversions>$conv</conversions></parameter>"""
+
+    @Test fun bundledSyntheticDefinitionMapsAll12AndKnockIsEcuSpecific() {
+        val c = catalog(String(SyntheticProductDefinition.bytes()))
+        val items = c.items().associateBy { it.parameterId }
+        assertEquals(SP.ECU_ALL.map { it.parameterId }.toSet(), items.keys)
+        for (std in SP.ECU_ALL) {
+            val it = items.getValue(std.parameterId)
+            assertEquals(std.unit, it.unit)
+            if (std == SP.KNOCK_CORRECTION) {
+                assertEquals(CatalogItemKind.ECU_SPECIFIC, it.kind)
+                assertFalse(it.available)
+                assertEquals(UnsupportedReason.ECU_ID_MISMATCH, it.unsupported)
+            } else {
+                assertTrue(it.available, "${std.parameterId}: ${it.unsupported} ${it.detail}")
+                assertEquals(CatalogItemKind.STANDARD, it.kind)
+            }
+        }
+        assertEquals(12, c.summary.mappedParameters)
+        // Vocabulary includes the ECU-specific item (decided at bind) and nothing else.
+        assertNotNull(c.vocabulary().find(SP.KNOCK_CORRECTION.parameterId))
+        assertNull(c.vocabulary().find("X1"))
+        assertNull(c.vocabulary().find("gnss.latitude"))
+        // After init with the synthetic ROM ID every item is available.
+        val withInit = c.items(init(SyntheticProductDefinition.ROM_ID_HEX, SyntheticSsmEcu.DEFAULT_CAPABILITIES))
+        assertTrue(withInit.all { it.available }, withInit.filter { !it.available }.toString())
+    }
+
+    @Test fun bindRekeysToStandardIdsAndDecodes() {
+        val c = catalog(String(SyntheticProductDefinition.bytes()))
+        val b = c.bind(listOf(SP.ENGINE_SPEED.parameterId, SP.COOLANT_TEMP.parameterId, SP.KNOCK_CORRECTION.parameterId, "ecu.unknown"), null)
+        assertEquals(listOf("ecu.engine_speed", "ecu.coolant_temp"), b.addresses.keys.toList())
+        assertEquals(2000.0, b.addresses.getValue("ecu.engine_speed").decode(byteArrayOf(0x1F, 0x40)))
+        assertEquals(EcuParameterSupport.DEFINITION_MISMATCH, b.statuses.getValue("ecu.knock_correction").support)
+        assertEquals(EcuParameterSupport.NOT_IN_DEFINITION, b.statuses.getValue("ecu.unknown").support)
+        assertEquals("C", b.statuses.getValue("ecu.coolant_temp").unit)
+        // No definition IDs leak into keys or statuses.
+        assertTrue(b.statuses.keys.none { it.startsWith("S") || it.startsWith("X") })
+    }
+
+    @Test fun mapsOnlyUniqueNameAndUnitMatchesWithReasons() {
+        val c = catalog(wrap(
+            p("A1", "Engine Speed", """<conversion units="rpm" expr="x/4" storagetype="uint16"/>""").replace("<address>", "<address length=\"2\">") +
+                p("A2", "Engine Speed", """<conversion units="rpm" expr="x"/>""", "0x000020") +
+                p("A3", "Vehicle Speed", """<conversion units="mph" expr="x"/>""") +
+                """<parameter id="A4" name="Battery Voltage"><depends><ref parameter="A3"/></depends><conversions><conversion units="V" expr="x"/></conversions></parameter>""" +
+                p("A5", "Mass Airflow", """<conversion units="g/s" expr="sqrt(x)"/>""") +
+                p("A6", "Intake Air Temperature (combined)", """<conversion units="C" expr="x-40"/>""") +
+                p("A7", "Coolant Temperature", """<conversion units="F" expr="x"/><conversion units="C" expr="x-40"/>"""),
+        ))
+        val items = c.items().associateBy { it.parameterId }
+        assertEquals(UnsupportedReason.AMBIGUOUS, items.getValue("ecu.engine_speed").unsupported)
+        assertEquals(UnsupportedReason.CONVERSION_UNSUPPORTED, items.getValue("ecu.vehicle_speed").unsupported, "mph is never read as km/h")
+        assertEquals(UnsupportedReason.CONVERSION_UNSUPPORTED, items.getValue("ecu.battery_voltage").unsupported, "calculated")
+        assertEquals(UnsupportedReason.CONVERSION_UNSUPPORTED, items.getValue("ecu.maf").unsupported, "unsafe expression")
+        assertEquals(UnsupportedReason.NOT_IN_DEFINITION, items.getValue("ecu.intake_air_temp").unsupported, "combined is not IAT")
+        assertTrue(items.getValue("ecu.coolant_temp").available)
+        assertEquals(UnsupportedReason.NOT_IN_DEFINITION, items.getValue("ecu.afr").unsupported)
+        assertEquals(1, c.summary.mappedParameters)
+        // Coolant binds the C conversion, not the primary F one.
+        val b = c.bind(listOf("ecu.coolant_temp"), null)
+        assertEquals(60.0, b.addresses.getValue("ecu.coolant_temp").decode(byteArrayOf(100)))
+        assertNull(c.vocabulary().find("ecu.engine_speed"))
+    }
+
+    @Test fun ecuSpecificBindsOnlyForExactRomId() {
+        val ecu = """<ecuparam id="E900" name="Feedback Knock Correction*"><ecu id="5E5E5E5E01,5E5E5E5E03"><address>0x000300</address></ecu>
+              <ecu id="5E5E5E5E02"><address>0x000301</address></ecu><conversions><conversion units="degrees" expr="(x-128)/4"/></conversions></ecuparam>
+            <ecuparam id="E901" name="Feedback Knock Correction (1-byte)**"><ecu id="5E5E5E5E03"><address>0x000302</address></ecu>
+              <conversions><conversion units="degrees" expr="x"/></conversions></ecuparam>"""
+        val c = catalog(wrap(p("A1", "Engine Speed", """<conversion units="rpm" expr="x"/>"""), ecu))
+        val id = SP.KNOCK_CORRECTION.parameterId
+        val before = c.items().single { it.parameterId == id }
+        assertEquals(CatalogItemKind.ECU_SPECIFIC, before.kind)
+        assertEquals(UnsupportedReason.ECU_ID_MISMATCH, before.unsupported)
+        val b1 = c.bind(listOf(id), init("5E5E5E5E02"))
+        assertEquals(listOf(0x000301), b1.addresses.getValue(id).addresses)
+        assertEquals(-32.0, b1.addresses.getValue(id).decode(byteArrayOf(0)))
+        val none = c.bind(listOf(id), init("5E5E5E5E09"))
+        assertTrue(none.addresses.isEmpty())
+        assertEquals("no address for this ECU ID", none.statuses.getValue(id).detail)
+        assertEquals(UnsupportedReason.ECU_ID_MISMATCH, c.items(init("5E5E5E5E09")).single { it.parameterId == id }.unsupported)
+        // Two candidates for the same ROM ID: never guessed.
+        assertEquals(UnsupportedReason.AMBIGUOUS, c.items(init("5E5E5E5E03")).single { it.parameterId == id }.unsupported)
+        assertTrue(c.bind(listOf(id), init("5E5E5E5E03")).addresses.isEmpty())
+        // ROM IDs never appear in statuses.
+        assertTrue(none.statuses.values.none { "5E5E" in it.detail })
+    }
+
+    @Test fun standardItemWinsOverEcuSpecific() {
+        val c = catalog(wrap(p("A1", "IAM", """<conversion units="multiplier" expr="x/16"/>"""),
+            """<ecuparam id="E1" name="IAM*"><ecu id="5E5E5E5E01"><address>0x000400</address></ecu><conversions><conversion units="multiplier" expr="x"/></conversions></ecuparam>"""))
+        val it = c.items().single { it.parameterId == "ecu.iam" }
+        assertEquals(CatalogItemKind.STANDARD, it.kind)
+        assertTrue(it.available)
+        assertEquals(listOf(0x000010), c.bind(listOf("ecu.iam"), init("5E5E5E5E01")).addresses.getValue("ecu.iam").addresses)
+    }
+
+    @Test fun capabilityBitClearIsNotSupportedByEcu() {
+        val c = catalog(wrap(p("A1", "Coolant Temperature", """<conversion units="C" expr="x-40"/>""", extra = """ecubyteindex="8" ecubit="0"""")))
+        val clear = init("5E5E5E5E01", byteArrayOf(0x00))
+        val item = c.items(clear).single { it.parameterId == "ecu.coolant_temp" }
+        assertFalse(item.available)
+        assertEquals(UnsupportedReason.NOT_SUPPORTED_BY_ECU, item.unsupported)
+        assertEquals(EcuParameterSupport.NOT_SUPPORTED, c.bind(listOf("ecu.coolant_temp"), clear).statuses.getValue("ecu.coolant_temp").support)
+        assertTrue(c.items(init("5E5E5E5E01", byteArrayOf(0x01))).single { it.parameterId == "ecu.coolant_temp" }.available)
+    }
+
+    @Test fun baseNameStripsMarkersAndWidthOnly() {
+        assertEquals("Feedback Knock Correction", ProductSsmVocabulary.baseName(" Feedback Knock Correction (4-byte)* "))
+        assertEquals("IAM", ProductSsmVocabulary.baseName("IAM (1-byte)**"))
+        assertEquals("A/F Correction #3 (16-bit ECU)", ProductSsmVocabulary.baseName("A/F Correction #3 (16-bit ECU)"))
+    }
+}
