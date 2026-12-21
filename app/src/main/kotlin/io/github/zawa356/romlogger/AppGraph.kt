@@ -125,6 +125,14 @@ class AppGraph(context: Context) {
             clock = SystemClock,
         )
     }
+    /**
+     * S6: read-only ECU path of the daily product candidate (build type `daily` only); null in
+     * standard debug/release and fieldTest, where the normal UI shows no vehicle section.
+     */
+    val vehicle: io.github.zawa356.romlogger.vehicle.VehicleFeature? by lazy {
+        io.github.zawa356.romlogger.variant.VariantModules.vehicleFeature(this)
+    }
+
     val loggerControl: LoggerControl by lazy { ServiceLoggerControl(appContext) }
     val usbAttach: UsbAttachHandler by lazy { UsbAttachHandler(appContext) }
 

@@ -1,0 +1,117 @@
+package io.github.zawa356.romlogger.vehicle
+
+import android.net.Uri
+import io.github.zawa356.romlogger.core.acquisition.SourceBinding
+import io.github.zawa356.romlogger.core.definitions.ParameterCatalog
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * S6 shared contract (docs/progress/S6-contract.md): the read-only ECU path of the daily
+ * product candidate, supplied by a build variant through [io.github.zawa356.romlogger.variant.VariantModules].
+ *
+ * Standard debug/release and the #63 fieldTest build return null: their normal UI then hides
+ * every vehicle section (never shows a function that does not exist). Only the `daily` build
+ * type implements it (app/src/daily). Nothing here sends anything by itself: [ecuBindings]
+ * only builds sources that the session starts.
+ */
+interface VehicleFeature {
+    /** State for the normal meter/settings UI (S6-A renders it, S6-C produces it). */
+    val ui: StateFlow<VehicleUi>
+
+    /**
+     * Vocabulary of the active definition catalog for measurement profiles and remote plans:
+     * the standard IDs (ecu.*) that the loaded definition can map. Null when no catalog is active.
+     */
+    fun catalog(): ParameterCatalog?
+
+    /** Fingerprint (sha256 hex) of the active definition catalog, recorded in profile revisions. Null = none. */
+    fun definitionFingerprint(): String?
+
+    /**
+     * ECU bindings for a run start ([remoteSwitch] false) or an approved remote plan switch
+     * (true). Throws [VehicleStartRefused] with a user-facing Japanese message when the ECU
+     * cannot be read as requested (no catalog, safety not acknowledged, adapter missing, item
+     * not readable, over the limits...). Never clamps or drops requested items silently.
+     */
+    fun ecuBindings(ecuIds: List<String>, targetHz: Double, remoteSwitch: Boolean): List<SourceBinding>
+
+    /** Owner picked a RomRaider/RomLogger logger definition XML (SAF). Validated, then stored privately. */
+    fun importDefinition(uri: Uri)
+
+    /** Loads the bundled self-made SYNTHETIC definition (demo/CI); always labelled synthetic. */
+    fun loadSyntheticDefinition()
+
+    /** Identify the attached adapter only (`ati`/`ata`/`atr 16`), nothing sent to the vehicle. */
+    fun checkAdapter()
+
+    /** One-time owner acknowledgement of the read-only vehicle use conditions (persisted, versioned). */
+    fun setSafetyAcknowledged(acknowledged: Boolean)
+
+    /** OPENPORT = real adapter (MEASURED); SYNTHETIC_SSM = in-process synthetic SSM ECU (SYNTHETIC). */
+    fun setSourceMode(mode: VehicleSourceMode)
+
+    fun onUsbDetached()
+
+    /** The run ended (stop, error, service end): drop per-run link state. Idempotent. */
+    fun onRunEnded()
+}
+
+enum class VehicleSourceMode { OPENPORT, SYNTHETIC_SSM }
+
+/** Start/switch refusal with a message for the user (Japanese, no addresses / ROM IDs). */
+class VehicleStartRefused(val userMessage: String) : IllegalStateException(userMessage)
+
+/** Support state of one selectable ECU parameter, as the user should see it. */
+enum class ParamSupportUi {
+    /** Mapped from the definition and readable by this build; not yet seen on a real ECU. */
+    CANDIDATE,
+    /** Read and decoded at least once from real hardware in this install. */
+    VERIFIED,
+    NOT_IN_DEFINITION,
+    CONVERSION_UNSUPPORTED,
+    /** ECU-specific item: no address for the connected ECU ID, or ECU ID not known yet. */
+    ECU_ID_MISMATCH,
+    /** ECU init capability bit says not supported. */
+    NOT_SUPPORTED_BY_ECU,
+    COMMUNICATION_FAILED,
+}
+
+data class VehicleParamUi(
+    val parameterId: String,
+    val name: String,
+    val unit: String,
+    /** True for an `<ecuparam>` (ECU-specific address) item. */
+    val ecuSpecific: Boolean,
+    val support: ParamSupportUi,
+    val detail: String? = null,
+)
+
+data class DefinitionUi(
+    val fileLabel: String,
+    val version: String?,
+    /** Last 12 hex chars of the sha256 fingerprint. */
+    val fingerprintShort: String,
+    val importedAtMs: Long,
+    val totalParameters: Int,
+    val mappedParameters: Int,
+    val skippedEntries: Int,
+    val synthetic: Boolean,
+)
+
+data class VehicleUi(
+    val mode: VehicleSourceMode = VehicleSourceMode.OPENPORT,
+    /** Adapter identification line, e.g. "OpenPort 2.0 / FW 1.17 / 12.6 V", or a reason. */
+    val adapterLine: String = "未確認",
+    val adapterOk: Boolean = false,
+    val definition: DefinitionUi? = null,
+    /** Last import failure (old catalog kept). */
+    val definitionError: String? = null,
+    val safetyAcknowledged: Boolean = false,
+    val params: List<VehicleParamUi> = emptyList(),
+    /** ECU link during a run: "停止中" / "接続中" / "読取中" / "再接続 1/3" / error text. */
+    val linkLine: String = "停止中",
+    /** Missing readiness items for a vehicle start (empty = ready). */
+    val startBlockers: List<String> = emptyList(),
+    val busy: Boolean = false,
+    val message: String? = null,
+)
