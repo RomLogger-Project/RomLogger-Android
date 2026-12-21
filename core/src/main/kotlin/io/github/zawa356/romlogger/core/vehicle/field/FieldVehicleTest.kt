@@ -84,7 +84,27 @@ class FieldVehicleAuthorization internal constructor(
 
     fun revoke() { revoked = true }
 
+    /**
+     * S5 remote switch inside this session: one extra open for exactly one new factory (the
+     * source built for the new profile). The old source's reconnect has no ticket and stays
+     * refused, so a lost link is still never re-opened automatically.
+     */
+    fun grantReopen(): ReopenTicket? = if (revoked || !used.get()) null else ReopenTicket(this)
+
+    internal fun claimReopen(ticket: ReopenTicket): String? {
+        if (revoked) return "field authorization revoked (stop/detach/error)"
+        if (ticket.owner !== this) return "reopen ticket of another session"
+        if (!ticket.use()) return "reopen ticket already used; no automatic reconnect"
+        return null
+    }
+
     override fun toString(): String = "FieldVehicleAuthorization(session=$sessionId, params=${parameterIds.size})"
+}
+
+/** Single-use permission to re-open the K-line once after an owner-enabled remote profile switch. */
+class ReopenTicket internal constructor(internal val owner: FieldVehicleAuthorization) {
+    private val used = AtomicBoolean(false)
+    internal fun use(): Boolean = used.compareAndSet(false, true)
 }
 
 /**
@@ -153,6 +173,8 @@ class FieldVehicleTransportFactory(
     private val authorization: FieldVehicleAuthorization,
     private val clock: Clock,
     private val timeouts: OpenPortTimeouts = OpenPortTimeouts(),
+    /** Null for the session's first open; a ticket for the one re-open after a remote switch. */
+    private val reopenTicket: ReopenTicket? = null,
     private val openUsb: () -> UsbBulkIo,
 ) : VehicleTransportFactory {
     /** Last session's diagnostics (firmware, pin 16, failed step) for the field screen. */
@@ -164,7 +186,8 @@ class FieldVehicleTransportFactory(
         private set
 
     override fun open(): VehicleTransport {
-        authorization.claimOpen(clock.nowMs())?.let { throw VehicleSafetyRefusedException(it) }
+        val refusal = if (reopenTicket == null) authorization.claimOpen(clock.nowMs()) else authorization.claimReopen(reopenTicket)
+        refusal?.let { throw VehicleSafetyRefusedException(it) }
         val io = try {
             openUsb()
         } catch (e: Exception) {

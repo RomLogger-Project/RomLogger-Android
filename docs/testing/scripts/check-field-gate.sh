@@ -22,8 +22,10 @@
 #      openSsmTransportForVehicle) and the app package io.github.zawa356.romlogger.field are
 #      referenced only from core/src/main, core/src/test and app/src/fieldTest (+ testFieldTest).
 #      app/src/main, debug, standard, release, test, androidTest must not mention them.
-#   3. VariantPolicy constants: src/standard = true/true/false, src/fieldTest = false/false/true
-#      (SERVER_SYNC_ALLOWED / USB_AUTO_START_ALLOWED / FIELD_VEHICLE_PATH), each const val.
+#   3. VariantPolicy constants: src/standard = true/true/false/false/false, src/fieldTest = true/false/true/true/true
+#      (SERVER_SYNC_ALLOWED / USB_AUTO_START_ALLOWED / FIELD_VEHICLE_PATH / REMOTE_TEST_SESSION_ALLOWED /
+#      REMOTE_CONTRACT_M3), each const val. The Server needs the owner's enrollment; remote changes need
+#      the owner's on-device test session (S5).
 #   4. (integrated) every field symbol is declared in core/src/main, FieldTestActivity exists in
 #      app/src/fieldTest, and app/src/fieldTest/AndroidManifest.xml exists.
 #   5. fieldTest sources do not reference the debug-only bench probe (OpenPortProbe) nor the
@@ -77,14 +79,14 @@ check_policy() { # <file> <server> <usbauto> <field>
   local f="$root/$1"
   if [ ! -f "$f" ]; then fails+=("VariantPolicy missing: $1"); return; fi
   local k v
-  for kvp in "SERVER_SYNC_ALLOWED=$2" "USB_AUTO_START_ALLOWED=$3" "FIELD_VEHICLE_PATH=$4"; do
+  for kvp in "SERVER_SYNC_ALLOWED=$2" "USB_AUTO_START_ALLOWED=$3" "FIELD_VEHICLE_PATH=$4" "REMOTE_TEST_SESSION_ALLOWED=$5" "REMOTE_CONTRACT_M3=$6"; do
     k=${kvp%=*}; v=${kvp#*=}
     grep -qE "^\s*const\s+val\s+$k\s*(:\s*Boolean)?\s*=\s*$v\s*$" "$f" \
       || fails+=("$1: expected 'const val $k = $v'")
   done
 }
-check_policy app/src/standard/kotlin/io/github/zawa356/romlogger/variant/VariantPolicy.kt true true false
-check_policy app/src/fieldTest/kotlin/io/github/zawa356/romlogger/variant/VariantPolicy.kt false false true
+check_policy app/src/standard/kotlin/io/github/zawa356/romlogger/variant/VariantPolicy.kt true true false false false
+check_policy app/src/fieldTest/kotlin/io/github/zawa356/romlogger/variant/VariantPolicy.kt true false true true true
 vp_count=$(grep -rlE '^\s*object\s+VariantPolicy\b' "$root/app/src" 2>/dev/null | wc -l)
 [ "$vp_count" -eq 2 ] || fails+=("expected exactly 2 VariantPolicy objects (standard, fieldTest), found $vp_count")
 

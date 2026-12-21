@@ -203,6 +203,32 @@ class FieldVehicleTestTest {
         t.close()
     }
 
+    @Test fun remoteSwitchReopensOnceWithTicketButNeverForAFailureReconnect() {
+        val a = auth()
+        var opens = 0
+        val first = FieldVehicleTransportFactory(a, clock) { opens++; vehicle() }
+        first.open().close()
+        assertFailsWith<VehicleSafetyRefusedException> { first.open() } // reconnect of the old source
+        val ticket = assertNotNull(a.grantReopen())
+        val second = FieldVehicleTransportFactory(a, clock, reopenTicket = ticket) { opens++; vehicle() }
+        second.open().close()
+        assertFailsWith<VehicleSafetyRefusedException> { second.open() } // ticket is single use
+        assertEquals(2, opens)
+        arming.disarm()
+        assertNull(a.grantReopen(), "no reopen after revoke")
+        val stale = FieldVehicleTransportFactory(a, clock, reopenTicket = ticket) { opens++; vehicle() }
+        assertFailsWith<VehicleSafetyRefusedException> { stale.open() }
+        assertEquals(2, opens)
+    }
+
+    @Test fun reopenStillChecksVoltage() {
+        val a = auth()
+        FieldVehicleTransportFactory(a, clock) { vehicle() }.open().close()
+        val d = vehicle(130)
+        assertFailsWith<VehicleSafetyRefusedException> { FieldVehicleTransportFactory(a, clock, reopenTicket = a.grantReopen()) { d }.open() }
+        assertTrue(d.lines.none { it.startsWith("ato") })
+    }
+
     @Test fun adapterOnlyPathKeepsTheS3Pin16Rule() {
         val s = OpenPortSession(vehicle(12_600), clock)
         assertFailsWith<IOException> { s.openSsmTransport() }

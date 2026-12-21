@@ -10,21 +10,21 @@ import io.github.zawa356.romlogger.core.acquisition.AcquisitionSource
 import io.github.zawa356.romlogger.core.acquisition.LoggerState
 import io.github.zawa356.romlogger.core.acquisition.SourceBinding
 import io.github.zawa356.romlogger.core.acquisition.SourceStatus
-import io.github.zawa356.romlogger.core.definitions.DefinedParameter
-import io.github.zawa356.romlogger.core.definitions.DefinedParameterKind
 import io.github.zawa356.romlogger.core.definitions.LoggerDefinition
 import io.github.zawa356.romlogger.core.definitions.LoggerDefinitionParser
-import io.github.zawa356.romlogger.core.model.ProfileRevision
 import io.github.zawa356.romlogger.core.model.Provenance
 import io.github.zawa356.romlogger.core.model.RawObservation
 import io.github.zawa356.romlogger.core.util.SystemClock
 import io.github.zawa356.romlogger.core.util.UuidGenerator
-import io.github.zawa356.romlogger.core.vehicle.SsmDefinitionBinder
 import io.github.zawa356.romlogger.core.vehicle.SsmEcuSource
 import io.github.zawa356.romlogger.core.vehicle.SsmEcuSourceConfig
 import io.github.zawa356.romlogger.core.vehicle.adapter.UsbAdapterCatalog
 import io.github.zawa356.romlogger.core.vehicle.adapter.VehicleAdapterKind
+import io.github.zawa356.romlogger.core.config.profile.MeasurementProfile
+import io.github.zawa356.romlogger.core.config.profile.ProfileRevisionFactory
 import io.github.zawa356.romlogger.core.vehicle.field.FieldConfirmation
+import io.github.zawa356.romlogger.core.vehicle.field.FieldSsmVocabulary
+import io.github.zawa356.romlogger.core.vehicle.field.ReopenTicket
 import io.github.zawa356.romlogger.core.vehicle.field.FieldTestArming
 import io.github.zawa356.romlogger.core.vehicle.field.FieldVehicleLimits
 import io.github.zawa356.romlogger.core.vehicle.field.FieldVehicleTransportFactory
@@ -42,8 +42,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.IOException
 
-/** One selectable SSM parameter of the loaded definition (no addresses shown). */
-data class FieldParam(val id: String, val name: String, val unit: String)
+/** One selectable standard ECU parameter and the definition parameter it is read from (no addresses shown). */
+data class FieldParam(val id: String, val name: String, val unit: String, val source: String)
 
 data class FieldValue(val name: String, val unit: String, val value: Double?, val missingReason: String?)
 
@@ -63,6 +63,10 @@ data class FieldUiState(
     val sourceLine: String = "停止中",
     val values: List<FieldValue> = emptyList(),
     val message: String? = null,
+    /** A Server is enrolled on this device (owner action; the field build has none preconfigured). */
+    val serverConfigured: Boolean = false,
+    /** Remaining time of the owner's remote test session, null when off. */
+    val remoteRemainingMs: Long? = null,
 ) {
     val canStart: Boolean
         get() = !busy && !running && stationaryParked && ownerPresent && noOtherTool && adapterMatches &&
@@ -85,6 +89,10 @@ class FieldTestController(private val graph: AppGraph) {
     val state: StateFlow<FieldUiState> = _state.asStateFlow()
 
     private var definition: LoggerDefinition? = null
+    private var mappings: List<FieldSsmVocabulary.Mapping> = emptyList()
+    private var authorization: io.github.zawa356.romlogger.core.vehicle.field.FieldVehicleAuthorization? = null
+    private var syncJob: Job? = null
+    private val revisions = ProfileRevisionFactory(UuidGenerator, SystemClock)
     private var source: AcquisitionSource? = null
     private var watch: Job? = null
     private var deviceName: String? = null
@@ -141,13 +149,13 @@ class FieldTestController(private val graph: AppGraph) {
             try {
                 val def = ctx.contentResolver.openInputStream(uri)?.use { LoggerDefinitionParser().parse(it) }
                     ?: throw IOException("cannot open")
-                val params = def.parametersOf(SsmDefinitionBinder.PROTOCOL_SSM)
-                    .filter { it.kind == DefinedParameterKind.STANDARD && !it.isCalculated && it.addresses.isNotEmpty() }
-                    .map { FieldParam(it.id, it.name, it.primaryUnit) }
+                val maps = FieldSsmVocabulary.map(def)
+                val params = maps.map { FieldParam(it.standard.parameterId, it.standard.name, it.unit, "${it.definitionId} ${it.definitionName}") }
+                mappings = maps
                 definition = def
                 _state.update {
                     it.copy(busy = false, params = params, selected = emptyList(),
-                        definitionLine = "読込済み（SSM 標準パラメータ ${params.size} 件、指紋 ${def.fingerprint.takeLast(12)}）")
+                        definitionLine = "読込済み（標準項目に対応付けできた SSM パラメータ ${params.size} 件、全 ${def.parameters.size} 件" + (if (def.skippedParameters > 0) "、読めずに除外 ${def.skippedParameters} 件" else "") + "、指紋 ${def.fingerprint.takeLast(12)}）")
                 }
             } catch (e: Exception) {
                 definition = null
@@ -190,30 +198,52 @@ class FieldTestController(private val graph: AppGraph) {
             _state.update { it.copy(message = "開始できません: " + armed.reasons.joinToString("; ")) }; return
         }
         val auth = (armed as FieldTestArming.ArmResult.Armed).authorization
-        val binding = SsmDefinitionBinder.bind(def, s.selected)
-        if (binding.addresses.isEmpty()) {
-            arming.disarm()
-            _state.update { it.copy(message = "選んだ項目を定義から読めません: " +
-                binding.statuses.values.joinToString { st -> "${st.parameterId}=${st.support.wire}" }) }
-            return
+        authorization = auth
+        val profile = fieldProfile(s.selected, 1)
+        val rev = try { revisions.create(profile, def.fingerprint) } catch (e: Exception) {
+            arming.disarm(); _state.update { it.copy(message = "計測プロファイルを作れません: ${e.message}") }; return
         }
-        val byId: Map<String, DefinedParameter> = s.selected.mapNotNull { def.find(SsmDefinitionBinder.PROTOCOL_SSM, it) }.associateBy { it.id }
-        val factory = FieldVehicleTransportFactory(auth, SystemClock) {
+        val bindings = try { ecuBindings(def, profile.ecuParameters, null) } catch (e: IllegalStateException) {
+            arming.disarm(); _state.update { it.copy(message = e.message) }; return
+        }
+        _state.update { it.copy(running = true, message = null, sourceLine = "接続中…") }
+        // Remote switches (owner session only) bind through the same definition and authorization.
+        graph.externalSourceBindings = { p, _ -> remoteBindings(p) }
+        graph.session.start(rev, bindings)
+        startSyncLoop()
+    }
+
+    /** Field profile in the standard vocabulary (same IDs as the Server catalog and remote plans). */
+    private fun fieldProfile(ids: List<String>, version: Int) = MeasurementProfile(
+        profileId = PROFILE_ID, version = version, name = "Field SSM test", ecuParameters = ids,
+        ecuTargetHz = FieldVehicleLimits.TARGET_HZ, gnssEnabled = false, gnssHz = 1.0, imuEnabled = false, imuHz = 20.0)
+
+    /**
+     * ECU binding for [ids] over the field authorization. [ticket] null = the session's first open;
+     * a remote switch passes a single-use reopen ticket. Throws IllegalStateException with a
+     * user-facing message when nothing can be read.
+     */
+    private fun ecuBindings(def: LoggerDefinition, ids: List<String>, ticket: ReopenTicket?): List<SourceBinding> {
+        val auth = authorization ?: throw IllegalStateException("認可がありません")
+        if (ids.isEmpty()) return emptyList()
+        if (ids.size > FieldVehicleLimits.MAX_PARAMETERS) throw IllegalStateException("ECU 項目は ${FieldVehicleLimits.MAX_PARAMETERS} 個までです")
+        val binding = FieldSsmVocabulary.bind(def, mappings, ids)
+        if (binding.addresses.isEmpty()) {
+            throw IllegalStateException("選んだ項目を定義から読めません: " + binding.statuses.values.joinToString { st -> "${st.parameterId}=${st.support.wire}" })
+        }
+        val factory = FieldVehicleTransportFactory(auth, SystemClock, reopenTicket = ticket) {
             val d = openPort()?.takeIf { it.deviceName == deviceName } ?: throw IOException("adapter gone")
             AndroidUsbBulkIo.open(usb, d)
         }
         val ssm = SsmEcuSource(factory, binding.addresses, scope, SystemClock,
-            // No reconnect happens anyway (single-use authorization); keep the delay short so
-            // the refusal is reported promptly.
+            // No reconnect happens anyway (single-use authorization); keep the delay short so the
+            // refusal is reported promptly.
             SsmEcuSourceConfig(reconnectDelayMs = 200, maxTargetHz = FieldVehicleLimits.TARGET_HZ),
             Provenance.MEASURED)
-        val observed = ObservingSource(ssm) { o -> onObservation(o, byId) }
-        source = observed
-        val rev = ProfileRevision(UuidGenerator.newId(), PROFILE_ID, 1, def.fingerprint,
-            s.selected.mapNotNull { byId[it]?.toParameterDef() }, SystemClock.nowMs())
-        _state.update { it.copy(running = true, message = null, sourceLine = "接続中…",
-            values = s.selected.map { id -> FieldValue(byId[id]?.name ?: id, byId[id]?.primaryUnit ?: "", null, "未取得") }) }
-        graph.session.start(rev, listOf(SourceBinding(observed, AcquisitionRequest(s.selected, FieldVehicleLimits.TARGET_HZ))))
+        val byId = mappings.associateBy { it.standard.parameterId }
+        val observed = ObservingSource(ssm) { o -> onObservation(o, ids, byId) }
+        _state.update { st -> st.copy(selected = ids, values = ids.map { id -> FieldValue(byId[id]?.standard?.name ?: id, byId[id]?.unit ?: "", null, "未取得") }) }
+        watch?.cancel()
         watch = scope.launch {
             ssm.state.collect { st ->
                 _state.update { it.copy(sourceLine = "${st.status}${st.detail?.let { d -> " — $d" } ?: ""}") }
@@ -223,15 +253,52 @@ class FieldTestController(private val graph: AppGraph) {
                 }
             }
         }
+        source = observed
+        return listOf(SourceBinding(observed, AcquisitionRequest(ids, FieldVehicleLimits.TARGET_HZ)))
     }
 
-    private fun onObservation(o: RawObservation, byId: Map<String, DefinedParameter>) {
+    /** Remote plan switch (called by the remote runtime right before the session switches). */
+    private fun remoteBindings(p: MeasurementProfile): List<SourceBinding> {
+        val def = definition ?: throw IllegalStateException("no definition")
+        if (p.gnssEnabled || p.imuEnabled) throw IllegalArgumentException("field session reads ECU parameters only")
+        val ticket = authorization?.grantReopen() ?: throw IllegalStateException("field session not active")
+        return ecuBindings(def, p.ecuParameters, ticket)
+    }
+
+    /** Sync (telemetry, status, remote claim) while the field session runs, only with an enrolled Server. */
+    private fun startSyncLoop() {
+        syncJob?.cancel()
+        if (graph.connectionScope() == null) return
+        syncJob = scope.launch {
+            while (true) {
+                runCatching { io.github.zawa356.romlogger.sync.SyncCoordinator.shared.runCycleIfIdle { graph.sync } }
+                _state.update { it.copy(remoteRemainingMs = graph.remoteTestSession.remainingMs()) }
+                kotlinx.coroutines.delay(SYNC_INTERVAL_MS)
+            }
+        }
+    }
+
+    /** Owner action on the field screen: remote measurement changes for this run only (max 60 min). */
+    fun setRemoteTest(on: Boolean) {
+        if (!on) { graph.remoteTestSession.end(); _state.update { it.copy(remoteRemainingMs = null, message = "遠隔試験を終了しました") }; return }
+        if (!_state.value.running) { _state.update { it.copy(message = "遠隔試験は記録中のみ開始できます") }; return }
+        if (graph.connectionScope() == null) { _state.update { it.copy(message = "Server が登録されていません") }; return }
+        val msg = when (val r = graph.remoteTestSession.enableByOwner()) {
+            is io.github.zawa356.romlogger.core.remote.RemoteTestSession.EnableResult.Enabled -> "遠隔試験を開始しました（この記録のみ、最大 60 分）"
+            is io.github.zawa356.romlogger.core.remote.RemoteTestSession.EnableResult.Refused -> "遠隔試験を開始できません: ${r.reason}"
+        }
+        _state.update { it.copy(message = msg, remoteRemainingMs = graph.remoteTestSession.remainingMs()) }
+    }
+
+    fun refreshServerState() = _state.update { it.copy(serverConfigured = graph.connectionScope() != null) }
+
+    private fun onObservation(o: RawObservation, ids: List<String>, byId: Map<String, FieldSsmVocabulary.Mapping>) {
         val values = o.values.associateBy { it.parameterId }
         val missing = o.missing.associateBy { it.parameterId }
         _state.update { s ->
-            s.copy(values = s.selected.map { id ->
-                val p = byId[id]
-                FieldValue(p?.name ?: id, p?.primaryUnit ?: "", values[id]?.value, if (id in values) null else missing[id]?.reason ?: "未取得")
+            if (s.selected != ids) s else s.copy(values = ids.map { id ->
+                val m = byId[id]
+                FieldValue(m?.standard?.name ?: id, m?.unit ?: "", values[id]?.value, if (id in values) null else missing[id]?.reason ?: "未取得")
             })
         }
     }
@@ -240,6 +307,10 @@ class FieldTestController(private val graph: AppGraph) {
     @Synchronized
     fun stop(reason: String? = null) {
         arming.disarm()
+        authorization = null
+        graph.remoteTestSession.end()
+        graph.externalSourceBindings = null
+        syncJob?.cancel(); syncJob = null
         val wasRunning = source != null
         source = null
         watch?.cancel(); watch = null
@@ -263,6 +334,7 @@ class FieldTestController(private val graph: AppGraph) {
 
     companion object {
         const val PROFILE_ID = "field-ssm-test"
+        private const val SYNC_INTERVAL_MS = 2_000L
         private val STOP_ON = setOf(SourceStatus.ERROR, SourceStatus.UNAVAILABLE, SourceStatus.UNSUPPORTED, SourceStatus.PERMISSION_DENIED)
 
         @Volatile private var instance: FieldTestController? = null

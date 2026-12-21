@@ -70,10 +70,17 @@ class FieldTestActivity : ComponentActivity() {
         setContent {
             MaterialTheme {
                 Surface(Modifier.fillMaxSize()) {
-                    FieldScreen(controller, onPick = { pickDefinition.launch(arrayOf("text/xml", "application/xml", "*/*")) })
+                    FieldScreen(controller, onPick = { pickDefinition.launch(arrayOf("text/xml", "application/xml", "*/*")) },
+                        // Internal start of the standard screen (not exported in this build) for settings/enrollment.
+                        onOpenSettings = { startActivity(Intent(this, io.github.zawa356.romlogger.MainActivity::class.java)) })
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        controller.refreshServerState()
     }
 
     /** Review P2-3: no background vehicle reads without the screen (Home / screen off stops the session). */
@@ -90,7 +97,7 @@ class FieldTestActivity : ComponentActivity() {
 }
 
 @Composable
-private fun FieldScreen(c: FieldTestController, onPick: () -> Unit) {
+private fun FieldScreen(c: FieldTestController, onPick: () -> Unit, onOpenSettings: () -> Unit) {
     val s by c.state.collectAsState()
     var filter by remember { mutableStateOf("") }
     // Fixed header (banner, start/stop, state, values) so the controls stay visible on a
@@ -110,14 +117,16 @@ private fun FieldScreen(c: FieldTestController, onPick: () -> Unit) {
         }
         HorizontalDivider()
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("build ${BuildConfig.VERSION_NAME} / ${BuildConfig.SOURCE_SHA.take(12)} — Server 接続なし・遠隔変更なし・ローカル記録のみ",
+            Text("build ${BuildConfig.VERSION_NAME} / ${BuildConfig.SOURCE_SHA.take(12)} — " +
+                if (s.serverConfigured) "Server 登録済み（送信あり）" else "Server 未登録（ローカル記録のみ）",
                 style = MaterialTheme.typography.bodySmall)
+
 
             Text("1. アダプター", fontWeight = FontWeight.Bold)
             Button(onClick = c::checkAdapter, enabled = !s.running && !s.busy) { Text("アダプター確認") }
             Text(s.adapterLine)
 
-            Text("2. 定義ファイルと項目（最大 ${FieldVehicleLimits.MAX_PARAMETERS} 項目、SSM 標準パラメータのみ）", fontWeight = FontWeight.Bold)
+            Text("2. 定義ファイルと項目（最大 ${FieldVehicleLimits.MAX_PARAMETERS} 項目。標準項目に名称・単位で一意に対応した SSM パラメータのみ）", fontWeight = FontWeight.Bold)
             Button(onClick = onPick, enabled = !s.running && !s.busy) { Text("定義XMLを選択") }
             Text(s.definitionLine)
             if (s.params.isNotEmpty()) {
@@ -125,7 +134,7 @@ private fun FieldScreen(c: FieldTestController, onPick: () -> Unit) {
                     enabled = !s.running, modifier = Modifier.fillMaxWidth())
                 val shown = s.params.filter { filter.isBlank() || it.id.contains(filter, true) || it.name.contains(filter, true) }.take(40)
                 shown.forEach { p ->
-                    CheckRow("${p.id}  ${p.name}${if (p.unit.isNotBlank()) " [${p.unit}]" else ""}", p.id in s.selected, !s.running) { c.toggleParam(p.id) }
+                    CheckRow("${p.name} [${p.unit}]  ← ${p.source}", p.id in s.selected, !s.running) { c.toggleParam(p.id) }
                 }
                 Text("選択中: ${s.selected.joinToString().ifEmpty { "なし" }}")
             }
@@ -135,6 +144,14 @@ private fun FieldScreen(c: FieldTestController, onPick: () -> Unit) {
             CheckRow("所有者が立ち会っている", s.ownerPresent, !s.running) { c.setChecks(owner = !s.ownerPresent) }
             CheckRow("他の診断ツールを同時に接続していない", s.noOtherTool, !s.running) { c.setChecks(noTool = !s.noOtherTool) }
             CheckRow("表示されたアダプターが対象と一致する", s.adapterMatches, !s.running && s.firmware != null) { c.setChecks(adapter = !s.adapterMatches) }
+
+            Text("4. 遠隔計測変更（任意・記録中のみ・この記録だけ最大 60 分）", fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Button(onClick = { c.setRemoteTest(true) }, enabled = s.running && s.serverConfigured && s.remoteRemainingMs == null) { Text("遠隔試験を開始") }
+                Button(onClick = { c.setRemoteTest(false) }, enabled = s.remoteRemainingMs != null) { Text("遠隔試験を終了") }
+                Text(s.remoteRemainingMs?.let { "遠隔試験中 残り ${it / 60_000} 分" } ?: "遠隔試験 OFF", style = MaterialTheme.typography.bodySmall)
+            }
+            Button(onClick = onOpenSettings, enabled = !s.running) { Text("設定・Server 登録を開く") }
         }
     }
 }

@@ -217,8 +217,20 @@ class AppGraph(context: Context) {
      * [RemoteCommandPolicy.REMOTE_TEST_SESSION_ALLOWED] (none of the standard builds) can enable
      * it, from the device UI, for the current run only.
      */
+    /** Server wire extensions: M3 (Server #147, Wire v1.3) in the Field Test build, LEGACY otherwise. */
+    private val contractFeatures =
+        if (VariantPolicy.REMOTE_CONTRACT_M3) io.github.zawa356.romlogger.core.remote.RemoteContractFeatures.M3
+        else RemoteCommandPolicy.CONTRACT_FEATURES
+
+    /**
+     * Set only by the fieldTest build's vehicle session while it runs (S4-B): source bindings for a
+     * remote profile switch. Null in standard builds (nothing sets it there).
+     */
+    @Volatile var externalSourceBindings: ((MeasurementProfile, ProfileRevision) -> List<SourceBinding>)? = null
+
     val remoteTestSession: RemoteTestSession by lazy {
-        RemoteTestSession(RemoteCommandPolicy.REMOTE_TEST_SESSION_ALLOWED, SystemClock::nowMs, {
+        // S4-B: true only in the integrated Field Test build (VariantPolicy of src/fieldTest).
+        RemoteTestSession(RemoteCommandPolicy.REMOTE_TEST_SESSION_ALLOWED || VariantPolicy.REMOTE_TEST_SESSION_ALLOWED, SystemClock::nowMs, {
             session.snapshot.value.let { if (it.loggerState == io.github.zawa356.romlogger.core.acquisition.LoggerState.LOGGING) it.runId else null }
         })
     }
@@ -238,10 +250,11 @@ class AppGraph(context: Context) {
             translator = MeasurementPlanTranslator(StandardParameterCatalog),
             revisions = revisionFactory,
             definitionFingerprint = { definitionFingerprint },
-            bindings = { p, r -> sourcesFor(r, p) },
+            // A field vehicle session supplies its own (definition-bound) ECU source; else the product sources.
+            bindings = { p, r -> externalSourceBindings?.invoke(p, r) ?: sourcesFor(r, p) },
             scope = { settings.settings.value.let { it.deviceId to it.vehicleId } },
-            measuredSourcesBound = { effectiveAcquisitionMode() != AcquisitionMode.MOCK },
-            features = RemoteCommandPolicy.CONTRACT_FEATURES,
+            measuredSourcesBound = { externalSourceBindings != null || effectiveAcquisitionMode() != AcquisitionMode.MOCK },
+            features = contractFeatures,
         )
     }
 
@@ -265,7 +278,7 @@ class AppGraph(context: Context) {
             },
             enabled = { RemoteCommandPolicy.CLAIM_RECONCILE_ENABLED || remotePlan.remoteTrafficAllowed() },
             // Server #144-#146 extensions stay off until the Server publishes the confirmed contract.
-            features = RemoteCommandPolicy.CONTRACT_FEATURES,
+            features = contractFeatures,
         )
     }
 

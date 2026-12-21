@@ -14,4 +14,10 @@ object VariantPolicy {
 
     /** This APK contains the S4-B field vehicle test path. Always false here. */
     const val FIELD_VEHICLE_PATH: Boolean = false
+
+    /** S5 owner-enabled remote measurement test session may be offered (device UI only, one run, max 60 min). */
+    const val REMOTE_TEST_SESSION_ALLOWED: Boolean = false
+
+    /** Use the Server Wire v1.3 contract features (RomRaiderServer #147). */
+    const val REMOTE_CONTRACT_M3: Boolean = false
 }

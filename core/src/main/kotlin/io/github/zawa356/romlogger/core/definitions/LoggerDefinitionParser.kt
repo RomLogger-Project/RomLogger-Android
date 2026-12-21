@@ -19,11 +19,15 @@ class DefinitionParseException(message: String, cause: Throwable? = null) : Exce
 
 data class DefinitionLimits(
     val maxBytes: Int = 8 * 1024 * 1024,
-    val maxParameters: Int = 5000,
+    val maxParameters: Int = 20000,
     val maxConversionsPerParameter: Int = 16,
     val maxAddressesPerParameter: Int = 16,
-    val maxEcuIdsPerParameter: Int = 2000,
+    val maxEcuIdsPerParameter: Int = 10000,
     val maxTextLength: Int = 512,
+    /** `<ecu id="...">` lists of real RomRaider definitions are long (many ROM IDs per entry). */
+    val maxEcuIdListLength: Int = 256 * 1024,
+    /** `expr` of conversions; `desc` and other free text are truncated, not rejected. */
+    val maxExpressionLength: Int = 4096,
 )
 
 /**
@@ -51,12 +55,12 @@ class LoggerDefinitionParser(private val limits: DefinitionLimits = DefinitionLi
     fun parse(input: InputStream): LoggerDefinition {
         val bytes = readLimited(input)
         val fingerprint = sha256Hex(bytes)
-        precheck(bytes)
+        val sanitized = precheck(bytes)
         val doc = try {
             val builder = newFactory().newDocumentBuilder()
             builder.setEntityResolver(EntityResolver { _, _ -> throw SAXException("external entities are not allowed") })
             builder.setErrorHandler(StrictErrorHandler)
-            builder.parse(InputSource(ByteArrayInputStream(bytes)))
+            builder.parse(InputSource(ByteArrayInputStream(sanitized)))
         } catch (e: SAXException) {
             throw DefinitionParseException("malformed or unsafe XML: ${e.message}", e)
         } catch (e: ParserConfigurationException) {
@@ -87,7 +91,13 @@ class LoggerDefinitionParser(private val limits: DefinitionLimits = DefinitionLi
         return out.toByteArray()
     }
 
-    private fun precheck(bytes: ByteArray) {
+    /**
+     * Returns the bytes to parse. RomRaider logger definitions start with
+     * `<!DOCTYPE logger SYSTEM "logger.dtd">`: exactly one such simple external DOCTYPE (no
+     * internal subset) is blanked out (same length, the fingerprint stays over the original);
+     * any other DOCTYPE and every ENTITY declaration is still rejected. The DTD is never read.
+     */
+    private fun precheck(bytes: ByteArray): ByteArray {
         var start = 0
         if (bytes.size >= 2 && ((bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) ||
                 (bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()))) {
@@ -100,12 +110,24 @@ class LoggerDefinitionParser(private val limits: DefinitionLimits = DefinitionLi
         }
         // ASCII-compatible scan: a DOCTYPE/ENTITY declaration has the same bytes in UTF-8.
         val text = String(bytes, Charsets.ISO_8859_1)
-        if (DECL_RE.containsMatchIn(text)) throw DefinitionParseException("DOCTYPE/ENTITY declarations are not allowed")
+        if (ENTITY_RE.containsMatchIn(text)) throw DefinitionParseException("ENTITY declarations are not allowed")
         val xmlDecl = XML_DECL_RE.find(text)
         if (xmlDecl != null) {
             val enc = ENCODING_RE.find(xmlDecl.value)?.groupValues?.get(1)?.uppercase()
             if (enc != null && enc !in ALLOWED_ENCODINGS) throw DefinitionParseException("unsupported encoding $enc")
         }
+        val decls = DOCTYPE_RE.findAll(text).toList()
+        if (decls.isEmpty()) return bytes
+        val simple = SIMPLE_DOCTYPE_RE.find(text, decls[0].range.first)
+        if (decls.size != 1 || simple == null || simple.range.first != decls[0].range.first) {
+            throw DefinitionParseException("DOCTYPE is not allowed (only <!DOCTYPE logger SYSTEM \"...\"> is accepted)")
+        }
+        // The DOCTYPE must come before the root element.
+        val root = text.indexOf("<logger")
+        if (root in 0 until simple.range.first) throw DefinitionParseException("DOCTYPE after the root element")
+        val out = bytes.copyOf()
+        for (i in simple.range) out[i] = ' '.code.toByte()
+        return out
     }
 
     private fun newFactory(): DocumentBuilderFactory {
@@ -145,25 +167,28 @@ class LoggerDefinitionParser(private val limits: DefinitionLimits = DefinitionLi
     private fun build(root: Element, fingerprint: String): LoggerDefinition {
         val protocols = ArrayList<DefinedProtocol>()
         val params = ArrayList<DefinedParameter>()
+        var skipped = 0
         for (protocolsEl in children(root, "protocols")) {
             for (p in children(protocolsEl, "protocol")) {
                 val pid = requiredAttr(p, "id")
                 if (protocols.any { it.id == pid }) throw DefinitionParseException("duplicate protocol $pid")
                 val seen = HashSet<String>()
                 var count = 0
+                // One unusable entry (unknown attribute shape, limits) must not make the owner's
+                // whole definition unusable: it is skipped and counted; structure errors stay fatal.
                 for (container in children(p, "parameters")) for (el in children(container, "parameter")) {
-                    params += parameter(el, pid, DefinedParameterKind.STANDARD, seen); count++
-                    checkCount(params.size)
+                    try { params += parameter(el, pid, DefinedParameterKind.STANDARD, seen); count++ } catch (e: DefinitionParseException) { skipped++ }
+                    checkCount(params.size + skipped)
                 }
                 for (container in children(p, "ecuparams")) for (el in children(container, "ecuparam")) {
-                    params += parameter(el, pid, DefinedParameterKind.ECU_SPECIFIC, seen); count++
-                    checkCount(params.size)
+                    try { params += parameter(el, pid, DefinedParameterKind.ECU_SPECIFIC, seen); count++ } catch (e: DefinitionParseException) { skipped++ }
+                    checkCount(params.size + skipped)
                 }
                 protocols += DefinedProtocol(pid, count)
             }
         }
         if (protocols.isEmpty()) throw DefinitionParseException("no <protocol> found")
-        return LoggerDefinition(fingerprint, optAttr(root, "version"), protocols, params)
+        return LoggerDefinition(fingerprint, optAttr(root, "version"), protocols, params, skipped)
     }
 
     private fun checkCount(n: Int) {
@@ -175,7 +200,7 @@ class LoggerDefinitionParser(private val limits: DefinitionLimits = DefinitionLi
         if (!ID_RE.matches(id)) throw DefinitionParseException("invalid parameter id")
         if (!seen.add(id)) throw DefinitionParseException("duplicate parameter id $id in $protocolId")
         val name = requiredAttr(el, "name")
-        val desc = optAttr(el, "desc")
+        val desc = textAttr(el, "desc")
 
         val addresses = ArrayList<DefinedAddress>()
         val ecuAddresses = LinkedHashMap<String, List<DefinedAddress>>()
@@ -183,7 +208,7 @@ class LoggerDefinitionParser(private val limits: DefinitionLimits = DefinitionLi
             for (a in children(el, "address")) addresses += address(a, id)
         } else {
             for (ecu in children(el, "ecu")) {
-                val ids = requiredAttr(ecu, "id").split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                val ids = (optAttr(ecu, "id", limits.maxEcuIdListLength) ?: "").split(',').map { it.trim() }.filter { it.isNotEmpty() }
                 if (ids.isEmpty()) throw DefinitionParseException("empty ecu id list in $id")
                 val addrs = children(ecu, "address").map { address(it, id) }
                 if (addrs.isEmpty()) throw DefinitionParseException("ecu entry without address in $id")
@@ -238,12 +263,13 @@ class LoggerDefinitionParser(private val limits: DefinitionLimits = DefinitionLi
 
     private fun conversion(el: Element, id: String): DefinedConversion {
         val units = optAttr(el, "units") ?: ""
-        val expr = requiredAttr(el, "expr")
+        val expr = optAttr(el, "expr", limits.maxExpressionLength)?.takeIf { it.isNotBlank() }
+            ?: throw DefinitionParseException("<conversion> missing attribute expr")
         return DefinedConversion(
             units = units,
             expressionText = expr,
             expression = ConversionExpression.parseOrNull(expr),
-            format = optAttr(el, "format"),
+            format = textAttr(el, "format"),
             storageType = optAttr(el, "storagetype"),
             endian = optAttr(el, "endian"),
         )
@@ -259,19 +285,25 @@ class LoggerDefinitionParser(private val limits: DefinitionLimits = DefinitionLi
         return out
     }
 
-    private fun optAttr(el: Element, name: String): String? {
+    private fun optAttr(el: Element, name: String, max: Int = limits.maxTextLength): String? {
         if (!el.hasAttribute(name)) return null
         val v = el.getAttribute(name)
-        if (v.length > limits.maxTextLength) throw DefinitionParseException("attribute $name too long")
+        if (v.length > max) throw DefinitionParseException("attribute $name too long")
         return v
     }
+
+    /** Free text (description, display format): truncated instead of rejected. */
+    private fun textAttr(el: Element, name: String): String? =
+        if (!el.hasAttribute(name)) null else el.getAttribute(name).take(limits.maxTextLength)
 
     private fun requiredAttr(el: Element, name: String): String =
         optAttr(el, name)?.takeIf { it.isNotBlank() }
             ?: throw DefinitionParseException("<${el.tagName}> missing attribute $name")
 
     companion object {
-        private val DECL_RE = Regex("<!\\s*(DOCTYPE|ENTITY)", RegexOption.IGNORE_CASE)
+        private val ENTITY_RE = Regex("<!\\s*ENTITY", RegexOption.IGNORE_CASE)
+        private val DOCTYPE_RE = Regex("<!\\s*DOCTYPE", RegexOption.IGNORE_CASE)
+        private val SIMPLE_DOCTYPE_RE = Regex("<!DOCTYPE\\s+logger(\\s+SYSTEM\\s+\"[^\"<>\\[\\]]{0,256}\"|\\s+PUBLIC\\s+\"[^\"<>\\[\\]]{0,256}\"\\s+\"[^\"<>\\[\\]]{0,256}\")?\\s*>")
         private val XML_DECL_RE = Regex("^(?:\u00EF\u00BB\u00BF)?\\s*<\\?xml[^>]*\\?>")
         private val ENCODING_RE = Regex("encoding\\s*=\\s*[\"']([A-Za-z0-9._-]+)[\"']")
         private val ALLOWED_ENCODINGS = setOf("UTF-8", "UTF8", "US-ASCII", "ASCII")
