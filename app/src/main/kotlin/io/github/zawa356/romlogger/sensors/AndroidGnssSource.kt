@@ -40,7 +40,7 @@ import kotlinx.coroutines.flow.asStateFlow
  *   device clock against it is out of scope (wire v1) and a clock-quality event is not agreed yet.
  * - Never throws into the caller: missing permission -> PERMISSION_DENIED, missing or
  *   disabled provider -> UNAVAILABLE. ECU logging is never blocked by this source.
- *
+ */
 class AndroidGnssSource(
     context: Context,
     private val clock: Clock = SystemClock,
