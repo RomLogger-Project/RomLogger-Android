@@ -71,6 +71,18 @@ class GnssUploadGate(
 
     fun <T> withSendPermit(block: (gnssAllowed: Boolean) -> T): T = lock.withLock { block(allowsGnss()) }
 
+    /**
+     * Issue #31(2): an OFF was tapped but its [commit] has not reached the spool yet, so pending
+     * GNSS still fills the candidate batches and holds back IMU/ECU. Called by the sender (holding
+     * no send in flight) to withhold pending GNSS now instead of waiting. Same spool transition the
+     * commit makes (idempotent; persisting stays with [commit]); does nothing once ON is requested.
+     * Returns true when the spool changed (the sender then rebuilds its batch).
+     */
+    fun applyRequestedOff(): Boolean = lock.withLock {
+        if (_enabled.value || !spool.isGnssUploadEnabled()) return@withLock false
+        try { spool.setGnssUploadEnabled(false); true } catch (e: Exception) { false }
+    }
+
     /** [withheld]: pending GNSS observations moved to LOCAL_ONLY by this commit (count only). */
     data class CommitResult(val persisted: Boolean, val withheld: Int)
 }

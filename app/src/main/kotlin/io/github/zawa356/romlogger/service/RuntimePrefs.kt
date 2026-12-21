@@ -35,7 +35,8 @@ class RuntimePrefs(context: Context) {
      * Returns false if it was not written. Called through GnssUploadGate only.
      */
     fun commitGnssUpload(enabled: Boolean): Boolean {
-        val ok = prefs.edit().putBoolean(KEY_GNSS_UPLOAD, enabled).commit()
+        // Issue #31(1): a failed OFF would read as ON after a restart; retry before reporting it.
+        val ok = commitWithRetry { prefs.edit().putBoolean(KEY_GNSS_UPLOAD, enabled).commit() }
         _gnssUpload.value = enabled
         return ok
     }
@@ -54,6 +55,17 @@ class RuntimePrefs(context: Context) {
         set(value) { prefs.edit().putBoolean(KEY_USB_STARTED_RUN, value).apply() }
 
     companion object {
+        /** Attempts for a durable write before it is reported as failed (Issue #31). */
+        const val COMMIT_ATTEMPTS = 3
+
+        /** Pure retry loop (unit-tested): true as soon as one write reports success. */
+        internal fun commitWithRetry(attempts: Int = COMMIT_ATTEMPTS, write: () -> Boolean): Boolean {
+            repeat(attempts.coerceAtLeast(1)) {
+                if (runCatching(write).getOrDefault(false)) return true
+            }
+            return false
+        }
+
         const val FILE = "runtime_prefs"
         private const val KEY_USB_AUTO_START = "usb_auto_start"
         private const val KEY_PERMISSIONS_ASKED = "permissions_asked"
