@@ -107,6 +107,10 @@ else
     kind != "" && /:exported\(0x01010010\)=/ { if ($0 ~ /=(true|0xffffffff)/) isexp=1 }
     END { flush() }')
   rec field_exported_components INFO "$(echo "${exported:-none}" | tr '\n' ' ')"
+  # Review P2-1: only the field launcher may be exported (MainActivity must not be startable from outside).
+  extra=$(echo "$exported" | grep -v '^$' | grep -vE ":${FIELD_ACT//./\\.}\$|:androidx\\." || true)
+  if [ -n "$extra" ]; then pending field_only_launcher_exported "unexpected exported: $(echo "$extra" | tr '\n' ' ')"
+  else rec field_only_launcher_exported PASS "only FieldTestActivity (+androidx library components)"; fi
   if [ -n "${EXPECT_SOURCE_SHA:-}" ]; then
     if dexbytes_have "$FIELD" "$EXPECT_SOURCE_SHA"; then rec field_source_sha INFO "BuildConfig.SOURCE_SHA contains $EXPECT_SOURCE_SHA"
     else rec field_source_sha INFO "BuildConfig.SOURCE_SHA != $EXPECT_SOURCE_SHA (gradle reads GITHUB_SHA; on pull_request that is the merge commit)"; fi

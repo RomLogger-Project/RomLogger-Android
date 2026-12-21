@@ -191,6 +191,18 @@ class FieldVehicleTestTest {
         assertTrue(SsmProtocol.MAX_ADDRESS > 0)
     }
 
+    @Test fun revokedAuthorizationBlocksFurtherWritesOnAnOpenTransport() {
+        val a = auth()
+        val d = vehicle()
+        val t = FieldVehicleTransportFactory(a, clock) { d }.open()
+        arming.disarm()
+        val before = d.lines.count { it.startsWith("att") }
+        val init = byteArrayOf(0x80.toByte(), 0x10, 0xF0.toByte(), 0x01, 0xBF.toByte(), 0x40)
+        assertFailsWith<IOException> { t.write(init, 100) }
+        assertEquals(before, d.lines.count { it.startsWith("att") })
+        t.close()
+    }
+
     @Test fun adapterOnlyPathKeepsTheS3Pin16Rule() {
         val s = OpenPortSession(vehicle(12_600), clock)
         assertFailsWith<IOException> { s.openSsmTransport() }

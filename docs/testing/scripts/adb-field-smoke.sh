@@ -54,10 +54,18 @@ if [ -z "${FIELD_STAGE:-}" ]; then
   fi
 fi
 record stage INFO "$FIELD_STAGE"
-case "$(sh_adb getprop ro.kernel.qemu)$(sh_adb getprop ro.boot.qemu)$(adb get-serialno 2>/dev/null)" in
-  1*|*emulator-*) ;;
-  *) record emulator_only FAIL "target is not an emulator; refusing to run"; exit 1;;
-esac
+# Emulator only (same guard as adb-lifecycle.sh): this script uninstalls apps.
+if [ -z "${ANDROID_SERIAL:-}" ]; then
+  emus=$(adb devices | awk 'NR>1 && $2=="device" && $1 ~ /^emulator-[0-9]+$/ {print $1}')
+  others=$(adb devices | awk 'NR>1 && $2=="device" && $1 !~ /^emulator-[0-9]+$/ {print $1}' | wc -l)
+  if [ "$(echo "$emus" | grep -c .)" != 1 ] || [ "$others" != 0 ]; then
+    record emulator_only FAIL "need exactly one emulator and no other device (set ANDROID_SERIAL=emulator-NNNN)"; exit 2
+  fi
+  export ANDROID_SERIAL=$emus
+fi
+case "$ANDROID_SERIAL" in emulator-[0-9]*) ;; *) record emulator_only FAIL "refusing non-emulator serial"; exit 2;; esac
+[ "$(sh_adb getprop ro.kernel.qemu)" = 1 ] || [ "$(sh_adb getprop ro.boot.qemu)" = 1 ] \
+  || { record emulator_only FAIL "ro.kernel.qemu/ro.boot.qemu != 1; refusing"; exit 2; }
 record device INFO "sdk=$(sh_adb getprop ro.build.version.sdk) abi=$(sh_adb getprop ro.product.cpu.abi)"
 
 # enabled_of <text>: "true"/"false" = enabled state of the control carrying the text.

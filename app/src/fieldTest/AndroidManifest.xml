@@ -7,7 +7,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
     <application>
-        <activity android:name=".MainActivity" tools:node="merge">
+        <!-- Not startable from other apps/adb in the field APK (review P2-1). -->
+        <activity android:name=".MainActivity" android:exported="false" tools:node="merge" tools:replace="android:exported">
             <intent-filter tools:node="removeAll" />
             <meta-data android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" tools:node="remove" />
         </activity>

@@ -76,6 +76,12 @@ class FieldTestActivity : ComponentActivity() {
         }
     }
 
+    /** Review P2-3: no background vehicle reads without the screen (Home / screen off stops the session). */
+    override fun onStop() {
+        if (!isChangingConfigurations && controller.state.value.running) controller.stop("画面が非表示になったため停止しました")
+        super.onStop()
+    }
+
     override fun onDestroy() {
         runCatching { unregisterReceiver(detach) }
         if (isFinishing) controller.stop("画面を閉じたため停止しました")

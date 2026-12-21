@@ -451,7 +451,7 @@ class OpenPortSession(
             throw e
         }
         link.discardKLineData()
-        return Transport()
+        return Transport(authorization)
     }
 
     /**
@@ -507,9 +507,13 @@ class OpenPortSession(
      * (checked again here) and returns after the adapter's `aro`; read() returns received
      * K-line bytes only (no loopback, no indications), 0 on timeout, -1 once disconnected.
      */
-    private inner class Transport : VehicleTransport {
+    private inner class Transport(
+        /** Field vehicle sessions only: once revoked (stop/detach/error) nothing more is sent. */
+        private val authorization: FieldVehicleAuthorization? = null,
+    ) : VehicleTransport {
         override fun write(bytes: ByteArray, timeoutMs: Int): Int {
             if (closed) throw IOException("session closed")
+            if (authorization?.isRevoked == true) throw IOException("field authorization revoked; not sent")
             SsmRequestAllowlist.check(bytes)?.let { throw IOException("refused: $it") }
             link.execute(OpenPortCommand.TransmitSsm(bytes))
             return bytes.size

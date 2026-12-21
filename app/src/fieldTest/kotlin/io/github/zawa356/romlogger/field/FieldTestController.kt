@@ -217,7 +217,10 @@ class FieldTestController(private val graph: AppGraph) {
         watch = scope.launch {
             ssm.state.collect { st ->
                 _state.update { it.copy(sourceLine = "${st.status}${st.detail?.let { d -> " — $d" } ?: ""}") }
-                if (st.status in STOP_ON) stop("異常のため停止しました: ${st.detail ?: st.status}")
+                if (st.status in STOP_ON) {
+                    val step = factory.lastFailedStep?.let { f -> "（失敗段階 $f）" } ?: ""
+                    stop("異常のため停止しました: ${st.detail ?: st.status}$step。再開には確認からやり直してください")
+                }
             }
         }
     }
