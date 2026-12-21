@@ -55,6 +55,8 @@ class VirtualObd2Ecu @JvmOverloads constructor(
     isoTp: IsoTpConfig = IsoTpConfig(fcPadding = true),
     /** Pad responses to 8 bytes (most CAN OBD ECUs do). */
     private val padResponses: Boolean = true,
+    /** True for an ECU on 29-bit identifiers (e.g. 0x18DA10F1 → 0x18DAF110, functional 0x18DB33F1). */
+    val extended: Boolean = false,
 ) : AutoCloseable {
 
     /** Do not answer anything (ECU off / wrong bus). */
@@ -69,6 +71,9 @@ class VirtualObd2Ecu @JvmOverloads constructor(
     /** Truncate the data of these mode 01 PIDs by one byte (decode error testing). */
     @Volatile var truncatedPids: Set<Int> = emptySet()
 
+    /** Mode 01 PIDs the bitmap announces but the ECU never answers (a misbehaving ECU). */
+    @Volatile var silentPids: Set<Int> = emptySet()
+
     /** Requests seen, payload hex, for assertions. */
     val requests: MutableList<ByteArray> = java.util.Collections.synchronizedList(mutableListOf())
 
@@ -78,7 +83,7 @@ class VirtualObd2Ecu @JvmOverloads constructor(
     @Volatile
     private var running = true
 
-    private val link = IsoTpLink(isoTp, clock, { port.send(CanFrame(responseId, false, it)) }, object : IsoTpListener {
+    private val link = IsoTpLink(isoTp, clock, { port.send(CanFrame(responseId, extended, it)) }, object : IsoTpListener {
         override fun onRxComplete(payload: ByteArray, paddingError: Boolean) = handle(payload, functional = false)
     })
 
@@ -92,7 +97,7 @@ class VirtualObd2Ecu @JvmOverloads constructor(
             while (running) {
                 val frame = port.poll(1_000L)
                 synchronized(lock) {
-                    if (frame != null && !frame.extended) {
+                    if (frame != null && frame.extended == extended) {
                         when (frame.id) {
                             physicalRequestId -> link.onFrame(frame.data)
                             functionalRequestId -> {
@@ -152,6 +157,7 @@ class VirtualObd2Ecu @JvmOverloads constructor(
             val data: ByteArray? = when {
                 Obd2Pids.isBitmapPid(pid) && (pid == 0 || pid in supported) -> Obd2Pids.encodeBitmap(pid, supported)
                 Obd2Pids.isBitmapPid(pid) -> null
+                pid in silentPids -> null
                 else -> profile.mode01[pid]?.let { if (pid in truncatedPids) it.copyOf(it.size - 1) else it }
             }
             if (data != null) {
