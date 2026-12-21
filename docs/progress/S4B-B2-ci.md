@@ -92,6 +92,7 @@ Release 公開・自動配備・Secrets 利用はない。fork PR でも secret 
 |---|---|---|---|---|---|
 | a43e7d1 | [50761355553](https://github.com/zawa356/RomLogger_AndroidApp/actions/runs/50761355553) | success | success | success | success |
 | 4c3e540 | [50763666128](https://github.com/zawa356/RomLogger_AndroidApp/actions/runs/50763666128) | success | success | success | success |
+| 8c740d2 | [50766386616](https://github.com/zawa356/RomLogger_AndroidApp/actions/runs/50766386616) | success | success | success | success |
 
 【CI確認】4c3e540（stage=pre-b1）:
 - artifact `romlogger-field-skeleton-apk-4c3e540d04986984e6c9559310714d6bd6b35c48`（B1 未統合のため skeleton 名。実車経路なし）
@@ -100,7 +101,7 @@ Release 公開・自動配備・Secrets 利用はない。fork PR でも secret 
 - emulator（API 33）: 通常版 install→起動→run-as でマーカー書込み→field 版を共存 install→両パッケージ存在・マーカーと firstInstallTime 不変→通常版再起動・マーカー保持・両パッケージ crash なし = PASS。FieldTestActivity の UI 7 項目は NOT_RUN（pre-b1）。実車/USB は NOT_RUN
 - 既存 build / emulator-smoke は従来どおり success（検査の変更なし）
 
-4c3e540 の後、exported コンポーネント一覧の抽出（aapt2 の属性名表記に合わせる）と、facts の「vehicle_send_gate」欄に field gate ではなく既存 check-vehicle-gate.sh の結果を出すよう修正（最終 run は下記）。
+4c3e540 の後、exported コンポーネント一覧の抽出（aapt2 の属性名表記に合わせる）と、facts の「vehicle_send_gate」欄に field gate ではなく既存 check-vehicle-gate.sh の結果を出すよう修正。【CI確認】8c740d2: artifact `romlogger-field-skeleton-apk-8c740d2b4a41a77c4d44d8110242de6731f48d2c`、sha256 `e4f707d0…13c7a3`、証明書 SHA-256 `c58d5a9a…81ee8eec`（4c3e540 の run と異なる = run 間で debug 鍵が変わることを実測）。exported: MainActivity、WorkManager の SystemJobService / DiagnosticsReceiver、ProfileInstallReceiver（後 3 つは AndroidX 既定、権限保護付き）。B1 統合後は MainActivity の exported/ランチャー除去を確認すること。
 
 ## 8. 残課題
 
