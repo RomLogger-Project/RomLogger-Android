@@ -7,6 +7,10 @@
 
 - [2026-12-20_LAB_shared_vm_setup.md](2026-12-20_LAB_shared_vm_setup.md) — 共通Linux Labの環境整備・合成結合検証（Remote Controlの明示指示時のみ実行）。
 
+- [2026-12-20_S3_hardware_parallel.md](2026-12-20_S3_hardware_parallel.md) — Sprint 3 車両未接続のOpenPort・Lab結合検証。
+- [2026-12-20_pairing_enrollment.md](2026-12-20_pairing_enrollment.md) — 端末ペアリング登録。
+- [2026-12-21_S4_cloud_preflight.md](2026-12-21_S4_cloud_preflight.md) — Sprint 4 前半: 実機操作なしの先行開発、隔離合成検証、受入候補APKと後半手順。
+
 - ファイル名: YYYY-MM-DD_<段階>_<作業>.md
 - 各指示書に対象Issue、基準・前提、作業範囲、非対象、受入条件、具体的な終了条件、試験と報告方法を明記する。
 - 原則としてレビュー済みmainから取得し、チャットではリポジトリ名と指示書パスを渡す。旧指示書は削除せず、後継指示書やPRで履歴を残す。

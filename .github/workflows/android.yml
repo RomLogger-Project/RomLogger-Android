@@ -24,7 +24,10 @@ jobs:
   build:
     # Synthetic inputs only. No vehicle, home network, secrets or signing keys.
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 45
+    env:
+      # Old version for the update test: main at the S4 instructions' issue (Sprint 3 + #33).
+      UPGRADE_BASELINE_SHA: 6c20fa02968e7082a7cf9d1bb24bdf24f210cb42
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -36,6 +39,11 @@ jobs:
         uses: gradle/actions/wrapper-validation@v4
       - name: Network security config guard (release system CA only, debug user CA)
         run: docs/testing/scripts/check-network-security-config.sh
+      - name: Vehicle send gate guard (source level, product app has no adapter path)
+        run: |
+          out=$(docs/testing/scripts/check-vehicle-gate.sh) || { echo "$out"; exit 1; }
+          echo "$out"
+          echo "VEHICLE_GATE_STATUS=$(echo "$out" | sed -n 's/^vehicle_send_gate=//p' | tail -1)" >> "$GITHUB_ENV"
       - name: Core unit tests (pure JVM)
         run: ./gradlew --no-daemon :core:test
       - name: App unit tests (Robolectric)
@@ -44,38 +52,57 @@ jobs:
         run: ./gradlew --no-daemon :app:lintDebug
       - name: Assemble debug APK
         run: ./gradlew --no-daemon :app:assembleDebug
-      - name: APK facts
-        if: always()
+      - name: Assemble release APK (unsigned; no release signing key exists)
+        run: ./gradlew --no-daemon :app:assembleRelease
+      - name: Assemble baseline debug APK (old version for the in-job update test)
+        id: baseline
+        continue-on-error: true  # update test then reports NOT_RUN; never hides candidate failures
+        # Same job = same throwaway debug key, so `adb install -r` baseline -> candidate is a real
+        # in-place update. APKs from different CI runs are NOT update-compatible.
+        env:
+          BASELINE_SHA: ${{ env.UPGRADE_BASELINE_SHA }}
         run: |
-          APK=$(ls app/build/outputs/apk/debug/*.apk 2>/dev/null | head -1 || true)
-          if [ -z "$APK" ]; then echo "no apk"; exit 0; fi
-          AAPT2=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)aapt2
-          APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner
+          git fetch --no-tags --depth=1 origin "$BASELINE_SHA"
+          git worktree add --detach "$RUNNER_TEMP/baseline" FETCH_HEAD
+          (cd "$RUNNER_TEMP/baseline" && ./gradlew --no-daemon :app:assembleDebug)
+          mkdir -p baseline-apk
+          cp "$RUNNER_TEMP"/baseline/app/build/outputs/apk/debug/*.apk baseline-apk/romlogger-baseline-${BASELINE_SHA:0:7}-debug.apk
+      - name: APK facts (sha256, signing, debuggable, network config, gate)
+        if: always()
+        env:
+          FACTS_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          DBG=$(ls app/build/outputs/apk/debug/*.apk 2>/dev/null | head -1 || true)
+          if [ -z "$DBG" ]; then echo "no debug apk"; exit 0; fi
+          mkdir -p facts
+          rc=0
+          docs/testing/scripts/apk-facts.sh "$DBG" debug facts || rc=1
+          REL=$(ls app/build/outputs/apk/release/*.apk 2>/dev/null | head -1 || true)
+          if [ -n "$REL" ]; then docs/testing/scripts/apk-facts.sh "$REL" release facts || rc=1; fi
+          BASE=$(ls baseline-apk/*.apk 2>/dev/null | head -1 || true)
+          if [ -n "$BASE" ]; then FACTS_HEAD="$UPGRADE_BASELINE_SHA" docs/testing/scripts/apk-facts.sh "$BASE" baseline facts || rc=1; fi
+          cert() { awk -F'\t' '$1=="cert_sha256"{print $2}' "facts/apk-facts-$1.tsv" 2>/dev/null; }
           {
-            echo "## Debug APK"
-            echo "- head: ${GITHUB_SHA}"
-            echo "- file: $(basename "$APK")"
-            echo "- size_bytes: $(stat -c %s "$APK")"
-            echo "- sha256: $(sha256sum "$APK" | cut -d' ' -f1)"
-            echo '```'
-            "$AAPT2" dump badging "$APK" | grep -E "^(package|sdkVersion|minSdkVersion|targetSdkVersion|native-code|uses-permission)" || true
-            "$APKSIGNER" verify --print-certs "$APK" 2>&1 | grep -E "certificate (DN|SHA-256)" || echo "apksigner: no certificate lines"
-            echo '```'
-            if ! "$AAPT2" dump badging "$APK" | grep -q "^native-code"; then
-              echo "- abi: no native code (Kotlin/JVM only), installs on any ABI"
-            fi
-            echo "- minSdk/targetSdk: see minSdkVersion (or sdkVersion) / targetSdkVersion above"
+            echo "# RomLogger CI APK facts"
             echo
-            echo "**Notes (debug build, not for distribution)**"
-            echo "- Signed with this runner's throwaway debug key. Another CI run may use a different key, so"
-            echo "  \`adb install -r\` of a newer artifact can fail with INSTALL_FAILED_UPDATE_INCOMPATIBLE."
-            echo "- Then the old app must be uninstalled first, which deletes its local data, including"
-            echo "  unsent (un-ACKed) records. Sync or export anything needed before reinstalling."
-            echo "- No release signing key exists in this repository. Not a release; synthetic test build only."
+            echo "- head (PR head or pushed commit): ${FACTS_HEAD}"
+            echo "- built commit (checkout HEAD): $(git rev-parse HEAD)"
+            echo "- workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} (attempt ${GITHUB_RUN_ATTEMPT})"
+            echo "- update baseline: ${UPGRADE_BASELINE_SHA}"
+            if [ -n "$BASE" ]; then
+              sha() { awk -F'\t' '$1=="sha256"{print $2}' "facts/apk-facts-$1.tsv" 2>/dev/null; }
+              [ "$(sha debug)" = "$(sha baseline)" ] && echo "- baseline APK is byte-identical to the candidate (no app change since the baseline; update test covers the install path only)"
+              if [ "$(cert debug)" = "$(cert baseline)" ]; then echo "- baseline and candidate signed by the same (this job's) debug key: yes"
+              else echo "- baseline and candidate signed by the same key: **NO**"; rc=1; fi
+            fi
+            echo "- vehicle send gate (source check): ${VEHICLE_GATE_STATUS:-not run}"
+            echo
+            for v in debug release baseline; do [ -f "facts/apk-facts-$v.md" ] && { cat "facts/apk-facts-$v.md"; echo; }; done
           } > apk-facts.md
-          cat apk-facts.md
           cat apk-facts.md >> "$GITHUB_STEP_SUMMARY"
-          cp apk-facts.md app/build/outputs/apk/debug/
+          cp apk-facts.md facts/*.tsv app/build/outputs/apk/debug/
+          [ -n "$REL" ] && cp apk-facts.md facts/apk-facts-release.tsv app/build/outputs/apk/release/
+          exit $rc
       - name: Upload debug APK
         if: success()
         uses: actions/upload-artifact@v4
@@ -83,6 +110,21 @@ jobs:
           name: romlogger-debug-apk-${{ github.sha }}
           path: app/build/outputs/apk/debug/
           retention-days: 30
+      - name: Upload baseline debug APK (update test input only)
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: romlogger-baseline-apk-${{ github.sha }}
+          path: baseline-apk/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload unsigned release APK (not installable; facts only, not a release)
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: romlogger-release-unsigned-${{ github.sha }}
+          path: app/build/outputs/apk/release/
+          retention-days: 14
       - name: Upload reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -115,6 +157,12 @@ jobs:
         with:
           name: romlogger-debug-apk-${{ github.sha }}
           path: apk
+      - name: Download baseline APK from build
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: romlogger-baseline-apk-${{ github.sha }}
+          path: baseline-apk
       - name: Check KVM
         id: kvm
         run: |
@@ -146,8 +194,15 @@ jobs:
           ls -l /dev/kvm
           mkdir -p "$ANDROID_AVD_HOME"
           echo "no" | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n smoke -k "$IMG" -d pixel_6 --force
+          # X10-like head unit: natural landscape 1280x720 @160dpi. The X10's real panel is not
+          # confirmed; this only exercises a wide landscape layout (S4-A4).
+          CFG="$ANDROID_AVD_HOME/smoke.avd/config.ini"
+          sed -i -E '/^(hw\.lcd\.(width|height|density)|hw\.initialOrientation|skin\.(name|path)|showDeviceFrame)=/d' "$CFG"
+          printf '%s\n' hw.lcd.width=1280 hw.lcd.height=720 hw.lcd.density=160 hw.initialOrientation=landscape \
+            skin.name=1280x720 skin.path=_no_skin showDeviceFrame=no >> "$CFG"
+          grep -E '^(hw\.lcd|hw\.initialOrientation|skin\.)' "$CFG"
           "$ANDROID_HOME/emulator/emulator" -list-avds | grep -qx smoke
-          echo "- system image: $IMG (install $((SECONDS - T0))s)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- system image: $IMG (install $((SECONDS - T0))s), display 1280x720 @160dpi landscape (X10-like, panel unconfirmed)" >> "$GITHUB_STEP_SUMMARY"
       - name: Boot emulator
         id: boot
         if: steps.kvm.outputs.available == 'true'
@@ -192,6 +247,22 @@ jobs:
             cat smoke-out/summary.md 2>/dev/null || echo "no summary"
           } >> "$GITHUB_STEP_SUMMARY"
           exit $rc
+      - name: Lifecycle (baseline -> candidate update, DB/settings kept, offline, process restart, pairing screen)
+        if: always() && steps.boot.outputs.ok == 'true'
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          APK=$(ls apk/*.apk | head -1)
+          BASE=$(ls baseline-apk/*.apk 2>/dev/null | head -1 || echo -)
+          SERIAL=$(adb devices | awk 'NR>1 && $2=="device" && $1 ~ /^emulator-/ {print $1}' | head -1)
+          T0=$SECONDS
+          rc=0
+          ANDROID_SERIAL="$SERIAL" bash docs/testing/scripts/adb-lifecycle.sh "$BASE" "$APK" lifecycle-out || rc=$?
+          {
+            echo "- lifecycle duration: $((SECONDS - T0))s, baseline: $(basename "$BASE"), candidate sha256: $(sha256sum "$APK" | cut -d' ' -f1)"
+            echo
+            cat lifecycle-out/summary.md 2>/dev/null || echo "no lifecycle summary"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
       - name: Upload smoke results (synthetic screenshots and logs)
         if: always() && steps.kvm.outputs.available == 'true'
         uses: actions/upload-artifact@v4
@@ -199,6 +270,7 @@ jobs:
           name: emulator-smoke-api${{ env.API }}-${{ github.sha }}
           path: |
             smoke-out/
+            lifecycle-out/
             emulator.log
             sdk-install.log
           if-no-files-found: ignore

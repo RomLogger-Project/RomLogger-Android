@@ -10,6 +10,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import io.github.zawa356.romlogger.core.acquisition.LatestValue
 import io.github.zawa356.romlogger.core.acquisition.LoggerState
+import io.github.zawa356.romlogger.core.acquisition.SourceState
+import io.github.zawa356.romlogger.core.acquisition.SourceStatus
 import io.github.zawa356.romlogger.core.config.display.BuiltInDisplayPresets
 import io.github.zawa356.romlogger.core.model.ChannelKind
 import io.github.zawa356.romlogger.core.model.ParamValue
@@ -19,6 +21,7 @@ import io.github.zawa356.romlogger.core.sync.SyncStatus
 import io.github.zawa356.romlogger.service.NoteLevel
 import io.github.zawa356.romlogger.service.RuntimeNote
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import androidx.compose.ui.test.onAllNodesWithText
 import org.junit.Rule
@@ -73,6 +76,24 @@ class RuntimeUiComposeTest {
         assertEquals(false, gnss)
     }
 
+    /** Issue #31(1): a failed OFF save says that a restart resumes sending (not hidden). */
+    @Test fun failedGnssOffSaveSaysRestartResumesSending() {
+        compose.setContent {
+            RomLoggerTheme { RuntimeSection(RuntimeUi(gnssUpload = false, gnssUploadFailed = true), RuntimeCallbacks()) }
+        }
+        compose.onNodeWithText("位置情報の送信OFFを保存できませんでした", substring = true).assertExists()
+        compose.onNodeWithText("再起動すると位置情報の送信が再開します", substring = true).assertExists()
+        compose.onAllNodes(isToggleable())[1].assertIsOff() // the switch shows the choice in effect now
+    }
+
+    @Test fun failedGnssOnSaveSaysRestartTurnsItOff() {
+        compose.setContent {
+            RomLoggerTheme { RuntimeSection(RuntimeUi(gnssUpload = true, gnssUploadFailed = true), RuntimeCallbacks()) }
+        }
+        compose.onNodeWithText("位置情報の送信ONを保存できませんでした", substring = true).assertExists()
+        compose.onNodeWithText("再起動すると前回保存された設定", substring = true).assertExists()
+    }
+
     @Test fun deviceSensorSwitchIsHiddenUnlessTheBuildAllowsIt() {
         compose.setContent { RomLoggerTheme { RuntimeSection(RuntimeUi(), RuntimeCallbacks()) } }
         compose.onNodeWithText("【debug】端末のGNSS/IMUを実測で記録").assertDoesNotExist()
@@ -125,5 +146,38 @@ class RuntimeUiComposeTest {
         compose.onNodeWithText("42").assertExists() // boost value (synthetic)
         // Widgets without a value show 未取得, never 0.
         assertTrue(compose.onAllNodesWithText("未取得").fetchSemanticsNodes().size >= 5)
+    }
+
+    /**
+     * S4-A2: the debug measured mode never looks like MOCK. ECU stays UNSUPPORTED (未取得),
+     * GNSS without a fix is 接続中, measured values carry 実測, a stale one is marked 古い.
+     */
+    @Test fun measuredModeMeterShowsNoSyntheticBadgeAndMarksStaleAndMissing() {
+        val now = 1_700_000_000_000L
+        val snapshot = MeterUiStateBuilder.emptySnapshot().copy(
+            loggerState = LoggerState.LOGGING,
+            latest = mapOf(
+                "imu.accel_x" to LatestValue(ParamValue("imu.accel_x", 0.5), ChannelKind.IMU, Provenance.MEASURED, now - 100),
+                "gnss.speed" to LatestValue(ParamValue("gnss.speed", 10.0), ChannelKind.GNSS, Provenance.MEASURED, now - 10_000),
+            ),
+            sources = mapOf(
+                ChannelKind.ECU to SourceState(SourceStatus.UNSUPPORTED, "real ECU not supported"),
+                ChannelKind.GNSS to SourceState(SourceStatus.CONNECTING, "waiting for fix"),
+                ChannelKind.IMU to SourceState(SourceStatus.RUNNING),
+            ),
+        )
+        val state = MeterUiStateBuilder.build(
+            snapshot, null, SyncStatus(SyncPhase.IDLE), BuiltInDisplayPresets.resolve("driving"), null, emptyList(), now,
+        )
+        assertFalse(state.anySynthetic)
+        compose.setContent { RomLoggerTheme { MeterScreen(state, onOpenSettings = {}) } }
+        compose.onNodeWithText("SYNTHETIC / 合成データ").assertDoesNotExist()
+        compose.onNodeWithText("合成").assertDoesNotExist()
+        compose.onNodeWithText("ECU:非対応").assertExists()
+        compose.onNodeWithText("GNSS:接続中").assertExists()
+        compose.onNodeWithText("IMU:取得中").assertExists()
+        assertTrue(compose.onAllNodesWithText("実測").fetchSemanticsNodes().isNotEmpty())
+        compose.onNodeWithText("古い", substring = true).assertExists() // GNSS speed 10 s old (stale after 3 s)
+        assertTrue(compose.onAllNodesWithText("未取得").fetchSemanticsNodes().isNotEmpty()) // ECU widgets, never 0
     }
 }

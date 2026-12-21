@@ -7,6 +7,8 @@ import io.github.zawa356.romlogger.core.sync.WireBatchResponse
 import io.github.zawa356.romlogger.core.sync.WireClaimRequest
 import io.github.zawa356.romlogger.core.sync.WireClaimResponse
 import io.github.zawa356.romlogger.core.sync.WireCommandLease
+import io.github.zawa356.romlogger.core.sync.WireErrorDetail
+import io.github.zawa356.romlogger.core.sync.WireErrorResponse
 import io.github.zawa356.romlogger.core.sync.WireProfileRevisionRequest
 import io.github.zawa356.romlogger.core.sync.WireProfileRevisionResponse
 import io.github.zawa356.romlogger.core.sync.WireReconcileRequest
@@ -36,6 +38,13 @@ class FakeCommandServer(var planRevisionId: String? = null) : AgentApi {
     var redeliverAlways = false
     var failReports = false
     var failReconcile = false
+    /** Forces the reconcile status (e.g. "action_required"); null = derived as before. */
+    var reconcileStatus: String? = null
+    /** wire v1.2: apply reports naming these profiles get 422 UNKNOWN_PROFILE_REVISION (not registered yet). */
+    val unregisteredProfiles = mutableSetOf<String>()
+    /** Every network call (stop-switch tests). */
+    val calls: Int get() = reconciles.size + claims.size + reports.size + rejectedReports
+    var rejectedReports = 0
 
     override fun putProfileRevision(req: WireProfileRevisionRequest): ApiResult<WireProfileRevisionResponse> = error("unused")
     override fun postBatch(req: WireBatchRequest): ApiResult<WireBatchResponse> = error("unused")
@@ -48,6 +57,7 @@ class FakeCommandServer(var planRevisionId: String? = null) : AgentApi {
         reconcileByRevision[req.clientStateRevision] = req
         reconciles += req
         val status = when {
+            reconcileStatus != null -> reconcileStatus!!
             req.localExecutionRecords.isNotEmpty() -> "action_required"
             else -> "aligned"
         }
@@ -70,6 +80,11 @@ class FakeCommandServer(var planRevisionId: String? = null) : AgentApi {
 
     override fun report(req: WireReportRequest): ApiResult<WireStatusResult> {
         if (failReports) return ApiResult.NetworkError("down")
+        if ((req.observedProfileRevisionId in unregisteredProfiles || "*" in unregisteredProfiles) && req.state in setOf("applied_unverified", "verified")) {
+            rejectedReports++
+            return ApiResult.HttpError(422, WireErrorResponse(null, WireErrorDetail("UNKNOWN_PROFILE_REVISION",
+                "Observed profile revision is not registered for this device", false)), null)
+        }
         val old = reportById[req.reportId]
         if (old != null) {
             return if (old == req) ApiResult.Ok(200, WireStatusResult("already_recorded"))

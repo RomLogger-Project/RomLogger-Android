@@ -247,9 +247,10 @@ class SyncEngine(
         val mapped = ArrayList<Pair<StoredRecord, WireRecord>>()
         val invalid = ArrayList<Pair<StoredRecord, String>>()
         val gnssAllowed = gnssGate.allowsGnss()
+        var gnssSkipped = false
         for (r in candidates.take(batchLimit)) {
             if (r.runId != runId) continue
-            if (!gnssAllowed && isGnssObservation(r)) continue // upload OFF: stays local (spool withholds it)
+            if (!gnssAllowed && isGnssObservation(r)) { gnssSkipped = true; continue } // upload OFF: stays local (spool withholds it)
             when (val m = WireMapper.toWire(r)) {
                 is WireMapper.Mapping.Mapped -> mapped += r to m.record
                 is WireMapper.Mapping.NotSendable -> Unit // never leaves the device
@@ -262,6 +263,8 @@ class SyncEngine(
             }
         }
         if (mapped.isEmpty()) {
+            // #31(2): a GNSS-only batch while an OFF is not yet applied must not hold back IMU/ECU.
+            if (invalid.isEmpty() && gnssSkipped && gnssGate.applyRequestedOff()) return Step.Continue(true)
             return if (invalid.isNotEmpty()) Step.Continue(true) else Step.Stop(idle(SyncCycleResult.NOTHING_TO_DO))
         }
 
@@ -426,6 +429,23 @@ class SyncEngine(
                         return Step.Continue(true)
                     }
                 }
+                if (code in PERMANENT_409) {
+                    if (!current(ctx)) return scopeChanged()
+                    // #36: a conflict the Server will repeat forever for these records. Isolate them
+                    // (kept locally, never deleted) instead of backing off, which would also stall
+                    // every other run. RUN_CONFLICT concerns the whole run, so the batch is isolated
+                    // as is; other codes concern a segment/profile, so bisect down to the records.
+                    if (code == "RUN_CONFLICT" || sent.size == 1) {
+                        spool.quarantine(sent.map { it.recordId }, "server 409 $code; kept locally", clock.nowMs())
+                        _status.value = _status.value.copy(lastError = "server 409 $code; ${sent.size} records isolated locally")
+                        return Step.Continue(true, keepError = true)
+                    }
+                    val half = sent.size / 2
+                    bisectQueue.addFirst(sent.subList(half, sent.size))
+                    bisectQueue.addFirst(sent.subList(0, half))
+                    _status.value = _status.value.copy(lastError = "409 $code; isolating conflicting records")
+                    return Step.Continue(true, keepError = true)
+                }
                 if (fromBisect) bisectQueue.addFirst(sent)
                 return Step.Stop(fail("server 409 $code; data kept", res.retryAfterSec, phase = SyncPhase.ERROR))
             }
@@ -557,5 +577,14 @@ class SyncEngine(
 
     private companion object {
         const val PLACEHOLDER_ID = "00000000-0000-4000-8000-000000000000"
+
+        /**
+         * Server b2c46fc `store.ingest_batch` 409 codes that never resolve by retrying the same
+         * records (wire v1 §2.3: keep the originals, do not overwrite). RECORD_ID/SEQUENCE
+         * conflicts normally name the record and are handled above; without a name they are
+         * bisected like the others. Unknown 409 codes keep the conservative backoff.
+         */
+        val PERMANENT_409 = setOf("RUN_CONFLICT", "PROFILE_SCOPE", "SEGMENT_CONFLICT", "SEGMENT_PROFILE_CONFLICT",
+            "RECORD_ID_CONFLICT", "SEQUENCE_CONFLICT")
     }
 }

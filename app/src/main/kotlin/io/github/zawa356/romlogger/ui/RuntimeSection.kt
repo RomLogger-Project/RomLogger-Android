@@ -88,7 +88,7 @@ fun RuntimeSection(ui: RuntimeUi, callbacks: RuntimeCallbacks, modifier: Modifie
             color = MeterColors.Dim, fontSize = 13.sp,
         )
         if (ui.gnssUploadPending) Text("切替を反映中…（通信中の送信の完了を待っています）", color = MeterColors.Caution)
-        if (ui.gnssUploadFailed) Text("位置情報の送信設定を保存できませんでした。もう一度切り替えてください。", color = MeterColors.Caution)
+        if (ui.gnssUploadFailed) Text(gnssUploadFailureText(ui.gnssUpload), color = MeterColors.Caution)
         if (ui.deviceSensorModeAvailable) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("【debug】端末のGNSS/IMUを実測で記録", color = MeterColors.Text, modifier = Modifier.weight(1f))
@@ -103,3 +103,15 @@ fun RuntimeSection(ui: RuntimeUi, callbacks: RuntimeCallbacks, modifier: Modifie
         }
     }
 }
+
+/**
+ * Issue #31(1): what a failed save means, without hiding that sending can resume.
+ * The choice applies in this process either way; only a restart reads the old saved value.
+ */
+internal fun gnssUploadFailureText(requestedOn: Boolean): String =
+    if (requestedOn) {
+        "位置情報の送信ONを保存できませんでした。今は送信しますが、アプリを再起動すると前回保存された設定（OFFの可能性があります）に戻ります。もう一度ONにしてください。"
+    } else {
+        "位置情報の送信OFFを保存できませんでした。今は送信しませんが、このままアプリを再起動すると" +
+            "位置情報の送信が再開します（OFFの間の記録は送信しません）。もう一度OFFにしてください。"
+    }

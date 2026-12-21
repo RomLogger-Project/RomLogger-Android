@@ -352,10 +352,45 @@ class SyncEngineTest {
         assertEquals(SyncState.ACKED, f.spool.stateOf(ev.recordId)) // events still progress
     }
 
+    @Test fun runConflictIsIsolatedWithoutStallingOtherRuns() {
+        // #36: a permanent 409 without record_id used to back off forever on the same run.
+        val foreign = f.newRun()
+        val bad = f.addEcu(foreign, 3)
+        f.server.foreignRuns += foreign.runId
+        val ok = f.newRun()
+        val good = f.addEcu(ok, 3)
+        val e = f.engine()
+        var backoffs = 0
+        repeat(20) { if (e.runOnce() == SyncCycleResult.BACKING_OFF) backoffs++ }
+        assertEquals(0, backoffs, "no backoff for a permanent conflict")
+        assertTrue(allAcked(good.map { it.recordId }))
+        assertTrue(bad.all { f.spool.stateOf(it.recordId) == SyncState.QUARANTINED }, "isolated, not deleted")
+        assertEquals(3, f.spool.records(foreign.runId, 100, -1).size)
+        val foreignPosts = f.server.requests.count { it.first.contains("telemetry/batches") && (it.second?.get("run_id") as? kotlinx.serialization.json.JsonPrimitive)?.content == foreign.runId }
+        assertEquals(1, foreignPosts, "no retry loop")
+        assertEquals(SyncCycleResult.NOTHING_TO_DO, e.runOnce())
+    }
+
+    @Test fun segmentProfileConflictIsolatesOnlyTheConflictingRecords() {
+        val run = f.newRun()
+        val good = f.addEcu(run, 4)
+        // A second segment the Server already binds to another profile.
+        val seg2 = uuid()
+        f.spool.saveSegment(io.github.zawa356.romlogger.core.model.SegmentInfo(seg2, run.runId, f.profile.profileRevisionId, f.clock.now))
+        f.server.segments[seg2] = run.runId to uuid()
+        val bad = List(2) { f.ecu(run).copy(segmentId = seg2) }.also { f.spool.append(it) }
+        val e = f.engine()
+        f.drain(e)
+        assertTrue(allAcked(good.map { it.recordId }))
+        assertTrue(bad.all { f.spool.stateOf(it.recordId) == SyncState.QUARANTINED })
+        assertEquals(2, f.spool.count(SyncState.QUARANTINED))
+    }
+
     @Test fun otherConflictErrorsAndBacksOff() {
         val run = f.newRun()
         f.addEcu(run, 1)
-        f.server.batchFaults += FakeAgentServer.Fault.Status(409, errorCode = "SEGMENT_PROFILE_CONFLICT")
+        // An unknown 409 code stays on the conservative side: keep data, back off.
+        f.server.batchFaults += FakeAgentServer.Fault.Status(409, errorCode = "SOME_FUTURE_CONFLICT")
         val e = f.engine()
         assertEquals(SyncCycleResult.BACKING_OFF, e.runOnce())
         assertEquals(SyncPhase.ERROR, e.status.value.phase)

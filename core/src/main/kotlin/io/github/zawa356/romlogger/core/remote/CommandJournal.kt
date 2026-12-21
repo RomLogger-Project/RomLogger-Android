@@ -211,9 +211,24 @@ class CommandJournal(private val db: SqlDriver, private val clock: Clock) {
         get() = meta(K_LAST_COMMAND)
         set(v) = setMeta(K_LAST_COMMAND, v)
 
+    /** Plan revision the Server expects (adopted from an `aligned` reconcile). Not proof of local application. */
     var currentPlanRevisionId: String?
         get() = meta(K_PLAN)
         set(v) = setMeta(K_PLAN, v)
+
+    /**
+     * Measurement plan revision this device actually applied and verified locally (S4-A3).
+     * Distinct from [currentPlanRevisionId]: the Server's reconcile reports the approved
+     * plan, which is not the same as what the logger runs (measurement_plan_v1.md §6).
+     */
+    var appliedPlanRevisionId: String?
+        get() = meta(K_APPLIED_PLAN)
+        set(v) = setMeta(K_APPLIED_PLAN, v)
+
+    /** `status` of the last acknowledged reconcile (`aligned`, `action_required`, `unknown`), or null. */
+    var lastReconcileStatus: String?
+        get() = meta(K_REC_STATUS)
+        set(v) = setMeta(K_REC_STATUS, v)
 
     fun reconcileSnapshot(): ReconcileSnapshot? {
         val rev = meta(K_REC_REV) ?: return null
@@ -272,6 +287,8 @@ class CommandJournal(private val db: SqlDriver, private val clock: Clock) {
         private const val K_REVISION = "client_state_revision"
         private const val K_LAST_COMMAND = "last_command_id"
         private const val K_PLAN = "current_plan_revision_id"
+        private const val K_APPLIED_PLAN = "applied_plan_revision_id"
+        private const val K_REC_STATUS = "reconcile_status"
         private const val K_REC_REV = "reconcile_revision"
         private const val K_REC_FP = "reconcile_fingerprint"
         private const val K_REC_BODY = "reconcile_body"
