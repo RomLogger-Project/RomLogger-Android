@@ -85,6 +85,32 @@ screenshot() {
 }
 
 app_pid() { sh_adb pidof $PKG; }
+# S6: settings column scrolling (same as adb-ui-lib.sh).
+screen_box() {
+  python3 - "$OUT/ui-last.xml" <<'PY'
+import re, sys, xml.etree.ElementTree as ET
+try:
+    n = next(ET.parse(sys.argv[1]).getroot().iter("node"))
+    x1, y1, x2, y2 = map(int, re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.get("bounds")).groups())
+    print(x2, y2)
+except Exception:
+    print(1280, 720)
+PY
+}
+swipe_up() {
+  local wh w h
+  dump_ui >/dev/null 2>&1; wh=$(screen_box); w=${wh% *}; h=${wh#* }
+  adb shell input swipe $((w / 2)) $((h * 4 / 5)) $((w / 2)) $((h / 4)) 300
+  sleep 1
+}
+scroll_find() { # scroll_find <mode> <text> [max_swipes]
+  local i pos
+  for i in $(seq 0 "${3:-10}"); do
+    if dump_ui && pos=$(find_node "$1" "$2"); then echo "$pos"; return 0; fi
+    swipe_up
+  done
+  return 1
+}
 service_running() { sh_adb dumpsys activity services $PKG | grep -q "MeasurementService"; }
 service_foreground() { sh_adb dumpsys activity services $PKG | grep -q "isForeground=true"; }
 
@@ -181,14 +207,38 @@ else
 fi
 
 # --- 2. MOCK start (no runtime permissions granted yet) ---------------------
-if tap_text exact "設定" 10 && tap_text exact "記録開始" 10 && wait_for exact "状態: 記録中" 20 >/dev/null; then
-  record mock_start PASS "記録開始 -> 状態: 記録中 (MOCK, location/notification not granted)"
+# S6: one-tap 記録開始 in the meter header (fixed position, not in a scrolled area).
+if tap_text exact "記録開始" 10 && wait_for exact "記録中" 20 >/dev/null; then
+  record mock_start PASS "meter 記録開始 -> 記録中 (MOCK, location/notification not granted)"
 else
-  record mock_start FAIL "状態: 記録中 not reached"
+  record mock_start FAIL "記録中 not reached from the meter start button"
   screenshot start-failed
 fi
+if find_node exact "記録停止" >/dev/null; then record meter_stop_button PASS "meter shows 記録停止 while logging"; else record meter_stop_button FAIL "記録停止 button missing on meter"; fi
+# Settings while logging: the state line and the normal sections (vehicle sections are absent in
+# the standard build: no vehicle feature).
+if tap_text exact "設定" 10 && wait_for exact "状態: 記録中" 10 >/dev/null; then
+  record settings_state PASS "settings shows 状態: 記録中"
+else
+  record settings_state FAIL "状態: 記録中 not shown in settings"
+fi
 screenshot settings-logging
-tap_text prefix "← メーター" 10 >/dev/null || adb shell input keyevent KEYCODE_BACK
+dump_ui
+if find_node exact "実車（ECU・読み取り専用）" >/dev/null || find_node exact "定義XMLを選択" >/dev/null; then
+  record no_vehicle_ui FAIL "vehicle section shown in the standard build"
+else
+  record no_vehicle_ui PASS "no vehicle/definition section in the standard build"
+fi
+if scroll_find exact "▶ 詳細設定（開発者向け）" 20 >/dev/null; then
+  screenshot settings-normal-bottom
+  tap_text exact "▶ 詳細設定（開発者向け）" 5 >/dev/null
+  if scroll_find exact "Server URL（手動）" 4 >/dev/null; then record settings_advanced PASS "詳細設定 expands (manual connection inside)"; else record settings_advanced FAIL "manual connection not inside 詳細設定"; fi
+  screenshot settings-advanced
+else
+  record settings_advanced FAIL "▶ 詳細設定（開発者向け） not found"
+fi
+adb shell input keyevent KEYCODE_BACK
+wait_for exact "記録中" 10 >/dev/null || true
 sleep "$LOG_SECS"
 dump_ui
 screenshot meter-logging
@@ -262,19 +312,19 @@ else
 fi
 screenshot after-revoke
 
-# --- 6. stop ----------------------------------------------------------------
+# --- 6. stop (meter button; the settings path is exercised by adb-lifecycle.sh) ---
 dump_ui
 if find_node exact "記録中" >/dev/null; then
-  if tap_text exact "設定" 10 && tap_text exact "記録停止" 10 && wait_for exact "状態: 停止" 20 >/dev/null; then
-    record mock_stop PASS "記録停止 -> 状態: 停止"
+  if tap_text exact "記録停止" 10 && wait_for exact "停止" 20 >/dev/null; then
+    record mock_stop PASS "meter 記録停止 -> 停止"
   else
-    record mock_stop FAIL "状態: 停止 not reached"
+    record mock_stop FAIL "停止 not reached"
   fi
 else
   # The revoke above may have ended the run; start/stop once more to test stop.
-  if tap_text exact "設定" 10 && tap_text exact "記録開始" 10 && wait_for exact "状態: 記録中" 20 >/dev/null \
-     && sleep 3 && tap_text exact "記録停止" 10 && wait_for exact "状態: 停止" 20 >/dev/null; then
-    record mock_stop PASS "restart then 記録停止 -> 状態: 停止"
+  if tap_text exact "記録開始" 10 && wait_for exact "記録中" 20 >/dev/null \
+     && sleep 3 && tap_text exact "記録停止" 10 && wait_for exact "停止" 20 >/dev/null; then
+    record mock_stop PASS "restart then meter 記録停止 -> 停止"
   else
     record mock_stop FAIL "could not start/stop after revoke"
   fi

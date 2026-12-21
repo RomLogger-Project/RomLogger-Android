@@ -35,10 +35,9 @@ class SettingsSaveSeparationTest {
     @Test fun normalSaveIgnoresUnsavedManualConnectionEdits() {
         val saved = mutableListOf<AppSettings>()
         show(saved)
-        compose.onNodeWithText("▶ 開発者向け詳細設定（手動接続）").performScrollTo().performClick()
+        compose.onNodeWithText("▶ 詳細設定（開発者向け）").performScrollTo().performClick()
         compose.onNodeWithText("Server URL（手動）").performScrollTo().performTextClearance()
         compose.onNodeWithText("Server URL（手動）").performTextInput("https://other.example.test")
-        compose.onNodeWithText("▼ 開発者向け詳細設定（手動接続）").performScrollTo().performClick()
         compose.onNodeWithText("ACK済みデータ保持日数").performScrollTo().performTextClearance()
         compose.onNodeWithText("ACK済みデータ保持日数").performTextInput("3")
         compose.onNodeWithText("設定を保存").performScrollTo().performClick()
@@ -51,9 +50,9 @@ class SettingsSaveSeparationTest {
     @Test fun manualSaveChangesOnlyTheConnection() {
         val saved = mutableListOf<AppSettings>()
         show(saved)
+        compose.onNodeWithText("▶ 詳細設定（開発者向け）").performScrollTo().performClick()
         compose.onNodeWithText("ACK済みデータ保持日数").performScrollTo().performTextClearance()
         compose.onNodeWithText("ACK済みデータ保持日数").performTextInput("3")
-        compose.onNodeWithText("▶ 開発者向け詳細設定（手動接続）").performScrollTo().performClick()
         compose.onNodeWithText("Server URL（手動）").performScrollTo().performTextClearance()
         compose.onNodeWithText("Server URL（手動）").performTextInput("https://other.example.test")
         compose.onNodeWithText("手動接続設定を保存").performScrollTo().performClick()

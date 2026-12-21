@@ -39,12 +39,19 @@ class MeterStateHolder(
     private val notes: StateFlow<List<String>> = MutableStateFlow(emptyList()),
     private val cautions: StateFlow<List<String>> = MutableStateFlow(emptyList()),
     private val measurement: StateFlow<List<MeasurementChip>?> = MutableStateFlow(emptyList()),
+    /** S6: selected measurement profile name. */
+    private val profileName: StateFlow<String?> = MutableStateFlow(null),
+    /** S6: start time (epoch ms) of the current run, null when unknown. */
+    private val runStartedAtMs: StateFlow<Long?> = MutableStateFlow(null),
+    /** S6: vehicle feature state; stays null in builds without it. */
+    private val vehicle: StateFlow<io.github.zawa356.romlogger.vehicle.VehicleUi?> = MutableStateFlow(null),
     private val clock: () -> Long = System::currentTimeMillis,
     periodMs: Long = DEFAULT_PERIOD_MS,
 ) {
     private fun current(): MeterUiState = MeterUiStateBuilder.build(
         snapshot.value, spoolStats.value, syncStatus.value, preset.value, usbAttach.value, notes.value, clock(),
         cautions.value, measurement.value ?: emptyList(),
+        profileName = profileName.value, runStartedAtMs = runStartedAtMs.value, vehicle = vehicle.value,
     )
 
     val uiState: StateFlow<MeterUiState> = flow {

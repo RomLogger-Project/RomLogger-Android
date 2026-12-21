@@ -3,6 +3,8 @@ package io.github.zawa356.romlogger.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,7 +24,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.zawa356.romlogger.core.config.display.Freshness
@@ -37,9 +42,23 @@ private const val START_ANGLE = 135f
 private const val SWEEP = 270f
 private val TileShape = RoundedCornerShape(8.dp)
 
-/** Small provenance/freshness line shown under every value. */
+/**
+ * S6: largest font that fits [text] on one line in [maxWidth] x [maxHeight] (capped at [largest]),
+ * so values stay big on a wide head unit and never overflow a small portrait tile.
+ */
 @Composable
-fun ValueBadges(display: WidgetDisplay, modifier: Modifier = Modifier) {
+internal fun fitTextSize(text: String, maxWidth: Dp, maxHeight: Dp, largest: Dp): TextUnit {
+    val ems = text.sumOf { if (it.code < 128) 0.62 else 1.0 }.coerceAtLeast(2.0).toFloat()
+    val size = minOf(maxWidth.value / ems, maxHeight.value, largest.value).coerceAtLeast(12f)
+    return with(LocalDensity.current) { size.dp.toSp() }
+}
+
+/**
+ * Small provenance/freshness line shown under every value: 合成 / 実測 / 古い, and for a
+ * missing value the reason ([missing], e.g. "欠測: ECU非対応"). A missing value is never 0.
+ */
+@Composable
+fun ValueBadges(display: WidgetDisplay, modifier: Modifier = Modifier, missing: String? = null) {
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         when (display.provenance) {
             Provenance.SYNTHETIC -> Text("合成", color = MeterColors.Synthetic, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -50,6 +69,7 @@ fun ValueBadges(display: WidgetDisplay, modifier: Modifier = Modifier) {
         if (display.freshness == Freshness.STALE && age != null) {
             Text("古い ${GaugeValueFormatter.ageText(age)}", color = MeterColors.Caution, fontSize = 12.sp)
         }
+        if (missing != null) Text(missing, color = MeterColors.Caution, fontSize = 12.sp, maxLines = 1)
     }
 }
 
@@ -58,13 +78,13 @@ fun ValueBadges(display: WidgetDisplay, modifier: Modifier = Modifier) {
  * size change); per-frame work is a few arcs and one line.
  */
 @Composable
-fun AnalogGauge(display: WidgetDisplay, modifier: Modifier = Modifier) {
+fun AnalogGauge(display: WidgetDisplay, modifier: Modifier = Modifier, missing: String? = null) {
     val fraction = display.fraction
     val warnHighFraction = display.warnHigh?.let { GaugeValueFormatter.fraction(it, display.min, display.max) }
     val warnLowFraction = display.warnLow?.let { GaugeValueFormatter.fraction(it, display.min, display.max) }
     val active = display.freshness == Freshness.FRESH
     val arcColor = if (!active) MeterColors.Dim else if (display.warning != WarningLevel.NONE) MeterColors.Warn else MeterColors.Value
-    Box(
+    BoxWithConstraints(
         modifier
             .clip(TileShape)
             .background(MeterColors.Panel)
@@ -97,15 +117,17 @@ fun AnalogGauge(display: WidgetDisplay, modifier: Modifier = Modifier) {
             },
         contentAlignment = Alignment.Center,
     ) {
+        val dim = minOf(maxWidth, maxHeight)
+        val valueSize = fitTextSize(display.text, dim * 0.55f, dim * 0.2f, if (fraction == null) 28.dp else 72.dp)
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Spacer(Modifier.height(24.dp))
-            Text(display.label, color = MeterColors.Dim, fontSize = 14.sp)
+            Spacer(Modifier.height(dim * 0.06f))
+            Text(display.label, color = MeterColors.Dim, fontSize = 16.sp, maxLines = 1)
             Text(
-                display.text, color = valueColor(display), fontSize = if (fraction == null) 22.sp else 34.sp,
-                fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, maxLines = 1,
+                display.text, color = valueColor(display), fontSize = valueSize,
+                fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false,
             )
-            Text(display.unit, color = MeterColors.Dim, fontSize = 12.sp)
-            ValueBadges(display)
+            Text(display.unit, color = MeterColors.Dim, fontSize = 14.sp, maxLines = 1)
+            ValueBadges(display, missing = missing)
         }
         // Scale ends in the open bottom of the 270° arc, so the needle position is readable.
         Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth(0.72f), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -115,31 +137,38 @@ fun AnalogGauge(display: WidgetDisplay, modifier: Modifier = Modifier) {
     }
 }
 
-/** Large numeric tile (IAM, knock, coolant...). */
+/** Large numeric tile (IAM, knock, coolant...). The value fills the tile (never overflows it). */
 @Composable
-fun DigitalTile(display: WidgetDisplay, modifier: Modifier = Modifier) {
-    Column(
+fun DigitalTile(display: WidgetDisplay, modifier: Modifier = Modifier, missing: String? = null) {
+    BoxWithConstraints(
         modifier.clip(TileShape).background(MeterColors.Panel).padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.Center,
+        contentAlignment = Alignment.CenterStart,
     ) {
-        Text(display.label, color = MeterColors.Dim, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(
-                display.text, color = valueColor(display),
-                fontSize = if (display.fraction == null) 22.sp else 36.sp,
-                fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, maxLines = 1,
-            )
-            if (display.unit.isNotEmpty()) {
-                Text(" ${display.unit}", color = MeterColors.Dim, fontSize = 14.sp, modifier = Modifier.padding(bottom = 6.dp))
+        val unitWidth = if (display.unit.isEmpty()) 0.dp else (display.unit.length * 10 + 8).dp
+        val valueSize = fitTextSize(
+            display.text, maxWidth - unitWidth, (maxHeight - 40.dp) / 1.25f,
+            if (display.value == null) 32.dp else 96.dp,
+        )
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
+            Text(display.label, color = MeterColors.Dim, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(
+                    display.text, color = valueColor(display), fontSize = valueSize,
+                    fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false,
+                )
+                if (display.unit.isNotEmpty()) {
+                    Text(" ${display.unit}", color = MeterColors.Dim, fontSize = 16.sp, maxLines = 1,
+                        modifier = Modifier.padding(bottom = 6.dp))
+                }
             }
+            ValueBadges(display, missing = missing)
         }
-        ValueBadges(display)
     }
 }
 
 /** Horizontal bar; for ranges crossing zero the fill starts at zero. */
 @Composable
-fun BarGauge(display: WidgetDisplay, modifier: Modifier = Modifier) {
+fun BarGauge(display: WidgetDisplay, modifier: Modifier = Modifier, missing: String? = null) {
     val fraction = display.fraction
     val origin = if (display.min < 0.0 && display.max > 0.0) {
         GaugeValueFormatter.fraction(0.0, display.min, display.max)
@@ -167,6 +196,6 @@ fun BarGauge(display: WidgetDisplay, modifier: Modifier = Modifier) {
                     }
                 },
         )
-        ValueBadges(display)
+        ValueBadges(display, missing = missing)
     }
 }
