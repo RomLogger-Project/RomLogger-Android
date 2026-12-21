@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # S4-A4: facts and policy checks for one CI-built APK (no device, no network).
 #
-# Usage: apk-facts.sh <apk> <variant: debug|release|baseline> <out_dir>
+# Usage: apk-facts.sh <apk> <variant: debug|release|baseline|field> <out_dir>
 #   GITHUB_SHA / FACTS_HEAD  head recorded in the output (default: git rev-parse HEAD)
 #   ANDROID_HOME             SDK with build-tools (aapt2, apksigner)
 #
@@ -15,6 +15,12 @@
 #               no OpenPortProbeActivity (debug-only bench probe); unsigned or debug-signed
 #               only (no release signing key exists in this repository)
 #   baseline  : like debug (old version for the in-job update test)
+#   field     : S4-B fieldTest candidate. Package io.github.zawa356.romlogger.fieldtest,
+#               versionName *-fieldtest, signed with the AGP debug key, network config has no
+#               debug-overrides and no src="user" (fieldTest does not use src/debug), no
+#               OpenPortProbeActivity, no USB_DEVICE_ATTACHED filter (FIELD_STAGE=pre-b1 only
+#               notes it: before the B1 field manifest the main manifest is used).
+#               Class-level separation is checked by check-field-apk.sh.
 # It reads the APK only; the vehicle send gate is checked at source level by
 # check-vehicle-gate.sh (the APK facts include that result when it ran first).
 set -u
@@ -106,6 +112,18 @@ case "$VARIANT" in
     [ "$probe" = false ] || fail "release APK contains the debug-only OpenPortProbeActivity"
     case "$sign_kind" in unsigned|debug*) ;; *) fail "release APK in CI must be unsigned or debug-signed (got: $sign_kind)";; esac
     ;;
+  field)
+    [ "$pkg" = io.github.zawa356.romlogger.fieldtest ] || fail "field APK package must be io.github.zawa356.romlogger.fieldtest (got: $pkg)"
+    case "$vname" in *-fieldtest) ;; *) fail "field APK versionName must end with -fieldtest (got: $vname)";; esac
+    case "$sign_kind" in debug*) ;; *) fail "field APK must be signed with the debug key (got: $sign_kind)";; esac
+    [ "$nsc_debug_overrides" = false ] || fail "field APK network config contains debug-overrides"
+    [ "$nsc_user_ca" = false ] || fail "field APK trusts user CAs"
+    [ "$probe" = false ] || fail "field APK contains the debug-only OpenPortProbeActivity"
+    if [ "$usb_filter" = true ]; then
+      if [ "${FIELD_STAGE:-integrated}" = pre-b1 ]; then field_note="USB_DEVICE_ATTACHED filter present (pre-b1: main manifest, B1 field manifest not merged yet)"
+      else fail "field APK has a USB_DEVICE_ATTACHED intent-filter (USB auto-start)"; fi
+    fi
+    ;;
   *) fail "unknown variant $VARIANT";;
 esac
 
@@ -122,6 +140,7 @@ esac
   echo '```'
   echo "$SIGN" | grep -iE "^(Verified using|Signer|Number of signers|DOES NOT VERIFY|ERROR)" | head -20
   echo '```'
+  [ -n "${field_note:-}" ] && echo "Note: $field_note"
   if [ ${#FAILS[@]} -eq 0 ]; then echo "Policy: **PASS**"; else echo "Policy: **FAIL**"; for f in "${FAILS[@]}"; do echo "- $f"; done; fi
   echo
   echo "Notes: CI builds are synthetic test builds, not releases. Debug APKs are signed with the CI"

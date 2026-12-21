@@ -12,6 +12,11 @@ on:
         default: "33"
         type: choice
         options: ["33", "28", "34"]
+      field_ref:
+        description: "S4-B field APK: full 40-char commit SHA to rebuild (empty = the dispatched branch head). The build job still tests the branch head."
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -271,6 +276,262 @@ jobs:
           path: |
             smoke-out/
             lifecycle-out/
+            emulator.log
+            sdk-install.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # ---------------------------------------------------------------------------------------------
+  # S4-B field vehicle test candidate (build type fieldTest, applicationId ...romlogger.fieldtest).
+  # Separate from the standard jobs above, which stay unchanged. Synthetic only: no vehicle, USB,
+  # OpenPort, ECU, server, home network, secrets or signing keys. The APK is signed with this
+  # run's throwaway debug key. Docs: docs/progress/S4B-B2-ci.md.
+  field-apk:
+    needs: build  # standard tests/lint/APK policy of this trigger passed first
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      # PR: the PR head itself (not the merge commit), so the artifact SHA is a real commit.
+      FIELD_REF: ${{ inputs.field_ref || github.event.pull_request.head.sha || github.sha }}
+      # B4: set to "1" once B1 (FieldTestActivity, core/vehicle/field) is merged, so missing
+      # field sources fail instead of falling back to the pre-b1 stage.
+      FIELD_GATE_REQUIRE_B1: "0"
+    outputs:
+      sha: ${{ steps.ref.outputs.sha }}
+      stage: ${{ steps.fieldgate.outputs.stage }}
+      artifact: ${{ steps.pack.outputs.artifact }}
+    steps:
+      - name: Validate field ref
+        run: |
+          echo "$FIELD_REF" | grep -Eqx '[0-9a-f]{40}' || { echo "::error::field_ref must be a full 40-char commit SHA (got: $FIELD_REF)"; exit 1; }
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.FIELD_REF }}
+      - name: Resolve built commit
+        id: ref
+        run: |
+          sha=$(git rev-parse HEAD)
+          [ "$sha" = "$FIELD_REF" ] || { echo "::error::checked out $sha, expected $FIELD_REF"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Standard guards (unchanged, re-run on the field commit)
+        run: |
+          docs/testing/scripts/check-network-security-config.sh
+          out=$(docs/testing/scripts/check-vehicle-gate.sh) || { echo "$out"; exit 1; }
+          echo "$out"
+          echo "VEHICLE_GATE_STATUS=$(echo "$out" | sed -n 's/^vehicle_send_gate=//p' | tail -1)" >> "$GITHUB_ENV"
+      - name: Field gate (source level, field path only in core + app/src/fieldTest)
+        id: fieldgate
+        run: |
+          out=$(docs/testing/scripts/check-field-gate.sh 2>&1) || { echo "$out"; exit 1; }
+          echo "$out"
+          echo "stage=$(echo "$out" | sed -n 's/^field_stage=//p' | tail -1)" >> "$GITHUB_OUTPUT"
+          echo "FIELD_GATE_STATUS=$(echo "$out" | sed -n 's/^field_gate=//p' | tail -1)" >> "$GITHUB_ENV"
+      - name: Core unit tests (field logic lives in core)
+        run: ./gradlew --no-daemon :core:test
+      - name: Lint fieldTest
+        run: ./gradlew --no-daemon :app:lintFieldTest
+      - name: Assemble fieldTest + standard debug/release APKs (same commit, for separation checks)
+        env:
+          # Proposed for app/build.gradle.kts (B1): prefer this over GITHUB_SHA (merge commit on PRs).
+          ROMLOGGER_SOURCE_SHA: ${{ steps.ref.outputs.sha }}
+        run: ./gradlew --no-daemon :app:assembleFieldTest :app:assembleDebug :app:assembleRelease
+      - name: Field APK checks and facts
+        id: pack
+        env:
+          FIELD_SHA: ${{ steps.ref.outputs.sha }}
+          FIELD_STAGE: ${{ steps.fieldgate.outputs.stage }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_MERGE: ${{ github.event.pull_request.number && github.sha || '' }}
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.head_ref || github.ref_name }}
+        run: |
+          FIELD=app/build/outputs/apk/fieldTest/app-fieldTest.apk
+          DBG=$(find app/build/outputs/apk/debug -name '*.apk' | head -1)
+          REL=$(find app/build/outputs/apk/release -name '*.apk' | head -1)
+          mkdir -p field-facts field-out
+          rc=0
+          FACTS_HEAD="$FIELD_SHA" \
+            docs/testing/scripts/apk-facts.sh "$FIELD" field field-facts > /dev/null || rc=1
+          EXPECT_SOURCE_SHA="$FIELD_SHA" docs/testing/scripts/check-field-apk.sh "$FIELD" "$DBG" "$REL" field-facts > /dev/null || rc=1
+          tsv() { awk -F'\t' -v k="$1" '$1==k{print $2}' field-facts/apk-facts-field.tsv; }
+          short=${FIELD_SHA:0:7}
+          apk_name="romlogger-fieldtest-${short}-debugsigned.apk"
+          cp "$FIELD" "field-out/$apk_name"
+          (cd field-out && sha256sum "$apk_name" > "$apk_name.sha256")
+          if [ "$FIELD_STAGE" = integrated ]; then
+            artifact="romlogger-field-test-apk-${FIELD_SHA}"
+            config="読み取り専用 SSM・手動開始のみ・Server 無効・遠隔 OFF・実車未検証"
+          else
+            artifact="romlogger-field-skeleton-apk-${FIELD_SHA}"
+            config="B1 未統合の骨組み: 実車経路なし（FieldTestActivity なし）・Server 無効・遠隔 OFF・実車試験には使用不可"
+          fi
+          {
+            echo "# RomLogger 実車試験候補 APK facts (S4-B fieldTest)"
+            echo
+            echo "- 構成: **${config}**"
+            echo "- 段階 (field gate stage): ${FIELD_STAGE}"
+            echo "- 対象 SHA (built commit): ${FIELD_SHA}"
+            [ -n "$PR_HEAD" ] && echo "- PR head: ${PR_HEAD}（この APK は PR head から直接ビルド。標準 job の検査は merge commit ${PR_MERGE}）"
+            echo "- event / ref: ${EVENT} / ${REF_NAME}"
+            echo "- workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} (attempt ${GITHUB_RUN_ATTEMPT})"
+            echo "- artifact: ${artifact}"
+            echo "- APK: ${apk_name}"
+            echo "- sha256: $(tsv sha256)"
+            echo "- applicationId: $(tsv package) / versionName: $(tsv version_name) / versionCode: $(tsv version_code)"
+            echo "- 署名: $(tsv signing) / schemes: $(tsv signing_schemes)"
+            echo "- 署名証明書 SHA-256: $(tsv cert_sha256)"
+            echo "- field gate (source): ${FIELD_GATE_STATUS}"
+            echo "- standard vehicle send gate (source, check-vehicle-gate.sh): ${VEHICLE_GATE_STATUS}"
+            echo
+            echo "## 注意"
+            echo "- CI の合成試験ビルドであり Release ではない。自動配備しない。公開リポジトリの artifact は非公開扱いしない（秘密・実データ・実車定義XMLは含まない）。"
+            echo "- debug 署名は CI run ごとの使い捨て鍵。別 run の field APK は署名が異なり上書き更新できない（INSTALL_FAILED_UPDATE_INCOMPATIBLE）。"
+            echo "  入れ替えは field 版（io.github.zawa356.romlogger.fieldtest）だけをアンインストールしてから入れる。field 版のローカル記録は消えるが、通常版（io.github.zawa356.romlogger）のデータには影響しない。"
+            echo "- 通常版とは別 applicationId のため共存できる。field 版を外せば通常版（実車送信なし）の状態に戻る。"
+            echo "- 実車での動作・安全条件は未検証。実車使用は所有者の別途明示承認が必要（docs/testing/s4-field-acceptance.md）。"
+            echo
+            cat field-facts/apk-facts-field.md
+            echo
+            cat field-facts/field-apk-check.md
+          } > field-out/field-apk-facts.md
+          cp field-facts/*.tsv field-out/
+          cat field-out/field-apk-facts.md >> "$GITHUB_STEP_SUMMARY"
+          cat field-out/field-apk-facts.md  # also in the job log (summary is not in the log API)
+          echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
+          exit $rc
+      - name: Upload field APK (safety checks + core tests + lint passed)
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pack.outputs.artifact }}
+          path: field-out/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload field reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: field-reports-${{ steps.ref.outputs.sha || github.sha }}
+          path: |
+            field-facts/
+            core/build/reports/
+            app/build/reports/lint-results-fieldTest.*
+          if-no-files-found: ignore
+          retention-days: 14
+
+  field-emulator-smoke:
+    # API 33 emulator: field APK next to the standard debug APK of `build`. Synthetic only.
+    # Missing KVM / no boot = NOT RUN (warning); a failed smoke step fails the job.
+    needs: [build, field-apk]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      API: "33"
+      BOOT_TIMEOUT_S: "600"
+      ANDROID_AVD_HOME: ${{ github.workspace }}/.avd
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.field-apk.outputs.sha }}
+      - name: Download field APK
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.field-apk.outputs.artifact }}
+          path: field-apk
+      - name: Download standard debug APK from build
+        uses: actions/download-artifact@v4
+        with:
+          name: romlogger-debug-apk-${{ github.sha }}
+          path: apk
+      - name: Check KVM
+        id: kvm
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+            sudo udevadm settle --timeout=10 || true
+            [ -w /dev/kvm ] || sudo chmod a+rw /dev/kvm
+          fi
+          if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::/dev/kvm not usable on this runner: field emulator smoke NOT RUN"
+            echo "- KVM: not available -> field emulator smoke **NOT RUN**" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Install emulator and system image
+        if: steps.kvm.outputs.available == 'true'
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          IMG="system-images;android-${API};google_apis;x86_64"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" --install "platform-tools" "emulator" "$IMG" > sdk-install.log
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "no" | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n field -k "$IMG" -d pixel_6 --force
+          CFG="$ANDROID_AVD_HOME/field.avd/config.ini"
+          sed -i -E '/^(hw\.lcd\.(width|height|density)|hw\.initialOrientation|skin\.(name|path)|showDeviceFrame)=/d' "$CFG"
+          printf '%s\n' hw.lcd.width=1280 hw.lcd.height=720 hw.lcd.density=160 hw.initialOrientation=landscape \
+            skin.name=1280x720 skin.path=_no_skin showDeviceFrame=no >> "$CFG"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -qx field
+      - name: Boot emulator
+        id: boot
+        if: steps.kvm.outputs.available == 'true'
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          T0=$SECONDS
+          nohup emulator -avd field -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect -camera-back none -camera-front none \
+            -memory 3072 -accel on > emulator.log 2>&1 &
+          EMU_PID=$!
+          booted=false
+          while [ $((SECONDS - T0)) -lt "$BOOT_TIMEOUT_S" ]; do
+            if ! kill -0 "$EMU_PID" 2>/dev/null; then echo "emulator process exited"; break; fi
+            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then booted=true; break; fi
+            sleep 5
+          done
+          if [ "$booted" = true ]; then
+            adb shell settings put global window_animation_scale 0
+            adb shell settings put global transition_animation_scale 0
+            adb shell settings put global animator_duration_scale 0
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+            echo "- emulator boot: $((SECONDS - T0))s" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            tail -80 emulator.log || true
+            echo "::warning::emulator did not boot within ${BOOT_TIMEOUT_S}s: field smoke NOT RUN"
+            echo "- emulator boot: timeout -> field smoke **NOT RUN**" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Field smoke (coexistence, banner, adapter check without USB, start disabled, restart)
+        if: steps.boot.outputs.ok == 'true'
+        env:
+          FIELD_STAGE: ${{ needs.field-apk.outputs.stage }}
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          FIELD=$(find field-apk -name '*.apk' | head -1)
+          STD=$(find apk -name '*.apk' | head -1)
+          SERIAL=$(adb devices | awk 'NR>1 && $2=="device" && $1 ~ /^emulator-/ {print $1}' | head -1)
+          rc=0
+          ANDROID_SERIAL="$SERIAL" bash docs/testing/scripts/adb-field-smoke.sh "$FIELD" "$STD" field-smoke-out || rc=$?
+          {
+            echo "- field apk: $(basename "$FIELD") sha256 $(sha256sum "$FIELD" | cut -d' ' -f1)"
+            echo "- standard debug apk: $(basename "$STD")"
+            echo
+            cat field-smoke-out/summary.md 2>/dev/null || echo "no summary"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+      - name: Upload field smoke results (synthetic screenshots and logs)
+        if: always() && steps.kvm.outputs.available == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: field-emulator-smoke-api33-${{ needs.field-apk.outputs.sha }}
+          path: |
+            field-smoke-out/
             emulator.log
             sdk-install.log
           if-no-files-found: ignore
