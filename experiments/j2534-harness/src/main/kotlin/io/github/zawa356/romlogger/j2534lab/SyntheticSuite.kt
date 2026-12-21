@@ -153,13 +153,25 @@ class SyntheticSuite(private val runtime: String = System.getProperty("java.vm.n
             c.close()
             "ghost=${SsmJ2534MissingReasons.UNSUPPORTED_ADDRESS}"
         },
-        "kline.wrong_length_is_bad_response" to klineCase { k ->
+        "kline.wrong_length_is_sync_uncertain" to klineCase { k ->
             val c = k.client()
             k.ecu.inject(Fault.WRONG_LENGTH)
             val p = c.read(listOf(RPM, COOLANT))
-            check(p.values.all { it.missingReason == SsmMissingReasons.BAD_RESPONSE }) { p.toString() }
+            check(p.values.all { it.missingReason == SsmJ2534MissingReasons.SYNC_UNCERTAIN }) { p.toString() }
+            check(c.read(listOf(RPM)).of("rpm")?.value == 2000.0) { "no recovery after resync" }
             c.close()
-            "all ${SsmMissingReasons.BAD_RESPONSE}"
+            "all ${SsmJ2534MissingReasons.SYNC_UNCERTAIN}, then resync and rpm=2000"
+        },
+        "kline.late_reply_not_attributed" to klineCase { k ->
+            // PR #52 review P1-2: a late answer to request 1 inside request 2's wait (same width).
+            val c = k.client(SsmOverJ2534.Options(maxAddressesPerRequest = 1, probeSilentParameters = false))
+            k.ecu.inject(Fault.LATE_REPLY_NEXT_READ)
+            val p = c.read(listOf(COOLANT, THROTTLE))
+            check(p.of("throttle")?.value == null && p.of("throttle")?.missingReason == SsmJ2534MissingReasons.SYNC_UNCERTAIN) { p.toString() }
+            val q = c.read(listOf(COOLANT, THROTTLE))
+            check(q.of("coolant")?.value == 85.0 && q.of("throttle")?.value != null) { q.toString() }
+            c.close()
+            "throttle=${SsmJ2534MissingReasons.SYNC_UNCERTAIN}, then recovered"
         },
         "kline.garbage_and_split_delivery_tolerated" to klineCase { k ->
             val c = k.client()

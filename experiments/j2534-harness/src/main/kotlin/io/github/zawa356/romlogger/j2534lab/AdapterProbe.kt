@@ -13,33 +13,36 @@ import io.github.zawa356.romlogger.j2534.kline.OpenPortKLineBackend
 import io.github.zawa356.romlogger.j2534.kline.UsbBulkIoFactory
 
 /**
- * Defence in depth for the `adapter` mode: every host→adapter write must be one of the
- * commands already verified on the bench in S3 (parser resync = bare CR LF pairs, identify,
- * pin 16 read, channel open with pass-all filter, channel close, close-all). Anything else — in particular `att` (a frame
- * towards a vehicle) or `ats` (configuration) — is not written: the write fails (-1), which
- * the product transport treats as a disconnect, so the session stops and closes.
+ * Defence in depth for the `adapter` mode: every host→adapter write must be, byte for byte,
+ * one of the writes the product [io.github.zawa356.romlogger.core.vehicle.openport.OpenPortSession]
+ * makes in the sequence already verified on the bench in S3 (parser resync, identify, pin 16
+ * read, close-all, channel open, pass-all filter, channel close). Anything else — in
+ * particular `att` (a frame towards a vehicle), `ats` (configuration), a second command
+ * appended to an allowed one, or trailing bytes — is not written at all (zero bytes reach
+ * the adapter): the write fails (-1), which the product transport treats as a disconnect,
+ * so the session stops and closes.
  *
- * The OpenPort transport writes exactly one command per bulkOut; the ASCII line is the part
- * before the first CR LF (atf3 carries 2 binary mask/pattern bytes after it).
+ * The whole buffer is validated, not just its first line (PR #52 review P1-1):
+ * - resync: exactly `\r\n\r\n` (what `OpenPortLink.resync()` writes);
+ * - a plain command: exactly one allowed ASCII line followed by one CR LF, nothing after it;
+ * - the filter command `atf3 1 0 1 <seq>`: its line, CR LF, then exactly the product's
+ *   2-byte pass-all payload (mask 0x00, pattern 0x00), nothing else.
+ * Command numbers must be in the product's range (256..65535, `OpenPortLink.FIRST_SEQ`).
  */
 class S3CommandGuardIo(private val inner: UsbBulkIo) : UsbBulkIo {
     /** Commands written, without sequence numbers (e.g. "ati", "atr 16", "ato3"). */
     val sent = mutableListOf<String>()
 
-    /** Lines that were refused (never written). Empty in a correct run. */
+    /** Writes that were refused (never written), as a short printable summary. Empty in a correct run. */
     val refused = mutableListOf<String>()
 
     override fun bulkOut(bytes: ByteArray, timeoutMs: Int): Int {
-        if (isResync(bytes)) {
-            sent += "resync"
-            return inner.bulkOut(bytes, timeoutMs)
-        }
-        val line = asciiLine(bytes)
-        if (line == null || !ALLOWED.matches(line)) {
-            refused += (line ?: "<binary ${bytes.size} bytes>").take(32)
+        val verb = classify(bytes)
+        if (verb == null) {
+            refused += describe(bytes)
             return -1
         }
-        sent += verb(line)
+        sent += verb
         return inner.bulkOut(bytes, timeoutMs)
     }
 
@@ -48,26 +51,53 @@ class S3CommandGuardIo(private val inner: UsbBulkIo) : UsbBulkIo {
     override fun close() = inner.close()
 
     companion object {
-        /** S3-verified set: ati / atr 16 / ata / ato3 (ISO9141 4800) / atf3 pass-all / atc3. */
-        val ALLOWED = Regex("^(ati|atr 16 \\d+|ata \\d+|ato3 \\d+ 4800 0 \\d+|atf3 1 0 1 \\d+|atc3 \\d+)$")
+        /**
+         * S3-verified command lines (without CR LF), as the product encodes them:
+         * ati / atr 16 / ata / ato3 4608 4800 0 (ISO9141, NO_CHECKSUM|K_LINE_ONLY) /
+         * atf3 1 0 1 (pass-all) / atc3. `<seq>` is checked separately.
+         */
+        val ALLOWED = Regex("^(ati|atr 16 ([1-9]\\d{2,4})|ata ([1-9]\\d{2,4})|ato3 4608 4800 0 ([1-9]\\d{2,4})|atf3 1 0 1 ([1-9]\\d{2,4})|atc3 ([1-9]\\d{2,4}))$")
 
-        /** The product identify step first writes only CR LF pairs to end a half-parsed line. */
-        private fun isResync(b: ByteArray): Boolean =
-            b.isNotEmpty() && b.size <= 8 && b.size % 2 == 0 &&
-                b.indices.all { b[it] == (if (it % 2 == 0) '\r' else '\n').code.toByte() }
+        /** Product resync write: two bare CR LF pairs. */
+        private val RESYNC = byteArrayOf(CR, LF, CR, LF)
 
-        private fun asciiLine(b: ByteArray): String? {
-            var end = -1
-            for (i in 0 until b.size - 1) if (b[i] == '\r'.code.toByte() && b[i + 1] == '\n'.code.toByte()) { end = i; break }
-            if (end <= 0 || end > 64) return null
-            for (i in 0 until end) if (b[i] < 0x20 || b[i] > 0x7E) return null
-            return String(b, 0, end, Charsets.US_ASCII)
+        /** Product pass-all filter payload after the `atf3` line: mask 0x00, pattern 0x00. */
+        private val PASS_ALL_PAYLOAD = byteArrayOf(0x00, 0x00)
+
+        /** Longest allowed write ("ato3 4608 4800 0 65535\r\n" is 24 bytes). */
+        const val MAX_WRITE = 32
+
+        private const val MIN_SEQ = 256
+        private const val MAX_SEQ = 0xFFFF
+
+        /**
+         * The verb to record for an allowed write ("resync", "ati", "atr 16", ...), or null
+         * when [b] is not exactly one product write from the S3 set. Pure; no side effects.
+         */
+        fun classify(b: ByteArray): String? {
+            if (b.isEmpty() || b.size > MAX_WRITE) return null
+            if (b.contentEquals(RESYNC)) return "resync"
+            // The line ends at the first CR, which must be followed by LF.
+            val cr = b.indexOf(CR)
+            if (cr <= 0 || cr + 1 >= b.size || b[cr + 1] != LF) return null
+            for (i in 0 until cr) if (b[i] < 0x20 || b[i] > 0x7E) return null // also rejects a lone LF
+            val line = String(b, 0, cr, Charsets.US_ASCII)
+            val m = ALLOWED.matchEntire(line) ?: return null
+            val seqText = m.groupValues.drop(2).firstOrNull { it.isNotEmpty() }
+            if (seqText != null && seqText.toInt() !in MIN_SEQ..MAX_SEQ) return null
+            val suffix = b.copyOfRange(cr + 2, b.size)
+            val expected = if (line.startsWith("atf3 ")) PASS_ALL_PAYLOAD else ByteArray(0)
+            if (!suffix.contentEquals(expected)) return null
+            return if (line.startsWith("atr 16")) "atr 16" else line.substringBefore(' ')
         }
 
-        private fun verb(line: String): String = when {
-            line.startsWith("atr 16") -> "atr 16"
-            else -> line.substringBefore(' ')
+        private fun describe(b: ByteArray): String {
+            val head = b.take(24).map { if (it in 0x20..0x7E) it.toInt().toChar() else '.' }.joinToString("")
+            return "${b.size}B '$head'".take(40)
         }
+
+        private const val CR = '\r'.code.toByte()
+        private const val LF = '\n'.code.toByte()
     }
 }
 

@@ -60,5 +60,5 @@ Android には J2534 .so を読み込むクライアントがない。arm64 で�
 3. RomRaider over OpenPort を通すなら、OpenPort の `ats`（タイミング設定）の公開資料確認と実機観測が先に必要（今回は未着手、送信コマンドを増やさない方針）。
 
 ## 8. 所有者の判断が必要な事項
-- licenses.md §6 の D1〜D5（特に D1: bisak 資料の出所、D3: RomRaider と同名クラス `J2534Impl` を自作して差し替える PoC 手法 — 今夜は opt-in の非配布実験として実施済み）。
+- licenses.md §6 の D1〜D5（特に D1: bisak 資料の出所、D3: RomRaider と同名クラス `J2534Impl` を自作して差し替える PoC 手法 — 実施済み。**自作の shim ソースは public リポジトリで公開済み**、RomRaider のソースはコミットせず、結合したビルド成果物は配布していない。ライセンス表記・公開継続は未決。licenses.md §3.1）。
 - 本研究の採用可否（§6）と main 統合の可否。

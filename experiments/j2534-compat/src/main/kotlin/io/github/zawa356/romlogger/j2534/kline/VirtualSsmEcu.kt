@@ -39,6 +39,20 @@ class VirtualSsmEcu @JvmOverloads constructor(
         SPLIT_DELIVERY,
         /** The link drops right after the request. */
         DISCONNECT,
+        /**
+         * Late reply: the valid answer is withheld and arrives just before the answer to the
+         * next request of any kind (PR #52 review P1-2 regression tests).
+         */
+        LATE_REPLY_NEXT_REQUEST,
+        /**
+         * Late reply that lands inside the response wait of the next 0xA8 read: withheld until
+         * then and delivered just before that read's own answer. Not physical for a serial ECU
+         * (it would have to skip intervening requests); used to prove a client never attributes
+         * an unverifiable frame.
+         */
+        LATE_REPLY_NEXT_READ,
+        /** The valid answer is put on the line twice, back to back. */
+        DUPLICATE_REPLY,
     }
 
     /** What the ECU puts on the line for one request. */
@@ -53,6 +67,8 @@ class VirtualSsmEcu @JvmOverloads constructor(
     private val ssm = ssmId.copyOf()
     private val rom = romId.copyOf()
     private val faults = ArrayDeque<Fault>()
+    private var deferred: ByteArray? = null
+    private var deferredToNextRead = false
 
     /** Response delay after the request (ms). */
     var responseDelayMs: Long = 20
@@ -66,8 +82,26 @@ class VirtualSsmEcu @JvmOverloads constructor(
 
     fun poke(address: Int, value: Int) { mem[address] = value and 0xFF }
 
+    /** A late reply is still withheld (see [Fault.LATE_REPLY_NEXT_REQUEST]). */
+    val hasDeferredReply: Boolean get() = deferred != null
+
     fun answer(request: ByteArray): Reply {
         requests += request.copyOf()
+        val isRead = request.size > 4 && request[4] == SsmProtocol.CMD_READ_ADDRESSES.toByte()
+        val late = deferred?.takeIf { !deferredToNextRead || isRead }
+        if (late != null) deferred = null
+        val own = answerOwn(request)
+        if (late == null) return own
+        // The late frame arrives first, half a response delay before this request's own answer.
+        val first = responseDelayMs / 2
+        return when (own) {
+            is Reply.Bytes -> Reply.Bytes(listOf(late) + own.chunks, first, (own.delayMs - first).coerceAtLeast(1))
+            Reply.Silent -> Reply.Bytes(listOf(late), first, 0)
+            Reply.Disconnect -> own
+        }
+    }
+
+    private fun answerOwn(request: ByteArray): Reply {
         val fault = faults.poll()
         if (fault == Fault.DISCONNECT) return Reply.Disconnect
         if (fault == Fault.NO_REPLY) return Reply.Silent
@@ -95,6 +129,11 @@ class VirtualSsmEcu @JvmOverloads constructor(
 
     private fun shape(fault: Fault?, data: ByteArray): Reply {
         val good = SsmKLine.ecuFrame(data)
+        if (fault == Fault.LATE_REPLY_NEXT_REQUEST || fault == Fault.LATE_REPLY_NEXT_READ) {
+            deferred = good
+            deferredToNextRead = fault == Fault.LATE_REPLY_NEXT_READ
+            return Reply.Silent
+        }
         val one = { b: ByteArray -> Reply.Bytes(listOf(b), responseDelayMs, 0) }
         return when (fault) {
             null -> one(good)
@@ -105,7 +144,8 @@ class VirtualSsmEcu @JvmOverloads constructor(
             Fault.UNEXPECTED_CODE -> one(SsmKLine.ecuFrame(byteArrayOf(0x7F, data[0])))
             Fault.GARBAGE_PREFIX -> one(byteArrayOf(0x55, 0x00, 0x80.toByte(), 0x12, 0x34) + good)
             Fault.SPLIT_DELIVERY -> Reply.Bytes(good.map { byteArrayOf(it) }, responseDelayMs, 3)
-            Fault.NO_REPLY, Fault.DISCONNECT -> Reply.Silent // handled above
+            Fault.DUPLICATE_REPLY -> Reply.Bytes(listOf(good, good.copyOf()), responseDelayMs, 0)
+            Fault.NO_REPLY, Fault.DISCONNECT, Fault.LATE_REPLY_NEXT_REQUEST, Fault.LATE_REPLY_NEXT_READ -> Reply.Silent // handled above
         }
     }
 

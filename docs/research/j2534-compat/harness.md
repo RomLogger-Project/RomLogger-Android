@@ -35,10 +35,17 @@
 | `adapter` | **このアプリに USB 権限がすでにある場合だけ**: 自前 UsbBulkIo で開き、PassThruDevice + OpenPortKLineBackend で PassThruOpen（`ati`/`atr 16`/`ata`）→ READ_VBATT → PassThruReadVersion → PassThruConnect ISO9141 4800 NO_CHECKSUM（製品の pin16 ≤ 3000 mV ガードを通ったときだけ `ato3`/`atf3`）→ PassThruDisconnect（`atc3`/`ata`）→ PassThruClose。close の ACK（`atc3=ACKED ata=ACKED`）を報告 | **WriteMsgs は呼ばない**（`att` なし＝車両向けフレームなし）。権限がなければ要求せずに終了。interface を強制 claim しない | `PASS` / `STOPPED` / `STOPPED_GUARD` / `BLOCKED_NO_PERMISSION` / `NO_DEVICE` |
 | `grant` | 権限ダイアログを出す（`requestPermission`）。**所有者が端末の前にいるときだけ使う** | 自動では使わない。今夜は実行しない | `GRANTED` / `DENIED` / `ALREADY_GRANTED` / `NO_DEVICE` |
 
-`adapter` の多重防御 `S3CommandGuardIo`: USB に書く前に毎回中身を見て、S3 で検証済みの集合
-（CR LF だけの resync、`ati`、`atr 16 n`、`ata n`、`ato3 n 4800 0 n`、`atf3 1 0 1 n`、`atc3 n`）以外は書かない。
+`adapter` の多重防御 `S3CommandGuardIo`: USB に書く前に毎回**書込みバッファ全体**を見て、製品
+`OpenPortSession` が S3 で検証済みの手順で書くバイト列と完全に一致するものだけを書く（2026-12-21 PR #52 レビュー P1-1 で強化。
+以前は最初の CR LF までしか見ず、後ろに付いたバイトもそのまま転送していた）:
+- resync は `\r\n\r\n`（4 バイト）ちょうど
+- 通常コマンドは許可行 1 本＋CR LF で、後ろに何もない: `ati`、`atr 16 n`、`ata n`、`ato3 4608 4800 0 n`（製品のフラグ
+  NO_CHECKSUM|K_LINE_ONLY=4608 のみ）、`atc3 n`
+- `atf3 1 0 1 n` は行＋CR LF＋製品の pass-all payload（mask `00`、pattern `00` の 2 バイト）ちょうど
+- 番号 n は製品の範囲 256..65535（先頭ゼロ不可）、全体 32 バイト以下。行内の CR/LF・非 ASCII は拒否
+それ以外（`att`/`ats`、2 本目のコマンドの追記、filter payload の長さ・値違いなど）は **1 バイトも転送せず**、
 書込みは -1 で失敗扱いになり、製品 transport が切断として止めて閉じる（`STOPPED_GUARD`、
-`refused_by_guard` に記録）。JSON の `sent` は送ったコマンド列（番号なし）。
+`refused_by_guard` に長さと先頭の印字可能部分を記録）。JSON の `sent` は送ったコマンド列（番号なし）。
 正常時は `["resync","ati","atr 16","ata","atr 16","ato3","atf3","atc3","ata"]`（JVM 試験で確認）。
 
 ## 3. Lab での手順（Ubuntu Lab → Beam Pro、Wireless ADB）
@@ -83,8 +90,9 @@ adb -s "$ANDROID_SERIAL" shell am force-stop io.github.zawa356.romlogger.j2534la
 
 ### 期待される出力
 
-- `synthetic`: case 行が 13 件、最後に
-  `{"type":"summary","mode":"synthetic","result":"PASS","cases":13,"passed":13,"failed":0,...,"runtime":"Dalvik 2.1.0 (API ..)"}`
+- `synthetic`: case 行が 14 件（PR #52 レビュー対応前の APK は 13 件）、最後に
+  `{"type":"summary","mode":"synthetic","result":"PASS","cases":14,"passed":14,"failed":0,...,"runtime":"Dalvik 2.1.0 (API ..)"}`。
+  `kline.wrong_length_is_bad_response` は `kline.wrong_length_is_sync_uncertain` に改名（欠測理由が `sync_uncertain` に変わったため）
   （`runtime` が `Dalvik` なら ART 上で実行された証跡）。
 - `enumerate`（OpenPort 挿入中、harness 未許可）:
   `{"type":"device",...,"vid_pid":"0403:cc4d","kind":"OPENPORT2","has_permission":false,"serial":"not_read",...,"bulk_pipe":"if1 out=02 in=82 mps=64"}`
@@ -121,7 +129,9 @@ root なしでは adb から付与できないので、`adapter` を通すには
 `.github/workflows/j2534-experiment.yml`（`experiment/**` への push で実行）:
 
 - `harness`: `:j2534-harness:testDebugUnitTest`（`SyntheticSuite` 全件、`EnumerateReport`、`AdapterProbe`
-  を偽 OpenPort で：権限なし→何も開かない、正常時のコマンド列と close ACK、pin16 超過で `ato3` なし、ガードの拒否）
+  を偽 OpenPort で：権限なし→何も開かない、正常時のコマンド列と close ACK、pin16 超過で `ato3` なし、ガードの拒否。
+  PR #52 レビュー後はガードの全バッファ検証（後続ゴミ・2 本目追記・filter payload 違い・埋込み CR/LF・過大長で 0 バイト転送、
+  製品 `OpenPortSession` の実手順がガードを無変更で通ること）と、synthetic の `kline.late_reply_not_attributed`（14 ケース目）を含む）
   → `:j2534-harness:assembleDebug` → artifact `j2534-harness-debug`、APK の sha256/size を step summary に。
 - `harness-emulator`: API 33 エミュレーター（ART）に APK を入れ、`run-modes.sh` で
   `synthetic`（PASS 必須）・`enumerate`・`adapter`（エミュレーターに OpenPort はないので `NO_DEVICE`）を実行。

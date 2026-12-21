@@ -24,6 +24,8 @@ class FakeOpenPortIo(
     var recordChunk = 512
     var closed = 0
         private set
+    /** Continuous K-line traffic: when set, every bulkIn with nothing queued delivers this as a data record. */
+    var chatter: ByteArray? = null
 
     val lines = mutableListOf<String>()
     private val out = ArrayDeque<Byte>()
@@ -33,6 +35,9 @@ class FakeOpenPortIo(
     private var filter = false
 
     fun unplug() { gone = true }
+
+    /** Queues [bytes] as a received K-line data record on channel 3 (a stray/late ECU frame). */
+    fun injectKLine(bytes: ByteArray) = record(3, bytes)
 
     override fun bulkOut(bytes: ByteArray, timeoutMs: Int): Int {
         if (gone) return -1
@@ -53,7 +58,12 @@ class FakeOpenPortIo(
 
     override fun bulkIn(buffer: ByteArray, timeoutMs: Int): Int {
         if (gone) return -1
-        if (out.isEmpty()) { clock.advance(timeoutMs.toLong()); return 0 }
+        if (out.isEmpty()) {
+            val c = chatter
+            if (c == null) { clock.advance(timeoutMs.toLong()); return 0 }
+            clock.advance(5)
+            record(3, c)
+        }
         var n = 0
         while (n < buffer.size && n < 64 && out.isNotEmpty()) buffer[n++] = out.poll()
         return n

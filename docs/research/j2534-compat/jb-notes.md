@@ -43,11 +43,21 @@
 - 未知フィルタ種別は ERR_FAILED、ISO15765 以外の FLOW_CONTROL は ERR_NOT_SUPPORTED、PASS/BLOCK に渡された flowControl は無視。
 - OpenPort backend はタイミング設定（P1/P3/P4 等）を ERR_NOT_SUPPORTED で拒否する。製品 transport は `ats` を送らず、値を保存だけすると成功の偽装になるため。`SsmOverJ2534` はこれを notes に記録して継続する。RomRaider のように SET_CONFIG 失敗で中断するクライアントはこの経路で止まる（J-C への申し送り）。
 - OpenPort backend の Disconnect はセッションごと閉じる（`atc3`→`ata`→USB close）。製品セッションがチャネル単独解放を公開していないため。再 Connect は新しいセッションで identify からやり直す。
-- `SsmOverJ2534` は交換ごとの CLEAR_RX_BUFFER が失敗しても継続し、状態ごとに1回 notes に記録する（古い応答はデコーダと期待長で弾く）。
+- ~~`SsmOverJ2534` は交換ごとの CLEAR_RX_BUFFER が失敗しても継続し、状態ごとに1回 notes に記録する（古い応答はデコーダと期待長で弾く）。~~ **2026-12-21 PR #52 レビュー P1-2 で変更**: `parseRead` が見るのは opcode・方向・長さだけなので、同じ幅で別アドレスの要求に対する遅れた応答は内容で見分けられない。これを前提に fail closed にした。
+  - 同期不確実（`syncUncertain`）にする事象: CLEAR_RX_BUFFER 失敗、無応答（タイムアウト・書込み/受信失敗）、検証失敗（想定外 opcode・長さ不一致）、応答の後の余分なフレーム／バイト。
+  - 同期不確実の間は要求を送らず、まず resync: (1) CLEAR_RX_BUFFER（結果は notes のみ）と ReadMsgs による「`quietMs`=20 ms 無受信まで」の drain（上限 `maxDrainMs`=500 ms。製品 `SsmExchanger` の失敗後 drain と同じ考え方）、(2) 0xBF init をマーカーとして送り、0xFF 応答より前に来た ECU フレームは古い応答として捨てる（K-Line は半二重で ECU は要求順に応答するので、マーカーの応答が来た時点でそれ以前の応答はすべて届いている。0xE8 の読取応答はマーカーと取り違えない）、(3) マーカー後 `probationQuietMs`=30 ms 余分なフレームがないこと。
+  - resync 直後の最初の読取は probation: 応答後 30 ms 余分なフレームを監視し、来たら応答を帰属させない。通常時は既に届いている分だけを確認する（遅延を増やさない）。
+  - 帰属できない値は欠測 `sync_uncertain`（`SsmJ2534MissingReasons.SYNC_UNCERTAIN`）。従来 `ecu_bad_response` にしていた長さ不一致・想定外コードもこちらに変わった。resync に失敗したら、その周期の残りは `sync_uncertain` で何も送らない。次の周期で再試行。
+  - 残る限界: 物理的にあり得ない「ECU が後続要求を飛ばして古い要求に答える」挙動は、probation の監視窓の外で起きれば検出できない（試験用の `LATE_REPLY_NEXT_READ` は窓の中に届く形で検出を確認）。
+- OpenPort backend の CLEAR_RX_BUFFER（P1-2）: 以前は自前の framer だけを消して NOERROR を返しており、製品リンク内部の K-Line キューと USB に届いている未読データが残った。`core/` は変えず、公開 API の `VehicleTransport.read` で読み捨て、`CLEAR_QUIET_MS`=20 ms 無受信を確認できた時だけ成功にした（上限 `CLEAR_MAX_MS`=500 ms、超えたら ERR_FAILED、切断は ERR_DEVICE_NOT_CONNECTED）。製品の read はリンクのキューを先に渡し、キューが空で USB から K-Line レコードが来なかったときだけ 0 を返すので、静穏の確認はリンクのキューとそれまでにアダプターが届けたデータの両方を捨てたことを意味する。静穏窓の後に ECU が出すバイトはどの CLEAR_RX_BUFFER でも消せない（上の fail closed で扱う）。製品デコーダ内に USB パケットをまたいだ未完成レコードが窓の後も残る可能性は残余として記録。
+- 仮想 K-Line の CLEAR_RX_BUFFER は到着済みのデータだけを捨てる（P1-2 で修正。以前は未来に届く予定のバイトまで消せてしまい、実機より楽観的だった）。
+- OpenPort backend の TxFlags（P2-1）: デバイス層は ISO9141 で `WAIT_P3_MIN_ONLY` を受理するが、OpenPort backend は ERR_NOT_SUPPORTED で拒否し何も送らない。製品 `Transport.write` は `att` を即送り、1メッセージ単位の P3 制御も呼出しごとのタイムアウトも持たないため。WriteMsgs の timeout 引数は OpenPort では効かず、製品リンクの固定タイムアウト（`OpenPortTimeouts`: `att` 送信予算 1 s + 猶予 0.5 s、コマンド 2 s）で戻る。新しい物理タイミング制御は追加しない。仮想 backend はタイミングを模擬しない（従来どおり `unmodelledConfig` で明示）。
 - ISO15765 の WriteMsgs timeout 0: J2534 では「キューに積んで即戻る」だが、本実装は TX キューを持たないため最大 `maxBlockingTransmitMs`（既定 1 s、N_Bs 1回分）待って ERR_TIMEOUT。デバイスの全呼出しは `@Synchronized` なので、他スレッドの close はこの間（最大約1 s）待つ。従来は 60 s。
 - 「未対応パラメータ」は推定: 一括読取が無応答のとき1項目ずつ再読取し、同じ周期で他の要求に応答があったのに無応答の項目を `ecu_unsupported_address` とする。何も応答がなければ通信失敗（`ecu_no_response`）。リンク断以降は `not_read_link_down`。欠測は 0 にしない。
 
 ## 試験（JVM、合成）
+2026-12-21 PR #52 レビュー対応: `./gradlew :core:test :j2534-compat:test` → j2534 203件 PASS、core 311件 PASS（変更なし）。追加・変更: SSM 同期（遅延応答が次の読取の待ちに届く→`sync_uncertain`→回復、resync 中の遅延応答は破棄、残留フレーム、CLEAR_RX 失敗時の resync と fail closed、余分フレーム）を仮想と OpenPort フェイクの両方で、OpenPort CLEAR_RX（drain 成功・連続受信で ERR_FAILED・抜去で ERR_DEVICE_NOT_CONNECTED）、`WAIT_P3_MIN_ONLY` 拒否、仮想 CLEAR_RX が未到着バイトを消さないこと。
+
 2026-12-20 J-F: `./gradlew :core:test :j2534-compat:test` → j2534 189件 PASS、core 311件 PASS。追加は `integration/Iso15765ObdEndToEndTest`（PassThruDevice + VirtualCanBackend + VirtualObd2Ecu: モード01 PID 0C 単一フレーム、モード09 VIN 複数フレーム、LOOPBACK エコー1件、TX_INDICATION 配信、サービス04 拒否でバス無送信、未対応PIDは無応答＝タイムアウト、close でワーカー停止、RomRaider の ISO15765 SET_CONFIG 列、`PassThruObd2Transport.open`＋`Obd2Client`、timeout 0 の上限と別スレッド close、非OBD宛先拒否の11件）、device 単体5件、SSM 1件。
 
 以下は J-B 時点の記録:

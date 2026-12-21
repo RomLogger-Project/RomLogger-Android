@@ -29,6 +29,12 @@ object SsmJ2534MissingReasons {
     const val UNSUPPORTED_ADDRESS = "ecu_unsupported_address"
     /** Not requested because the link was lost earlier in the cycle. */
     const val NOT_READ = "not_read_link_down"
+    /**
+     * No frame could be attributed to this request with certainty: an unexpected, mis-sized or
+     * extra frame arrived, or request/response sync could not be re-established before the
+     * request, so it was not sent (PR #52 review P1-2). Never filled with a value.
+     */
+    const val SYNC_UNCERTAIN = "sync_uncertain"
 }
 
 /** One parameter of a cycle: [value] or [missingReason], never both; a missing value is never 0. */
@@ -53,11 +59,31 @@ sealed interface SsmJ2534Init {
  *
  * Requests are built only with the product [SsmRequests] (0xBF / 0xA8), responses parsed
  * with the product [SsmResponses]. Missing values carry a reason:
- * communication failure ([SsmMissingReasons.NO_RESPONSE]), malformed/unexpected answer
- * ([SsmMissingReasons.BAD_RESPONSE]), conversion failure ([SsmMissingReasons.DECODE_FAILED]),
- * unsupported address ([SsmJ2534MissingReasons.UNSUPPORTED_ADDRESS], heuristic: silence for
- * the parameter alone while the ECU answered other requests in the same cycle) and not read
- * ([SsmJ2534MissingReasons.NOT_READ]).
+ * communication failure ([SsmMissingReasons.NO_RESPONSE]), conversion failure
+ * ([SsmMissingReasons.DECODE_FAILED]), unsupported address
+ * ([SsmJ2534MissingReasons.UNSUPPORTED_ADDRESS], heuristic: silence for the parameter alone
+ * while the ECU answered other requests in the same cycle), not read
+ * ([SsmJ2534MissingReasons.NOT_READ]) and sync uncertain ([SsmJ2534MissingReasons.SYNC_UNCERTAIN]).
+ *
+ * Request/response sync fails closed (PR #52 review P1-2). An SSM read answer carries no
+ * request id: a late answer to an earlier request with the same width cannot be told apart
+ * by content. So the client keeps a `syncUncertain` state, set by any of: CLEAR_RX_BUFFER
+ * failing, a request without answer (timeout/write or read failure), an answer that fails
+ * validation (wrong command, length mismatch), or an extra frame/bytes after an answer.
+ * While it is set no request is sent until [resync] succeeds:
+ * 1. CLEAR_RX_BUFFER (result only noted) and ReadMsgs drain until nothing arrived for
+ *    [Options.quietMs] (bounded by [Options.maxDrainMs]), like the product SsmExchanger's
+ *    post-failure drain;
+ * 2. an SSM init (0xBF) as a sync marker: frames before its 0xFF answer are stale and
+ *    dropped; because the ECU answers requests in order on the half-duplex K-line, its 0xFF
+ *    answer means every earlier answer has already arrived (and was dropped). A read answer
+ *    (0xE8) cannot be mistaken for the marker;
+ * 3. no further frame for [Options.probationQuietMs] after the marker.
+ * The first read after a resync is "on probation": after its answer the client listens for
+ * [Options.probationQuietMs] and treats any extra frame as desync (the answer is then not
+ * attributed). Otherwise it only checks what has already arrived (no added latency).
+ * When resync fails, the request and the rest of the cycle are reported SYNC_UNCERTAIN and
+ * nothing more is sent in that cycle; the next cycle tries again (or reconnect).
  *
  * Timing parameters a backend refuses with ERR_NOT_SUPPORTED are noted in [notes] and do not
  * stop the session (the OpenPort backend cannot apply them; see OpenPortKLineBackend).
@@ -80,6 +106,12 @@ class SsmOverJ2534 @JvmOverloads constructor(
         val maxAddressesPerRequest: Int = SsmProtocol.MAX_ADDRESSES_PER_REQUEST,
         /** Re-read silent parameters one by one to tell unsupported addresses from link loss. */
         val probeSilentParameters: Boolean = true,
+        /** Resync drain: the line must be quiet this long (ms). */
+        val quietMs: Int = 20,
+        /** Resync drain gives up (sync stays uncertain) after this long (ms). */
+        val maxDrainMs: Int = 500,
+        /** After the resync marker and after the first read following it: listen this long for extra frames (ms). */
+        val probationQuietMs: Int = 30,
     )
 
     private var deviceId = -1
@@ -96,6 +128,21 @@ class SsmOverJ2534 @JvmOverloads constructor(
         private set
 
     var echoesSkipped = 0L
+        private set
+
+    /** True when the next request must be preceded by a successful [resync]. */
+    var syncUncertain = false
+        private set
+
+    /** First read after a resync: extra frames are looked for during [Options.probationQuietMs]. */
+    private var probation = false
+
+    /** Resync attempts / successes, and ECU frames dropped as stale or extra (diagnostics). */
+    var resyncAttempts = 0
+        private set
+    var resyncSuccesses = 0
+        private set
+    var staleFramesDropped = 0L
         private set
 
     val isOpen: Boolean get() = channelId >= 0
@@ -135,62 +182,204 @@ class SsmOverJ2534 @JvmOverloads constructor(
         return S.STATUS_NOERROR
     }
 
+    // ---- receive helpers --------------------------------------------------------------
+
+    private sealed interface Rx {
+        class Msg(val msg: PassThruMsg) : Rx
+        data object None : Rx
+        /** ReadMsgs failed; [linkLost] when the device/channel is gone. */
+        class Failed(val status: Int, val linkLost: Boolean) : Rx
+    }
+
+    private val slot = arrayOfNulls<PassThruMsg>(1)
+
+    private fun readOne(timeoutMs: Int): Rx {
+        val cnt = intArrayOf(1)
+        val st = api.passThruReadMsgs(channelId, slot, cnt, timeoutMs.coerceAtLeast(0))
+        if (cnt[0] == 1) return Rx.Msg(slot[0]!!)
+        return when (st) {
+            S.STATUS_NOERROR, S.ERR_TIMEOUT, S.ERR_BUFFER_EMPTY -> Rx.None
+            S.ERR_BUFFER_OVERFLOW -> { notes0 += "receive buffer overflow reported"; Rx.Failed(st, false) }
+            else -> {
+                j2534Fail("PassThruReadMsgs", st)
+                Rx.Failed(st, st == S.ERR_DEVICE_NOT_CONNECTED || st == S.ERR_INVALID_CHANNEL_ID)
+            }
+        }
+    }
+
+    private fun isEcho(m: PassThruMsg) = m.rxStatus and J2534RxStatus.TX_MSG_TYPE != 0
+
+    /** Next ECU→tester frame already in [decoder]; tester→ECU (echo) frames are skipped. */
+    private fun nextEcuFrame(decoder: SsmFrameDecoder): SsmFrame? {
+        while (true) {
+            val f = decoder.next() ?: return null
+            if (f.direction == SsmDirection.TESTER_TO_ECU) { echoesSkipped++; continue }
+            return f
+        }
+    }
+
+    /**
+     * True when anything beyond the accepted frame is seen: a further ECU frame or partial
+     * bytes in [decoder], or a non-echo message within [windowMs] (0 = only what has already
+     * arrived). A receive failure here also counts as uncertain.
+     */
+    private fun extraAfterResponse(decoder: SsmFrameDecoder, windowMs: Int): Boolean {
+        if (nextEcuFrame(decoder) != null || decoder.bufferedBytes > 0) return true
+        val deadline = clock.nowMs() + windowMs
+        var reads = 0
+        while (reads++ <= MAX_READS_PER_EXCHANGE) {
+            val remaining = (deadline - clock.nowMs()).toInt()
+            when (val r = readOne(remaining.coerceAtLeast(0))) {
+                is Rx.Msg -> if (isEcho(r.msg)) echoesSkipped++ else {
+                    decoder.feed(r.msg.data)
+                    if (nextEcuFrame(decoder) != null || decoder.bufferedBytes > 0) return true
+                }
+                Rx.None -> if (remaining <= 0) return false
+                is Rx.Failed -> return true
+            }
+        }
+        return true
+    }
+
+    private fun markUncertain(why: String) {
+        syncUncertain = true
+        probation = false
+        val note = "sync uncertain: $why"
+        if (note !in notes0 && notes0.size < MAX_NOTES) notes0 += note
+    }
+
+    /**
+     * Re-establishes request/response sync (see class doc). Returns null on success, or the
+     * reason it failed ([Ex.Silent] with linkLost when the link is gone, else [Ex.Desync]).
+     * Sends exactly one request (the 0xBF init marker), and only after the line is quiet.
+     */
+    private fun resync(): Ex? {
+        resyncAttempts++
+        val cst = api.passThruIoctl(channelId, J2534Ioctl.CLEAR_RX_BUFFER, null, null)
+        if (cst != S.STATUS_NOERROR) noteClearFailure(cst)
+        // 1. drain until quiet
+        val start = clock.nowMs()
+        var lastData = start
+        var reads = 0
+        while (true) {
+            when (val r = readOne(options.quietMs)) {
+                is Rx.Msg -> if (isEcho(r.msg)) echoesSkipped++ else { staleFramesDropped++; lastData = clock.nowMs() }
+                Rx.None -> if (clock.nowMs() - lastData >= options.quietMs) break
+                is Rx.Failed -> return if (r.linkLost) Ex.Silent(true, "resync drain: ${S.name(r.status)}")
+                else Ex.Desync("resync drain failed: ${S.name(r.status)}", sent = false)
+            }
+            if (clock.nowMs() - start >= options.maxDrainMs || reads++ > MAX_READS_PER_EXCHANGE) {
+                return Ex.Desync("line not quiet for ${options.quietMs}ms within ${options.maxDrainMs}ms", sent = false)
+            }
+        }
+        // 2. init marker
+        val out = SsmRequests.init().toBytes()
+        val n = intArrayOf(1)
+        val wst = api.passThruWriteMsgs(channelId, arrayOf(PassThruMsg(J2534Protocol.ISO9141, data = out)), n, WRITE_TIMEOUT_MS)
+        if (wst != S.STATUS_NOERROR || n[0] != 1) {
+            j2534Fail("PassThruWriteMsgs (resync marker)", wst)
+            return if (wst == S.ERR_DEVICE_NOT_CONNECTED) Ex.Silent(true, "resync marker write ${S.name(wst)}")
+            else Ex.Desync("resync marker write ${S.name(wst)}", sent = false)
+        }
+        val decoder = SsmFrameDecoder()
+        val deadline = clock.nowMs() + responseDeadlineMs(out.size, null)
+        reads = 0
+        var marker = false
+        while (!marker) {
+            val remaining = (deadline - clock.nowMs()).toInt()
+            if (remaining <= 0 || reads++ > MAX_READS_PER_EXCHANGE) break
+            when (val r = readOne(remaining)) {
+                is Rx.Msg -> if (isEcho(r.msg)) echoesSkipped++ else {
+                    decoder.feed(r.msg.data)
+                    while (true) {
+                        val f = nextEcuFrame(decoder) ?: break
+                        if (f.command == SsmProtocol.RESP_INIT) { marker = true; break }
+                        staleFramesDropped++ // an earlier answer, arriving before the marker: dropped
+                    }
+                }
+                Rx.None -> Unit
+                is Rx.Failed -> return if (r.linkLost) Ex.Silent(true, "resync marker read: ${S.name(r.status)}")
+                else Ex.Desync("resync marker read failed: ${S.name(r.status)}", sent = false)
+            }
+        }
+        if (!marker) return Ex.Desync("no answer to the resync marker", sent = false)
+        // 3. nothing may follow the marker
+        if (extraAfterResponse(decoder, options.probationQuietMs)) {
+            staleFramesDropped++
+            return Ex.Desync("extra frame after the resync marker", sent = false)
+        }
+        resyncSuccesses++
+        syncUncertain = false
+        probation = true
+        return null
+    }
+
+    private fun noteClearFailure(st: Int) {
+        val note = "CLEAR_RX_BUFFER returned ${S.name(st)}; resync (drain + init marker) required before the next request"
+        if (note !in notes0) notes0 += note
+    }
+
+    private fun responseDeadlineMs(requestSize: Int, expectedDataLength: Int?): Long {
+        val expected = (expectedDataLength ?: 64) + SsmProtocol.FRAME_OVERHEAD
+        return options.responseMs + options.perByteMs.toLong() * (requestSize * 2 + expected)
+    }
+
     // ---- one exchange -------------------------------------------------------------------
 
     private sealed interface Ex {
         class Frame(val frame: SsmFrame) : Ex
         /** No answer: [linkLost] when the J2534 layer reported the device/link gone. */
         class Silent(val linkLost: Boolean, val detail: String) : Ex
+        /** No frame can be attributed; [sent] is false when the request was not sent (resync failed). */
+        class Desync(val detail: String, val sent: Boolean) : Ex
     }
 
     private fun exchange(request: SsmRequest, expectedDataLength: Int?): Ex {
         if (!isOpen) return Ex.Silent(true, "not open")
-        // Drop late answers of an earlier request before sending.
+        // Drop late answers of an earlier request before sending; failure means we cannot know.
         val cst = api.passThruIoctl(channelId, J2534Ioctl.CLEAR_RX_BUFFER, null, null)
         if (cst != S.STATUS_NOERROR) {
-            // Not fatal: a stale frame is still rejected by the decoder/expected length. Noted once per status.
-            val note = "CLEAR_RX_BUFFER returned ${S.name(cst)}; stale frames from earlier requests may remain"
-            if (note !in notes0) notes0 += note
+            noteClearFailure(cst)
+            markUncertain("CLEAR_RX_BUFFER ${S.name(cst)}")
         }
+        if (syncUncertain) resync()?.let { return it }
+        val onProbation = probation
+        probation = false
         val out = request.toBytes()
         val n = intArrayOf(1)
-        val wst = api.passThruWriteMsgs(channelId, arrayOf(PassThruMsg(J2534Protocol.ISO9141, data = out)), n, 300)
+        val wst = api.passThruWriteMsgs(channelId, arrayOf(PassThruMsg(J2534Protocol.ISO9141, data = out)), n, WRITE_TIMEOUT_MS)
         if (wst != S.STATUS_NOERROR || n[0] != 1) {
             j2534Fail("PassThruWriteMsgs", wst)
+            markUncertain("write ${S.name(wst)}")
             return Ex.Silent(wst == S.ERR_DEVICE_NOT_CONNECTED, "write ${S.name(wst)}")
         }
-        val expected = (expectedDataLength ?: 64) + SsmProtocol.FRAME_OVERHEAD
-        val deadline = clock.nowMs() + options.responseMs + options.perByteMs.toLong() * (out.size * 2 + expected)
+        val deadline = clock.nowMs() + responseDeadlineMs(out.size, expectedDataLength)
         val decoder = SsmFrameDecoder()
-        val slot = arrayOfNulls<PassThruMsg>(1)
         var reads = 0
         while (true) {
-            val remaining = deadline - clock.nowMs()
+            val remaining = (deadline - clock.nowMs()).toInt()
             if (remaining <= 0 || reads++ > MAX_READS_PER_EXCHANGE) break
-            val cnt = intArrayOf(1)
-            val st = api.passThruReadMsgs(channelId, slot, cnt, remaining.toInt())
-            if (cnt[0] == 1) {
-                val m = slot[0]!!
-                if (m.rxStatus and J2534RxStatus.TX_MSG_TYPE != 0) {
-                    echoesSkipped++
-                } else {
-                    decoder.feed(m.data)
-                    while (true) {
-                        val f = decoder.next() ?: break
-                        if (f.direction == SsmDirection.TESTER_TO_ECU) { echoesSkipped++; continue }
+            when (val r = readOne(remaining)) {
+                is Rx.Msg -> if (isEcho(r.msg)) echoesSkipped++ else {
+                    decoder.feed(r.msg.data)
+                    val f = nextEcuFrame(decoder)
+                    if (f != null) {
+                        if (extraAfterResponse(decoder, if (onProbation) options.probationQuietMs else 0)) {
+                            staleFramesDropped += 2
+                            markUncertain("extra frame after a response")
+                            return Ex.Desync("extra frame after the response; neither attributed", sent = true)
+                        }
                         return Ex.Frame(f)
                     }
                 }
-            }
-            when (st) {
-                S.STATUS_NOERROR, S.ERR_TIMEOUT, S.ERR_BUFFER_EMPTY -> Unit
-                S.ERR_BUFFER_OVERFLOW -> notes0 += "receive buffer overflow reported"
-                else -> {
-                    j2534Fail("PassThruReadMsgs", st)
-                    return Ex.Silent(st == S.ERR_DEVICE_NOT_CONNECTED || st == S.ERR_INVALID_CHANNEL_ID, "read ${S.name(st)}")
+                Rx.None -> Unit
+                is Rx.Failed -> {
+                    markUncertain("read ${S.name(r.status)}")
+                    return Ex.Silent(r.linkLost, "read ${S.name(r.status)}")
                 }
             }
         }
+        markUncertain("no response within deadline")
         return Ex.Silent(false, "no response within deadline")
     }
 
@@ -198,24 +387,35 @@ class SsmOverJ2534 @JvmOverloads constructor(
 
     fun init(): SsmJ2534Init = when (val r = exchange(SsmRequests.init(), null)) {
         is Ex.Silent -> SsmJ2534Init.Failed(true, r.detail)
+        is Ex.Desync -> SsmJ2534Init.Failed(true, "${SsmJ2534MissingReasons.SYNC_UNCERTAIN}: ${r.detail}")
         is Ex.Frame -> when (val p = SsmResponses.parseInit(r.frame)) {
             is SsmOutcome.Ok -> SsmJ2534Init.Ok(p.value)
-            is SsmOutcome.Failed -> SsmJ2534Init.Failed(false, "${p.error.kind}: ${p.error.detail}")
+            is SsmOutcome.Failed -> {
+                markUncertain("unexpected init answer")
+                SsmJ2534Init.Failed(false, "${p.error.kind}: ${p.error.detail}")
+            }
         }
     }
 
     private sealed interface ChunkResult {
         class Bytes(val bytes: ByteArray) : ChunkResult
-        class Bad(val detail: String) : ChunkResult
+        /** No value may be attributed; [sent] is false when the request was never sent. */
+        class Unsynced(val detail: String, val sent: Boolean) : ChunkResult
         class Silent(val linkLost: Boolean, val detail: String) : ChunkResult
     }
 
     private fun readChunk(addresses: List<Int>): ChunkResult =
         when (val ex = exchange(SsmRequests.readAddresses(addresses), 1 + addresses.size)) {
             is Ex.Silent -> ChunkResult.Silent(ex.linkLost, ex.detail)
+            is Ex.Desync -> ChunkResult.Unsynced(ex.detail, ex.sent)
             is Ex.Frame -> when (val p = SsmResponses.parseRead(ex.frame, addresses.size)) {
                 is SsmOutcome.Ok -> ChunkResult.Bytes(p.value)
-                is SsmOutcome.Failed -> ChunkResult.Bad("${p.error.kind}: ${p.error.detail}")
+                is SsmOutcome.Failed -> {
+                    // Opcode/direction/length are all parseRead can check: a frame failing them may
+                    // be an answer to another request, so it is evidence of lost sync.
+                    markUncertain("read answer failed validation")
+                    ChunkResult.Unsynced("${p.error.kind}: ${p.error.detail}", sent = true)
+                }
             }
         }
 
@@ -241,17 +441,23 @@ class SsmOverJ2534 @JvmOverloads constructor(
             }
         }
 
+        // Set when resync failed: nothing more is sent in this cycle (fail closed).
+        var unsynced = false
+
+        fun unsyncedValue(p: SsmParameterAddress) = SsmJ2534Value(p.parameterId, null, SsmJ2534MissingReasons.SYNC_UNCERTAIN)
+
         for (chunk in chunks(parameters)) {
             if (linkLost) {
                 chunk.forEach { result[it.parameterId] = SsmJ2534Value(it.parameterId, null, SsmJ2534MissingReasons.NOT_READ) }
                 continue
             }
+            if (unsynced) { chunk.forEach { result[it.parameterId] = unsyncedValue(it) }; continue }
             when (val r = readChunk(chunk.flatMap { it.addresses })) {
                 is ChunkResult.Bytes -> { answered = true; decode(chunk, r.bytes) }
-                is ChunkResult.Bad -> {
-                    answered = true
-                    errors += r.detail
-                    chunk.forEach { result[it.parameterId] = SsmJ2534Value(it.parameterId, null, SsmMissingReasons.BAD_RESPONSE) }
+                is ChunkResult.Unsynced -> {
+                    errors += "${SsmJ2534MissingReasons.SYNC_UNCERTAIN}: ${r.detail}"
+                    if (!r.sent) unsynced = true
+                    chunk.forEach { result[it.parameterId] = unsyncedValue(it) }
                 }
                 is ChunkResult.Silent -> {
                     errors += r.detail
@@ -267,23 +473,31 @@ class SsmOverJ2534 @JvmOverloads constructor(
 
         // Silent chunks: probe parameters one by one while the link is there. When nothing has
         // answered yet, a first silent probe means the ECU is quiet as a whole: stop probing.
+        // Each probe follows a silence, so it is preceded by a resync (see class doc).
         val stillSilent = mutableListOf<SsmParameterAddress>()
         var probeSilentCount = 0
+        var probesSkipped = false
         for (p in silent) {
-            val skip = linkLost || !options.probeSilentParameters || (!answered && probeSilentCount > 0) ||
+            val skip = linkLost || unsynced || !options.probeSilentParameters || (!answered && probeSilentCount > 0) ||
                 (silent.size == 1 && !answered && parameters.size == 1)
-            if (skip) { stillSilent += p; continue }
+            if (skip) { stillSilent += p; if (unsynced) probesSkipped = true; continue }
             when (val r = readChunk(p.addresses)) {
                 is ChunkResult.Bytes -> { answered = true; decode(listOf(p), r.bytes) }
-                is ChunkResult.Bad -> {
-                    answered = true
-                    errors += r.detail
-                    result[p.parameterId] = SsmJ2534Value(p.parameterId, null, SsmMissingReasons.BAD_RESPONSE)
+                is ChunkResult.Unsynced -> {
+                    errors += "${SsmJ2534MissingReasons.SYNC_UNCERTAIN}: ${r.detail}"
+                    if (r.sent) {
+                        result[p.parameterId] = unsyncedValue(p)
+                    } else {
+                        // The probe was never sent; the parameter's own request stayed silent.
+                        unsynced = true
+                        probesSkipped = true
+                        stillSilent += p
+                    }
                 }
                 is ChunkResult.Silent -> { probeSilentCount++; if (r.linkLost) linkLost = true; stillSilent += p }
             }
         }
-        val reason = if (answered && !linkLost && options.probeSilentParameters) SsmJ2534MissingReasons.UNSUPPORTED_ADDRESS
+        val reason = if (answered && !linkLost && !probesSkipped && options.probeSilentParameters) SsmJ2534MissingReasons.UNSUPPORTED_ADDRESS
         else SsmMissingReasons.NO_RESPONSE
         stillSilent.forEach { result[it.parameterId] = SsmJ2534Value(it.parameterId, null, reason) }
 
@@ -314,5 +528,7 @@ class SsmOverJ2534 @JvmOverloads constructor(
     companion object {
         const val BAUD = 4800
         private const val MAX_READS_PER_EXCHANGE = 1000
+        private const val WRITE_TIMEOUT_MS = 300
+        private const val MAX_NOTES = 32
     }
 }
