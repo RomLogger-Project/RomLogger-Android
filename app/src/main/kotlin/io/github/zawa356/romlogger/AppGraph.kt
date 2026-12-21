@@ -389,7 +389,7 @@ class AppGraph(context: Context) {
     @Synchronized
     fun activeProfileRevision(): ProfileRevision {
         val s = settings.settings.value
-        val profile = BuiltInProfiles.byId(s.activeMeasurementProfileId) ?: BuiltInProfiles.byId(BuiltInProfiles.STANDARD)!!
+        val profile = activeProfile(s)
         // Server registers a revision for one device/vehicle (409 PROFILE_SCOPE otherwise):
         // never reuse a revision across an assignment change.
         val scope = s.deviceId to s.vehicleId
@@ -415,8 +415,20 @@ class AppGraph(context: Context) {
         return rev
     }
 
-    fun ecuTargetHz(): Double =
-        (BuiltInProfiles.byId(settings.settings.value.activeMeasurementProfileId) ?: BuiltInProfiles.byId(BuiltInProfiles.STANDARD)!!).ecuTargetHz
+    fun ecuTargetHz(): Double = activeProfile(settings.settings.value).ecuTargetHz
+
+    /**
+     * Profile of the next run. S6 daily: only the product presets (BuiltInProfiles.PRODUCT) are
+     * offered; a stored ID outside them (e.g. the AppSettings default "standard") starts
+     * vehicle_basic. Other builds: unchanged.
+     */
+    fun activeProfile(s: AppSettings = settings.settings.value): MeasurementProfile =
+        if (vehicle != null) {
+            BuiltInProfiles.PRODUCT.firstOrNull { it.profileId == s.activeMeasurementProfileId }
+                ?: BuiltInProfiles.byId(BuiltInProfiles.VEHICLE_BASIC)!!
+        } else {
+            BuiltInProfiles.byId(s.activeMeasurementProfileId) ?: BuiltInProfiles.byId(BuiltInProfiles.STANDARD)!!
+        }
 
     /**
      * S3-C C-6: the measured GNSS/IMU mode (ECU UNSUPPORTED) is a Lab/debug aid and is

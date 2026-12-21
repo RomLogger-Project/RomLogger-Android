@@ -326,4 +326,48 @@ class DailySyntheticE2ETest {
         drain()
         assertTrue(spool.records(run, 100_000, -1).all { spool.stateOf(it.recordId) == SyncState.ACKED }, "every record ACKed once the run ended")
     }
+
+    /**
+     * The daily SYNTHETIC_SSM product path as DailyVehicleFeature wires it: bundled synthetic
+     * definition -> DefinitionCatalogStore -> product preset (incl. the ECU-specific knock item,
+     * bound after the ECU init) -> KLineCapacity check -> SyntheticSsmEcu (K-line time model,
+     * allowlist) -> SsmEcuSource(SYNTHETIC) -> SessionManager -> spool -> ACK.
+     */
+    @Test fun productCatalogPresetOverTheSyntheticSsmEcuIsRecordedAndAcked() {
+        val store = io.github.zawa356.romlogger.core.vehicle.product.DefinitionCatalogStore(
+            io.github.zawa356.romlogger.core.vehicle.product.InMemoryDefinitionFiles(), clock)
+        val imported = store.import("synthetic", io.github.zawa356.romlogger.core.vehicle.product.SyntheticProductDefinition.bytes(), synthetic = true)
+        val cat = assertIs<io.github.zawa356.romlogger.core.vehicle.product.ImportResult.Imported>(imported).catalog
+        assertTrue(cat.summary.synthetic)
+        val preset = io.github.zawa356.romlogger.core.config.profile.BuiltInProfiles.byId(
+            io.github.zawa356.romlogger.core.config.profile.BuiltInProfiles.VEHICLE_ENGINE_STATE)!!
+        val factory = ProfileRevisionFactory(UuidGenerator, clock, cat.vocabulary())
+        val rev = factory.create(preset, cat.summary.fingerprint)
+        val ids = rev.parameters.filter { it.channel == ChannelKind.ECU }.map { it.parameterId }
+        val pre = cat.bind(ids, null)
+        assertTrue(StandardParameters.KNOCK_CORRECTION.parameterId !in pre.addresses, "ECU-specific: bound only after init")
+        assertEquals(null, io.github.zawa356.romlogger.core.vehicle.product.KLineCapacity.refusal(pre, ids, preset.ecuTargetHz))
+        val inner = io.github.zawa356.romlogger.core.vehicle.product.SyntheticSsmEcu.transportFactory(clock,
+            io.github.zawa356.romlogger.core.vehicle.product.KLineTiming()) { ms -> if (ms > 0) Thread.sleep(ms) }
+        val src = SsmEcuSource({ io.github.zawa356.romlogger.core.vehicle.adapter.AllowlistedSsmTransport(inner.open()) },
+            pre.addresses, scope, clock, SsmEcuSourceConfig(reconnectDelaysMs = DailyVehicleLimits.RECONNECT_BACKOFF_MS),
+            Provenance.SYNTHETIC, rebindAfterInit = { init -> cat.bind(ids, init).addresses })
+        val t0 = System.nanoTime()
+        session.start(rev, listOf(SourceBinding(src, AcquisitionRequest(ids, preset.ecuTargetHz))))
+        val run = session.snapshot.value.runId!!
+        waitUntil(what = "first product record") { ecuObs().any { it.values.isNotEmpty() } }
+        println("S6C_LATENCY product_start_to_first_record_ms=${(System.nanoTime() - t0) / 1_000_000} items=${ids.size} hz=${preset.ecuTargetHz}")
+        Thread.sleep(3_000)
+        val obs = ecuObs().filter { it.values.isNotEmpty() }
+        val periodMs = (obs.last().capturedAtMs - obs.first().capturedAtMs).toDouble() / (obs.size - 1).coerceAtLeast(1)
+        println("S6C_LATENCY product_effective_hz=${"%.2f".format(1000.0 / periodMs)} cycles=${obs.size}")
+        assertTrue(obs.size >= 3)
+        assertTrue(obs.all { it.provenance == Provenance.SYNTHETIC })
+        val last = obs.last().values.associate { it.parameterId to it.value }
+        assertEquals(ids.toSet(), last.keys, "every preset item incl. the ECU-specific one (bound after init)")
+        assertEquals(1.0, last[StandardParameters.IAM.parameterId], "synthetic IAM 1.0")
+        session.stop()
+        drain()
+        assertTrue(spool.records(run, 100_000, -1).all { spool.stateOf(it.recordId) == SyncState.ACKED })
+    }
 }

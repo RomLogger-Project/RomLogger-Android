@@ -74,7 +74,8 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     private val usb: UsbManager? = ctx.getSystemService(Context.USB_SERVICE) as? UsbManager
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    private val store = DailyCatalogBridge.catalogStore(AndroidDefinitionFiles(java.io.File(ctx.filesDir, "definitions")), SystemClock)
+    private val store = DailyCatalogBridge.catalogStore(
+        io.github.zawa356.romlogger.core.vehicle.product.DirectoryDefinitionFiles(java.io.File(ctx.filesDir, "definitions")), SystemClock)
     private val access = DailyVehicleAccess(DailySafetyAcknowledgement(PrefsSafetyAckStore(prefs)), SystemClock) { UuidGenerator.newId() }
 
     private val _ui = MutableStateFlow(VehicleUi(mode = storedMode(), safetyAcknowledged = access.acknowledgement.isAcknowledged))
@@ -160,7 +161,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         // Standard items must be bound now; ECU-specific ones are bound after the ECU init (ROM ID).
         val unbound = ids.filter { it !in pre.addresses && items[it]?.kind != CatalogItemKind.ECU_SPECIFIC }
         if (unbound.isNotEmpty()) refuse("読めない項目があります: " + unbound.joinToString { names(items, it) })
-        DailyCatalogBridge.kLineRefusal(pre, targetHz)?.let { refuse("K-line の容量を超えます: $it") }
+        DailyCatalogBridge.kLineRefusal(pre, ids, targetHz)?.let { refuse(it) }
 
         // Run / switch authorization (vehicle only; the synthetic ECU touches no adapter).
         var auth: DailyRunAuthorization? = null
@@ -256,7 +257,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         scope.launch {
             val bytes = DailyCatalogBridge.syntheticDefinitionBytes()
             afterImport(if (bytes == null) ImportResult.Rejected("このビルドには合成定義が同梱されていません")
-                else store.import("synthetic", bytes, synthetic = true))
+                else store.import(io.github.zawa356.romlogger.core.vehicle.product.SyntheticProductDefinition.FILE_LABEL, bytes, synthetic = true))
         }
     }
 
