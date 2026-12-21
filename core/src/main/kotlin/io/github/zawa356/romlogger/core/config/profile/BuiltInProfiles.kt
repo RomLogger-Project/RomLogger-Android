@@ -33,5 +33,40 @@ object BuiltInProfiles {
     val ALL: List<MeasurementProfile> by lazy { JSON_SOURCES.map { MeasurementProfileJson.decode(it) } }
     val IDS: Set<String> get() = ALL.map { it.profileId }.toSet()
 
-    fun byId(id: String): MeasurementProfile? = ALL.firstOrNull { it.profileId == id }
+    /**
+     * S6-B product (daily logger) presets. Kept OUT of [ALL]/[IDS] so the standard/fieldTest
+     * builds, the Server and remote plans see exactly the 4 profiles above (unchanged). The daily
+     * build lists them explicitly. Rates stay within [io.github.zawa356.romlogger.core.vehicle.product.KLineCapacity]
+     * (tested) and start conservative; real-car use still begins with the #63 2 Hz stop test.
+     * GNSS recording is on like the existing presets; GNSS UPLOAD is a separate privacy gate
+     * (daily default OFF), not a profile flag.
+     */
+    const val VEHICLE_BASIC = "vehicle_basic"
+    const val VEHICLE_BOOST = "vehicle_boost"
+    const val VEHICLE_ENGINE_STATE = "vehicle_engine_state"
+    const val VEHICLE_FUEL = "vehicle_fuel"
+
+    private val PRODUCT_JSON_SOURCES = listOf(
+        """{"schema_version":1,"profile_id":"vehicle_basic","version":1,"name":"Vehicle Basic",
+           "ecu_parameters":["ecu.engine_speed","ecu.vehicle_speed","ecu.throttle","ecu.coolant_temp"],
+           "ecu_target_hz":5.0,"gnss_enabled":true,"gnss_hz":1.0,"imu_enabled":true,"imu_hz":20.0}""",
+        """{"schema_version":1,"profile_id":"vehicle_boost","version":1,"name":"Vehicle Boost",
+           "ecu_parameters":["ecu.engine_speed","ecu.vehicle_speed","ecu.throttle","ecu.boost",
+             "ecu.maf","ecu.ignition_timing"],
+           "ecu_target_hz":5.0,"gnss_enabled":true,"gnss_hz":1.0,"imu_enabled":true,"imu_hz":20.0}""",
+        """{"schema_version":1,"profile_id":"vehicle_engine_state","version":1,"name":"Vehicle Engine State",
+           "ecu_parameters":["ecu.engine_speed","ecu.iam","ecu.knock_correction","ecu.ignition_timing",
+             "ecu.coolant_temp","ecu.intake_air_temp","ecu.battery_voltage"],
+           "ecu_target_hz":2.0,"gnss_enabled":true,"gnss_hz":1.0,"imu_enabled":true,"imu_hz":20.0}""",
+        """{"schema_version":1,"profile_id":"vehicle_fuel","version":1,"name":"Vehicle Fuel",
+           "ecu_parameters":["ecu.engine_speed","ecu.throttle","ecu.boost","ecu.maf","ecu.afr",
+             "ecu.coolant_temp"],
+           "ecu_target_hz":2.0,"gnss_enabled":true,"gnss_hz":1.0,"imu_enabled":true,"imu_hz":20.0}""",
+    )
+
+    val PRODUCT: List<MeasurementProfile> by lazy { PRODUCT_JSON_SOURCES.map { MeasurementProfileJson.decode(it) } }
+    val PRODUCT_IDS: Set<String> get() = PRODUCT.map { it.profileId }.toSet()
+
+    /** Built-in lookup: the 4 [ALL] profiles, then (S6) the [PRODUCT] presets (no ID overlap). */
+    fun byId(id: String): MeasurementProfile? = ALL.firstOrNull { it.profileId == id } ?: PRODUCT.firstOrNull { it.profileId == id }
 }

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SYNTHETIC logger definition for RomLogger tests and the daily build's synthetic mode.
+     Self-made for this project: IDs (S*, X*), addresses (0x0E1xxx), conversions, ECU ID
+     5E5E5E5E5E and capability bits are invented. Not derived from RomRaider definition
+     files and not valid for any vehicle. Data read through it is SYNTHETIC. -->
+<logger version="synthetic-s6-1">
+  <protocols>
+    <protocol id="SSM">
+      <parameters>
+        <parameter id="S1" name="Engine Speed" desc="synthetic" ecubyteindex="8" ecubit="0"><address length="2">0x0E1000</address><conversions><conversion units="rpm" expr="x/4" format="0" storagetype="uint16"/></conversions></parameter>
+        <parameter id="S2" name="Vehicle Speed" desc="synthetic" ecubyteindex="8" ecubit="1"><address>0x0E1002</address><conversions><conversion units="km/h" expr="x" format="0"/><conversion units="mph" expr="x*0.621371" format="0"/></conversions></parameter>
+        <parameter id="S3" name="Throttle Opening Angle" desc="synthetic" ecubyteindex="8" ecubit="2"><address>0x0E1003</address><conversions><conversion units="%" expr="x*100/255" format="0.0"/></conversions></parameter>
+        <parameter id="S4" name="Manifold Relative Pressure" desc="synthetic" ecubyteindex="8" ecubit="3"><address>0x0E1004</address><conversions><conversion units="kPa" expr="x-100" format="0.0"/><conversion units="psi" expr="(x-100)*0.145038" format="0.00"/></conversions></parameter>
+        <parameter id="S5" name="Coolant Temperature" desc="synthetic" ecubyteindex="8" ecubit="4"><address>0x0E1005</address><conversions><conversion units="C" expr="x-40" format="0"/><conversion units="F" expr="(x-40)*9/5+32" format="0"/></conversions></parameter>
+        <parameter id="S6" name="Intake Air Temperature" desc="synthetic" ecubyteindex="8" ecubit="5"><address>0x0E1006</address><conversions><conversion units="C" expr="x-40" format="0"/></conversions></parameter>
+        <parameter id="S7" name="Battery Voltage" desc="synthetic" ecubyteindex="8" ecubit="6"><address>0x0E1007</address><conversions><conversion units="V" expr="x*0.08" format="0.00"/></conversions></parameter>
+        <parameter id="S8" name="Mass Airflow" desc="synthetic" ecubyteindex="8" ecubit="7"><address length="2">0x0E1008</address><conversions><conversion units="g/s" expr="x/100" format="0.00" storagetype="uint16"/></conversions></parameter>
+        <parameter id="S9" name="Ignition Total Timing" desc="synthetic" ecubyteindex="9" ecubit="0"><address>0x0E100A</address><conversions><conversion units="degrees" expr="(x-128)/2" format="0.0"/></conversions></parameter>
+        <parameter id="S10" name="IAM" desc="synthetic" ecubyteindex="9" ecubit="1"><address>0x0E100B</address><conversions><conversion units="multiplier" expr="x/16" format="0.00"/></conversions></parameter>
+        <parameter id="S11" name="A/F Sensor #1" desc="synthetic" ecubyteindex="9" ecubit="2"><address>0x0E100C</address><conversions><conversion units="Lambda" expr="x/128" format="0.00"/><conversion units="AFR" expr="x/128*14.7" format="0.00"/></conversions></parameter>
+        <parameter id="X1" name="Synthetic Filler 01" desc="synthetic filler for capacity tests" ecubyteindex="10" ecubit="0"><address>0x0E1201</address><conversions><conversion units="raw" expr="x" format="0"/></conversions></parameter>
+        <parameter id="X2" name="Synthetic Filler 02" desc="synthetic filler for capacity tests" ecubyteindex="10" ecubit="1"><address>0x0E1202</address><conversions><conversion units="raw" expr="x" format="0"/></conversions></parameter>
+        <parameter id="X3" name="Synthetic Filler 03" desc="synthetic filler for capacity tests" ecubyteindex="10" ecubit="2"><address>0x0E1203</address><conversions><conversion units="raw" expr="x" format="0"/></conversions></parameter>
+        <parameter id="X4" name="Synthetic Filler 04" desc="synthetic filler for capacity tests" ecubyteindex="10" ecubit="3"><address>0x0E1204</address><conversions><conversion units="raw" expr="x" format="0"/></conversions></parameter>
+        <parameter id="X5" name="Synthetic Filler 05" desc="synthetic filler for capacity tests" ecubyteindex="10" ecubit="4"><address>0x0E1205</address><conversions><conversion units="raw" expr="x" format="0"/></conversions></parameter>
+        <parameter id="X6" name="Synthetic Filler 06" desc="synthetic filler for capacity tests" ecubyteindex="10" ecubit="5"><address>0x0E1206</address><conversions><conversion units="raw" expr="x" format="0"/></conversions></parameter>
+        <parameter id="X7" name="Synthetic Filler 07" desc="synthetic filler for capacity tests" ecubyteindex="10" ecubit="6"><address>0x0E1207</address><conversions><conversion units="raw" expr="x" format="0"/></conversions></parameter>
+        <parameter id="X8" name="Synthetic Filler 08" desc="synthetic filler for capacity tests" ecubyteindex="10" ecubit="7"><address>0x0E1208</address><conversions><conversion units="raw" expr="x" format="0"/></conversions></parameter>
+        <parameter id="X9" name="Synthetic Filler 09" desc="synthetic filler for capacity tests" ecubyteindex="10" ecubit="0"><address>0x0E1209</address><conversions><conversion units="raw" expr="x" format="0"/></conversions></parameter>
+        <parameter id="X10" name="Synthetic Filler 10" desc="synthetic filler for capacity tests" ecubyteindex="10" ecubit="1"><address>0x0E120A</address><conversions><conversion units="raw" expr="x" format="0"/></conversions></parameter>
+        <parameter id="X11" name="Synthetic Filler 11" desc="synthetic filler for capacity tests" ecubyteindex="10" ecubit="2"><address>0x0E120B</address><conversions><conversion units="raw" expr="x" format="0"/></conversions></parameter>
+        <parameter id="X12" name="Synthetic Filler 12" desc="synthetic filler for capacity tests" ecubyteindex="10" ecubit="3"><address>0x0E120C</address><conversions><conversion units="raw" expr="x" format="0"/></conversions></parameter>
+        <parameter id="S90" name="Synthetic Boost (calculated)" desc="calculated, never read directly"><depends><ref parameter="S4"/></depends><conversions><conversion units="kPa" expr="x" format="0.0"/></conversions></parameter>
+      </parameters>
+      <ecuparams>
+        <ecuparam id="SE1" name="Feedback Knock Correction*" desc="synthetic ECU-specific"><ecu id="5E5E5E5E5E"><address>0x0E1100</address></ecu><conversions><conversion units="degrees" expr="(x-128)/4" format="0.00"/></conversions></ecuparam>
+      </ecuparams>
+    </protocol>
+  </protocols>
+</logger>
