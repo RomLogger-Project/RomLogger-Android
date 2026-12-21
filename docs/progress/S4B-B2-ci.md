@@ -88,7 +88,19 @@ Release 公開・自動配備・Secrets 利用はない。fork PR でも secret 
 
 ## 7. CI 結果
 
-（push 後に追記）
+| head | run | build | emulator-smoke | field-apk | field-emulator-smoke |
+|---|---|---|---|---|---|
+| a43e7d1 | [50761355553](https://github.com/zawa356/RomLogger_AndroidApp/actions/runs/50761355553) | success | success | success | success |
+| 4c3e540 | [50763666128](https://github.com/zawa356/RomLogger_AndroidApp/actions/runs/50763666128) | success | success | success | success |
+
+【CI確認】4c3e540（stage=pre-b1）:
+- artifact `romlogger-field-skeleton-apk-4c3e540d04986984e6c9559310714d6bd6b35c48`（B1 未統合のため skeleton 名。実車経路なし）
+- field APK: `io.github.zawa356.romlogger.fieldtest` / `0.1.0-s1-fieldtest` / versionCode 1、sha256 `3e6fa252…d13469`、debug 鍵（CN=Android Debug、v2）、証明書 SHA-256 `19e5f326…6a29b6`（run ごとに変わる）、network config は system CA のみ（debug-overrides・user CA なし）、OpenPortProbeActivity なし、埋め込み SOURCE_SHA = built commit（push run）
+- 分離検査: 通常 debug（16879 classes）・release（15775 classes）ともに `io/github/zawa356/romlogger/field/` 0 件・FieldTestActivity なし・package/versionName 正常。field 側の FieldTestActivity・ランチャー・USB attach filter は PENDING_B1（現状は main manifest の MainActivity がランチャーで USB attach filter あり）
+- emulator（API 33）: 通常版 install→起動→run-as でマーカー書込み→field 版を共存 install→両パッケージ存在・マーカーと firstInstallTime 不変→通常版再起動・マーカー保持・両パッケージ crash なし = PASS。FieldTestActivity の UI 7 項目は NOT_RUN（pre-b1）。実車/USB は NOT_RUN
+- 既存 build / emulator-smoke は従来どおり success（検査の変更なし）
+
+4c3e540 の後、exported コンポーネント一覧の抽出（aapt2 の属性名表記に合わせる）と、facts の「vehicle_send_gate」欄に field gate ではなく既存 check-vehicle-gate.sh の結果を出すよう修正（最終 run は下記）。
 
 ## 8. 残課題
 

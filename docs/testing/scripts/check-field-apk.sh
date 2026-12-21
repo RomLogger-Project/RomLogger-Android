@@ -101,9 +101,11 @@ else
     pending field_no_usb_attach "USB_DEVICE_ATTACHED intent-filter present (USB auto-start / default-app prompt)"
   else rec field_no_usb_attach PASS "no USB_DEVICE_ATTACHED intent-filter (no USB auto-start)"; fi
   exported=$(echo "$m" | awk '
-    /E: (activity|activity-alias|service|receiver|provider) /{kind=$2; name=""; exp=""}
-    /A: android:name/ && kind!="" && name=="" {n=$0; sub(/.*="?/,"",n); sub(/"? *\(Raw.*$/,"",n); sub(/"$/,"",n); name=n}
-    /A: android:exported/ && kind!="" {if ($0 ~ /=(true|0xffffffff)/) print kind ":" name; kind=""}')
+    function flush() { if (kind != "" && isexp == 1) print kind ":" name; kind=""; name=""; isexp=0 }
+    /^ *E: / { flush(); if ($2 ~ /^(activity|activity-alias|service|receiver|provider)$/) kind=$2; next }
+    kind != "" && /:name\(0x01010003\)=/ { n=$0; sub(/^[^=]*="/,"",n); sub(/".*$/,"",n); name=n }
+    kind != "" && /:exported\(0x01010010\)=/ { if ($0 ~ /=(true|0xffffffff)/) isexp=1 }
+    END { flush() }')
   rec field_exported_components INFO "$(echo "${exported:-none}" | tr '\n' ' ')"
   if [ -n "${EXPECT_SOURCE_SHA:-}" ]; then
     if dexbytes_have "$FIELD" "$EXPECT_SOURCE_SHA"; then rec field_source_sha INFO "BuildConfig.SOURCE_SHA contains $EXPECT_SOURCE_SHA"

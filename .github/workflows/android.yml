@@ -321,7 +321,9 @@ jobs:
       - name: Standard guards (unchanged, re-run on the field commit)
         run: |
           docs/testing/scripts/check-network-security-config.sh
-          docs/testing/scripts/check-vehicle-gate.sh
+          out=$(docs/testing/scripts/check-vehicle-gate.sh) || { echo "$out"; exit 1; }
+          echo "$out"
+          echo "VEHICLE_GATE_STATUS=$(echo "$out" | sed -n 's/^vehicle_send_gate=//p' | tail -1)" >> "$GITHUB_ENV"
       - name: Field gate (source level, field path only in core + app/src/fieldTest)
         id: fieldgate
         run: |
@@ -353,7 +355,7 @@ jobs:
           REL=$(find app/build/outputs/apk/release -name '*.apk' | head -1)
           mkdir -p field-facts field-out
           rc=0
-          FACTS_HEAD="$FIELD_SHA" VEHICLE_GATE_STATUS="$FIELD_GATE_STATUS" \
+          FACTS_HEAD="$FIELD_SHA" \
             docs/testing/scripts/apk-facts.sh "$FIELD" field field-facts > /dev/null || rc=1
           EXPECT_SOURCE_SHA="$FIELD_SHA" docs/testing/scripts/check-field-apk.sh "$FIELD" "$DBG" "$REL" field-facts > /dev/null || rc=1
           tsv() { awk -F'\t' -v k="$1" '$1==k{print $2}' field-facts/apk-facts-field.tsv; }
@@ -384,6 +386,7 @@ jobs:
             echo "- 署名: $(tsv signing) / schemes: $(tsv signing_schemes)"
             echo "- 署名証明書 SHA-256: $(tsv cert_sha256)"
             echo "- field gate (source): ${FIELD_GATE_STATUS}"
+            echo "- standard vehicle send gate (source, check-vehicle-gate.sh): ${VEHICLE_GATE_STATUS}"
             echo
             echo "## 注意"
             echo "- CI の合成試験ビルドであり Release ではない。自動配備しない。公開リポジトリの artifact は非公開扱いしない（秘密・実データ・実車定義XMLは含まない）。"
