@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# S6-D: ADB smoke of the daily product candidate (build type daily, ...romlogger.daily).
+#
+# Drives the normal meter/settings UI through uiautomator + input tap (same helpers as the
+# lifecycle test). Synthetic only: no OpenPort is attached, so the real-vehicle mode must refuse
+# to start; the run is then recorded through the real definition-catalog + SsmEcuSource path
+# fed by the in-process SYNTHETIC SSM ECU and the bundled self-made synthetic definition. No
+# vehicle, ECU, server, home network or secrets.
+#
+# Usage: adb-daily-smoke.sh <daily.apk> <out_dir>
+# Result: <out_dir>/results.tsv + summary.md; exit 1 when a step FAILed.
+set -u
+APK=${1:?apk}
+OUT=${2:?out dir}
+PKG=io.github.zawa356.romlogger.daily
+ACT=$PKG/io.github.zawa356.romlogger.MainActivity
+mkdir -p "$OUT"
+RESULTS="$OUT/results.tsv"
+: > "$RESULTS"
+SHOT=0
+# shellcheck source=adb-ui-lib.sh
+. "$(dirname "$0")/adb-ui-lib.sh"
+
+adb logcat -c 2>/dev/null || true
+adb uninstall "$PKG" >/dev/null 2>&1 || true
+if adb install -r "$APK" >/dev/null 2>&1; then record install PASS "$(basename "$APK")"; else record install FAIL "adb install failed"; fi
+
+if launch 40; then record launch PASS "meter shown"; else record launch FAIL "meter not shown"; fi
+screenshot daily-meter-idle
+dump_ui
+if find_node prefix "ECU接続:" >/dev/null; then record vehicle_ui PASS "meter shows ECU link chip (vehicle feature present)"
+else record vehicle_ui FAIL "ECU接続 chip missing on the daily meter"; fi
+if find_node prefix "開始前に必要" >/dev/null; then record blockers_shown PASS "start blockers shown next to start (no definition / adapter)"
+else record blockers_shown FAIL "start blockers not shown before setup"; fi
+
+# 1. Real-vehicle mode (default) without definition/adapter: start must be refused, never fall back to synthetic.
+tap_text exact "記録開始" 10 || true
+sleep 6
+dump_ui
+if find_node exact "記録停止" >/dev/null || service_running; then
+  record openport_refused FAIL "a run started in OpenPort mode without definition/adapter"
+  tap_text exact "記録停止" 10 || true; sleep 3
+else
+  record openport_refused PASS "OpenPort mode without definition/adapter: start refused, no run"
+fi
+screenshot daily-openport-refused
+
+# 2. Settings: synthetic SSM source + bundled synthetic definition.
+tap_text exact "設定" 10 || record open_settings FAIL "設定 not found"
+if pos=$(scroll_find exact "合成SSM（試験用・合成データ）" 14); then adb shell input tap $pos; sleep 1; record mode_synthetic PASS "合成SSM selected"
+else record mode_synthetic FAIL "合成SSM option not found"; fi
+if pos=$(scroll_find exact "合成デモ定義を読込（合成）" 6); then adb shell input tap $pos; record load_synthetic PASS "synthetic definition requested"
+else record load_synthetic FAIL "合成デモ定義 button not found"; fi
+if wait_for prefix "定義: synthetic" 20 >/dev/null || wait_for regex "^定義: .*合成|^合成$" 5 >/dev/null; then
+  record definition_loaded PASS "synthetic definition active (labelled 合成)"
+else
+  record definition_loaded FAIL "synthetic definition not shown as loaded"
+fi
+screenshot daily-settings-definition
+if pos=$(scroll_find prefix "▶ 項目の対応状況" 6); then adb shell input tap $pos; sleep 1; screenshot daily-settings-params; record param_list PASS "parameter support list opened"
+else record param_list INFO "parameter list toggle not found"; fi
+scroll_top
+tap_text prefix "← メーター" 10 >/dev/null || adb shell input keyevent KEYCODE_BACK
+wait_meter 15 >/dev/null || true
+
+# 3. Start on the meter: synthetic SSM -> real SsmEcuSource/catalog path -> SessionManager.
+if tap_text exact "記録開始" 10 && wait_for exact "記録停止" 25 >/dev/null; then record synthetic_start PASS "meter start -> recording"
+else record synthetic_start FAIL "synthetic SSM run did not start"; fi
+sleep "${DAILY_LOG_SECS:-12}"
+dump_ui
+cp "$OUT/ui-last.xml" "$OUT/ui-logging.xml" 2>/dev/null || true
+if find_node exact "合成SSM" >/dev/null; then record synthetic_badge PASS "合成SSM badge on meter"; else record synthetic_badge FAIL "合成SSM badge missing"; fi
+if find_node regex "^ECU接続: 読取中" >/dev/null; then record ecu_reading PASS "ECU link 読取中"
+else record ecu_reading FAIL "ECU link not reading: $(grep -o 'ECU接続: [^"]*' "$OUT/ui-last.xml" | head -1)"; fi
+n_syn=$(grep -o 'text="合成"' "$OUT/ui-last.xml" | wc -l)
+n_meas=$(grep -o 'text="実測"' "$OUT/ui-last.xml" | wc -l)
+if [ "$n_syn" -ge 1 ] && [ "$n_meas" -eq 0 ]; then record values_synthetic PASS "values labelled 合成 ($n_syn), none labelled 実測"
+else record values_synthetic FAIL "合成 labels=$n_syn 実測 labels=$n_meas (synthetic run must never show 実測)"; fi
+screenshot daily-meter-logging-synthetic
+adb shell settings put system user_rotation 0 >/dev/null 2>&1 || true
+
+# 4. Stop.
+if tap_text exact "記録停止" 10 && wait_for exact "記録開始" 20 >/dev/null; then record stop PASS "meter stop"; else record stop FAIL "stop failed"; fi
+sleep 3
+if service_running; then record service_stopped FAIL "MeasurementService still running"; else record service_stopped PASS "service stopped"; fi
+screenshot daily-stopped
+c=$(crash_count)
+if [ "${c:-0}" -eq 0 ]; then record no_crash PASS "no crash"; else record no_crash FAIL "$c crash(es)"; adb logcat -d -b crash > "$OUT/crash.log" 2>/dev/null; fi
+adb logcat -d 2>/dev/null | grep -E "RomLogger|MeasurementService|AndroidRuntime" | tail -300 > "$OUT/logcat-tail.txt" || true
+
+fails=$(awk -F'\t' '$2=="FAIL"' "$RESULTS" | wc -l)
+{
+  echo "### daily candidate smoke (synthetic SSM, no vehicle)"
+  echo
+  echo "| step | result | detail |"; echo "| --- | --- | --- |"
+  awk -F'\t' '{printf "| %s | %s | %s |\n", $1, $2, $3}' "$RESULTS"
+} > "$OUT/summary.md"
+[ "$fails" -eq 0 ]

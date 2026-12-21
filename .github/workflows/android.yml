@@ -59,9 +59,56 @@ jobs:
         run: ./gradlew --no-daemon :app:assembleDebug
       - name: Assemble release APK (unsigned; no release signing key exists)
         run: ./gradlew --no-daemon :app:assembleRelease
-      # S6-C (minimal, for compile verification; the parent owns this workflow): daily candidate.
+      # S6: daily product candidate (build type daily, applicationId ...romlogger.daily). Debug-signed
+      # with this run's throwaway key; read-only SSM vehicle path in src/daily only.
       - name: Lint + assemble daily candidate APK (S6, applicationId ...romlogger.daily)
+        env:
+          ROMLOGGER_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: ./gradlew --no-daemon :app:lintDaily :app:assembleDaily
+      - name: Daily APK facts and packaging
+        id: daily
+        env:
+          DAILY_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          APK=$(ls app/build/outputs/apk/daily/*.apk | head -1)
+          mkdir -p daily-facts daily-out
+          rc=0
+          FACTS_HEAD="$DAILY_HEAD" docs/testing/scripts/apk-facts.sh "$APK" daily daily-facts > /dev/null || rc=1
+          tsv() { awk -F'\t' -v k="$1" '$1==k{print $2}' daily-facts/apk-facts-daily.tsv; }
+          name="romlogger-daily-${DAILY_HEAD:0:7}-debugsigned.apk"
+          cp "$APK" "daily-out/$name"
+          (cd daily-out && sha256sum "$name" > "$name.sha256")
+          {
+            echo "# RomLogger 日常利用候補 APK facts (S6 daily)"
+            echo
+            echo "- 構成: 通常メーターUI + 読み取り専用 SSM（OpenPort, 手動開始）/ 合成SSM 試験モード・USB自動開始 既定OFF・GNSS送信 既定OFF・遠隔は所有者の端末操作でのみ有効・**実車未検証**"
+            echo "- head: ${DAILY_HEAD}（built commit $(git rev-parse HEAD)）"
+            echo "- workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} (attempt ${GITHUB_RUN_ATTEMPT})"
+            echo "- artifact: romlogger-daily-apk-${DAILY_HEAD}"
+            echo "- APK: ${name}"
+            echo "- sha256: $(tsv sha256)"
+            echo "- applicationId: $(tsv package) / versionName: $(tsv version_name) / versionCode: $(tsv version_code)"
+            echo "- 署名: $(tsv signing) / 証明書 SHA-256: $(tsv cert_sha256)"
+            echo
+            echo "## 注意"
+            echo "- CI の合成試験ビルド。Release ではない。debug 署名は run ごとの使い捨て鍵で、別 run の daily APK は上書き更新できない。"
+            echo "- 通常版（io.github.zawa356.romlogger）・#63 field 版（.fieldtest）とは別 applicationId で共存し、互いのデータに触れない。"
+            echo "- 実車使用は docs/testing/s6-daily-acceptance.md の段階手順と所有者の明示許可が必要。"
+            echo
+            cat daily-facts/apk-facts-daily.md
+          } > daily-out/daily-apk-facts.md
+          cp daily-facts/*.tsv daily-out/
+          cat daily-out/daily-apk-facts.md >> "$GITHUB_STEP_SUMMARY"
+          cat daily-out/daily-apk-facts.md
+          echo "head=$DAILY_HEAD" >> "$GITHUB_OUTPUT"
+          exit $rc
+      - name: Upload daily candidate APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: romlogger-daily-apk-${{ github.sha }}
+          path: daily-out/
+          retention-days: 30
       - name: Assemble baseline debug APK (old version for the in-job update test)
         id: baseline
         continue-on-error: true  # update test then reports NOT_RUN; never hides candidate failures
@@ -281,6 +328,118 @@ jobs:
             lifecycle-out/
             emulator.log
             sdk-install.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  daily-emulator-smoke:
+    # S6: daily candidate on the API 33 X10-like emulator. Synthetic SSM only (no OpenPort attached).
+    # API 33 emulator smoke test of the exact debug APK uploaded by `build`.
+    # Synthetic MOCK data only: no vehicle, ECU, server, home network, secrets or signing keys.
+    # Missing KVM or an emulator that does not boot in time is reported as NOT RUN
+    # (job stays green with a warning); a failed smoke step fails the job.
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      API: ${{ github.event.inputs.emulator_api || '33' }}
+      BOOT_TIMEOUT_S: "600"
+      # avdmanager and the emulator must agree on where AVDs live.
+      ANDROID_AVD_HOME: ${{ github.workspace }}/.avd
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download daily APK from build
+        uses: actions/download-artifact@v4
+        with:
+          name: romlogger-daily-apk-${{ github.sha }}
+          path: daily-apk
+      - name: Check KVM
+        id: kvm
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+            sudo udevadm settle --timeout=10 || true
+            # udev trigger is asynchronous; make the result deterministic.
+            [ -w /dev/kvm ] || sudo chmod a+rw /dev/kvm
+          fi
+          if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+            echo "- KVM: available ($(nproc) vCPU, $(free -g | awk '/Mem:/{print $2}') GiB RAM)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::/dev/kvm not usable on this runner: emulator smoke NOT RUN"
+            echo "- KVM: not available -> emulator smoke **NOT RUN**" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Install emulator and system image
+        if: steps.kvm.outputs.available == 'true'
+        run: |
+          T0=$SECONDS
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          IMG="system-images;android-${API};google_apis;x86_64"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" --install "platform-tools" "emulator" "$IMG" > sdk-install.log
+          "$SDKM" --list_installed | grep -E "emulator|platform-tools|system-images" || true
+          ls -l /dev/kvm
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "no" | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n smoke -k "$IMG" -d pixel_6 --force
+          # X10-like head unit: natural landscape 1280x720 @160dpi. The X10's real panel is not
+          # confirmed; this only exercises a wide landscape layout (S4-A4).
+          CFG="$ANDROID_AVD_HOME/smoke.avd/config.ini"
+          sed -i -E '/^(hw\.lcd\.(width|height|density)|hw\.initialOrientation|skin\.(name|path)|showDeviceFrame)=/d' "$CFG"
+          printf '%s\n' hw.lcd.width=1280 hw.lcd.height=720 hw.lcd.density=160 hw.initialOrientation=landscape \
+            skin.name=1280x720 skin.path=_no_skin showDeviceFrame=no >> "$CFG"
+          grep -E '^(hw\.lcd|hw\.initialOrientation|skin\.)' "$CFG"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -qx smoke
+          echo "- system image: $IMG (install $((SECONDS - T0))s), display 1280x720 @160dpi landscape (X10-like, panel unconfirmed)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Boot emulator
+        id: boot
+        if: steps.kvm.outputs.available == 'true'
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          T0=$SECONDS
+          nohup emulator -avd smoke -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect -camera-back none -camera-front none \
+            -memory 3072 -accel on > emulator.log 2>&1 &
+          EMU_PID=$!
+          booted=false
+          while [ $((SECONDS - T0)) -lt "$BOOT_TIMEOUT_S" ]; do
+            if ! kill -0 "$EMU_PID" 2>/dev/null; then echo "emulator process exited"; break; fi
+            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then booted=true; break; fi
+            sleep 5
+          done
+          BOOT_S=$((SECONDS - T0))
+          if [ "$booted" = true ]; then
+            adb shell settings put global window_animation_scale 0
+            adb shell settings put global transition_animation_scale 0
+            adb shell settings put global animator_duration_scale 0
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+            echo "- emulator boot: ${BOOT_S}s (limit ${BOOT_TIMEOUT_S}s)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "--- adb devices ---"; adb devices -l || true
+            echo "--- emulator.log (tail) ---"; tail -80 emulator.log || true
+            echo "::warning::emulator did not boot within ${BOOT_TIMEOUT_S}s: smoke NOT RUN"
+            echo "- emulator boot: timeout after ${BOOT_S}s -> smoke **NOT RUN**" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Daily smoke (OpenPort refusal -> synthetic SSM + synthetic definition -> meter -> stop)
+        if: steps.boot.outputs.ok == 'true'
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          APK=$(ls daily-apk/*.apk | head -1)
+          rc=0
+          bash docs/testing/scripts/adb-daily-smoke.sh "$APK" daily-smoke-out || rc=$?
+          { echo "- daily apk: $(basename "$APK"), sha256: $(sha256sum "$APK" | cut -d' ' -f1)"; echo; cat daily-smoke-out/summary.md 2>/dev/null || echo "no summary"; } >> "$GITHUB_STEP_SUMMARY"
+          cat daily-smoke-out/results.tsv 2>/dev/null || true
+          exit $rc
+      - name: Upload daily smoke results (synthetic screenshots and logs)
+        if: always() && steps.kvm.outputs.available == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-emulator-smoke-api${{ env.API }}-${{ github.sha }}
+          path: |
+            daily-smoke-out/
+            emulator.log
           if-no-files-found: ignore
           retention-days: 14
 

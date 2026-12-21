@@ -99,9 +99,11 @@ class MainActivity : ComponentActivity() {
                 gnssUpload = gnss.first,
                 gnssUploadPending = gnss.second,
                 gnssUploadFailed = gnss.third,
-                deviceSensorModeAvailable = graph.deviceSensorModeAllowed,
+                // S6 daily: GNSS/IMU are always measured with the vehicle path; the Lab switch does not apply.
+                deviceSensorModeAvailable = graph.deviceSensorModeAllowed && graph.vehicle == null,
                 deviceSensorMode = graph.effectiveAcquisitionMode(s) == AcquisitionMode.REAL_ECU_UNSUPPORTED,
-                remoteTestAvailable = io.github.zawa356.romlogger.sync.RemoteCommandPolicy.REMOTE_TEST_SESSION_ALLOWED,
+                remoteTestAvailable = io.github.zawa356.romlogger.sync.RemoteCommandPolicy.REMOTE_TEST_SESSION_ALLOWED ||
+                    io.github.zawa356.romlogger.variant.VariantPolicy.REMOTE_TEST_SESSION_ALLOWED,
             )
         }.stateIn(lifecycleScope, SharingStarted.Eagerly, RuntimeUi())
         val holder = MeterStateHolder(
@@ -134,7 +136,8 @@ class MainActivity : ComponentActivity() {
                 holder.uiState,
                 settingsFlow,
                 tokenConfigured,
-                BuiltInProfiles.IDS.toList(),
+                // S6 daily: only the product presets are recordable with the vehicle path.
+                (if (graph.vehicle != null) BuiltInProfiles.PRODUCT_IDS else BuiltInProfiles.IDS).toList(),
                 RomLoggerCallbacks(
                     // A failed commit (StorageWriteException) keeps the previous values live; never crash the UI.
                     onSaveSettings = { s ->
