@@ -8,6 +8,7 @@ import io.github.zawa356.romlogger.core.vehicle.adapter.AllowlistedSsmTransport
 import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortSession
 import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortTimeouts
 import io.github.zawa356.romlogger.core.vehicle.openport.UsbBulkIo
+import io.github.zawa356.romlogger.core.vehicle.openport.VehicleOpenAuthorization
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -82,11 +83,11 @@ class FieldVehicleAuthorization internal constructor(
      * a stop also waits for the previous session's close.
      */
     internal val link: Semaphore,
-) {
+) : VehicleOpenAuthorization {
     private val used = AtomicBoolean(false)
     @Volatile private var revoked = false
 
-    val isRevoked: Boolean get() = revoked
+    override val isRevoked: Boolean get() = revoked
 
     /** Consumes the authorization; returns a refusal reason, or null when the open may proceed. */
     fun claimOpen(nowMs: Long): String? {

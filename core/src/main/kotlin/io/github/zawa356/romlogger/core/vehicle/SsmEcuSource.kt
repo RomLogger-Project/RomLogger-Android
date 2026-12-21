@@ -10,6 +10,7 @@ import io.github.zawa356.romlogger.core.model.MissingValue
 import io.github.zawa356.romlogger.core.model.Provenance
 import io.github.zawa356.romlogger.core.util.Clock
 import io.github.zawa356.romlogger.core.util.SystemClock
+import io.github.zawa356.romlogger.core.vehicle.ssm.SsmInitResponse
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmOutcome
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmTimeouts
 import kotlinx.coroutines.CancellationException
@@ -35,9 +36,17 @@ data class SsmEcuSourceConfig(
     val maxConsecutiveFailedCycles: Int = 5,
     val reconnectDelayMs: Long = 2_000,
     val maxTargetHz: Double = 20.0,
+    /**
+     * S6: optional growing back-off. Empty (default) = always [reconnectDelayMs]. Otherwise the
+     * n-th consecutive reconnect (1-based, reset once an ECU init succeeds again) waits
+     * `reconnectDelaysMs[min(n, size) - 1]`. How many reconnects are allowed is decided by the
+     * transport factory (it refuses with [VehicleSafetyRefusedException] when the budget is spent).
+     */
+    val reconnectDelaysMs: List<Long> = emptyList(),
 ) {
     init {
-        require(initAttempts >= 1 && maxConsecutiveFailedCycles >= 1 && reconnectDelayMs >= 0 && maxTargetHz > 0) {
+        require(initAttempts >= 1 && maxConsecutiveFailedCycles >= 1 && reconnectDelayMs >= 0 && maxTargetHz > 0 &&
+            reconnectDelaysMs.all { it >= 0 }) {
             "invalid SsmEcuSourceConfig"
         }
     }
@@ -63,6 +72,13 @@ class SsmEcuSource(
      * adapter (see adapter/VehicleAdapterRegistry), never for a USB transport.
      */
     override val provenance: Provenance = Provenance.MEASURED,
+    /**
+     * S6: ECU-specific items are known only after the ECU init (ROM ID selects their addresses,
+     * capability bits their support). When set, the addresses to poll are recomputed from this
+     * function's result after every successful init, for the requested IDs only; [catalog] is
+     * then just the pre-init view. Null (default) = [catalog] as is (unchanged behaviour).
+     */
+    private val rebindAfterInit: ((SsmInitResponse) -> Map<String, SsmParameterAddress>)? = null,
 ) : AcquisitionSource {
     override val channel: ChannelKind = ChannelKind.ECU
 
@@ -74,9 +90,10 @@ class SsmEcuSource(
     @Synchronized
     override fun start(request: AcquisitionRequest, sink: ObservationSink) {
         if (job?.isActive == true) return
-        val defined = request.parameterIds.distinct().mapNotNull { catalog[it] }
-        val undefined = request.parameterIds.distinct().filter { it !in catalog }
-        if (defined.isEmpty()) {
+        val requested = request.parameterIds.distinct()
+        val defined = requested.mapNotNull { catalog[it] }
+        val undefined = requested.filter { it !in catalog }
+        if (defined.isEmpty() && rebindAfterInit == null) {
             _state.value = SourceState(SourceStatus.ERROR, "none of the requested parameters has an SSM address definition")
             return
         }
@@ -88,7 +105,7 @@ class SsmEcuSource(
         val hz = request.targetHz.takeIf { it.isFinite() && it > 0 }?.coerceAtMost(config.maxTargetHz) ?: 1.0
         val periodMs = (1000.0 / hz).toLong().coerceAtLeast(1)
         _state.value = SourceState(SourceStatus.CONNECTING)
-        job = scope.launch { runLoop(defined, undefined, periodMs, sink) }
+        job = scope.launch { runLoop(requested, defined, undefined, periodMs, sink) }
     }
 
     @Synchronized
@@ -99,12 +116,21 @@ class SsmEcuSource(
     }
 
     private suspend fun CoroutineScope.runLoop(
-        defined: List<SsmParameterAddress>,
-        undefined: List<String>,
+        requested: List<String>,
+        initialDefined: List<SsmParameterAddress>,
+        initialUndefined: List<String>,
         periodMs: Long,
         sink: ObservationSink,
     ) {
-        val undefinedMissing = undefined.map { MissingValue(it, SsmMissingReasons.NOT_DEFINED) }
+        var defined = initialDefined
+        var undefinedMissing = initialUndefined.map { MissingValue(it, SsmMissingReasons.NOT_DEFINED) }
+        /** Consecutive reconnects since the link last read (for [SsmEcuSourceConfig.reconnectDelaysMs]). */
+        var reconnects = 0
+        suspend fun backoff() {
+            reconnects++
+            val d = config.reconnectDelaysMs
+            delay(if (d.isEmpty()) config.reconnectDelayMs else d[minOf(reconnects, d.size) - 1])
+        }
         while (isActive) {
             _state.value = SourceState(SourceStatus.CONNECTING)
             val transport = try {
@@ -117,16 +143,17 @@ class SsmEcuSource(
                 return
             } catch (e: Exception) {
                 _state.value = SourceState(SourceStatus.UNAVAILABLE, "vehicle interface not available: ${e.javaClass.simpleName}")
-                delay(config.reconnectDelayMs)
+                backoff()
                 continue
             }
+            var finalStop = false
             try {
                 val reader = SsmReader(transport, clock, config.timeouts, config.maxParameters)
-                val plan = reader.plan(defined)
                 var initError: String? = null
+                var initResponse: SsmInitResponse? = null
                 for (attempt in 1..config.initAttempts) {
                     when (val r = reader.init()) {
-                        is SsmOutcome.Ok -> { initError = null; break }
+                        is SsmOutcome.Ok -> { initError = null; initResponse = r.value; break }
                         is SsmOutcome.Failed -> initError = "${r.error.kind}: ${r.error.detail}"
                     }
                 }
@@ -134,7 +161,22 @@ class SsmEcuSource(
                     _state.value = SourceState(SourceStatus.ERROR, "ECU init failed ($initError)")
                     continue
                 }
+                val rebind = rebindAfterInit
+                if (rebind != null && initResponse != null) {
+                    val map = rebind(initResponse)
+                    defined = requested.mapNotNull { map[it] }
+                    undefinedMissing = requested.filter { it !in map }.map { MissingValue(it, SsmMissingReasons.NOT_DEFINED) }
+                    if (defined.isEmpty() || defined.size > config.maxParameters) {
+                        _state.value = SourceState(SourceStatus.ERROR,
+                            if (defined.isEmpty()) "none of the requested parameters is readable for this ECU"
+                            else "too many ECU parameters: ${defined.size} > ${config.maxParameters} (K-Line bandwidth guard)")
+                        finalStop = true
+                        return
+                    }
+                }
+                val plan = reader.plan(defined)
                 _state.value = SourceState(SourceStatus.RUNNING)
+                reconnects = 0
                 var failedCycles = 0
                 while (isActive) {
                     val t0 = clock.nowMs()
@@ -162,7 +204,7 @@ class SsmEcuSource(
             } finally {
                 // Close (adapter cleanup + USB) before backing off, never hold a failed link open.
                 try { transport.close() } catch (_: Exception) {}
-                if (isActive) delay(config.reconnectDelayMs)
+                if (isActive && !finalStop) backoff()
             }
         }
     }
