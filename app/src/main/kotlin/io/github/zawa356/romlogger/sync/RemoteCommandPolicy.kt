@@ -23,4 +23,10 @@ object RemoteCommandPolicy {
      * While false, claim/reconcile/apply stay off exactly as before.
      */
     const val REMOTE_TEST_SESSION_ALLOWED: Boolean = false
+
+    /**
+     * S5: Server contract extensions (#144 #145 #146). LEGACY (= Server main dc82937 wire)
+     * until the Server's confirmed contract SHA is recorded in the S5 ledger.
+     */
+    val CONTRACT_FEATURES = io.github.zawa356.romlogger.core.remote.RemoteContractFeatures.LEGACY
 }

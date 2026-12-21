@@ -53,6 +53,7 @@ class RemotePlanRuntimeTest {
     private val fp = "romlogger-standard-parameters-v1"
     private var measured = false
     private var userStopped = false
+    private var rtRef: RemotePlanRuntime? = null
 
     @AfterTest fun close() { session.close(); driver.close(); dbFile.delete() }
 
@@ -67,7 +68,8 @@ class RemotePlanRuntimeTest {
         return out
     }
 
-    private fun runtime(flags: RemoteConfigFlags = RemoteConfigFlags.PRODUCTION, buildAllowed: Boolean = true): Pair<RemotePlanRuntime, RemoteCommandProcessor> {
+    private fun runtime(flags: RemoteConfigFlags = RemoteConfigFlags.PRODUCTION, buildAllowed: Boolean = true,
+                        features: RemoteContractFeatures = RemoteContractFeatures.LEGACY): Pair<RemotePlanRuntime, RemoteCommandProcessor> {
         val ts = RemoteTestSession(buildAllowed, { clock.now }, { session.snapshot.value.runId.takeIf { session.snapshot.value.loggerState == io.github.zawa356.romlogger.core.acquisition.LoggerState.LOGGING } })
         val rt = RemotePlanRuntime(flags, ts, journal, session, spool, MeasurementPlanTranslator(StandardParameterCatalog),
             factory, { fp }, ::bindings, { settings.deviceId to settings.vehicleId }, { measured })
@@ -75,8 +77,9 @@ class RemotePlanRuntimeTest {
             mapOf(RemoteActions.SUSPEND_AI_CHANGES to SuspendAiChangesHandler(RemoteFlags(journal)),
                 RemoteActions.APPLY_MEASUREMENT_PLAN to rt.handler),
             DefaultLocalSafetyGate({ false }, { userStopped }),
-            { session.snapshot.value.let { LocalRemoteState(it.runId, it.profileRevisionId) } },
-            enabled = { rt.remoteTrafficAllowed() })
+            { session.snapshot.value.let { LocalRemoteState(it.runId, it.profileRevisionId, rtRef?.observedRevisionIds() ?: emptyList()) } },
+            enabled = { rt.remoteTrafficAllowed() }, features = features)
+        rtRef = rt
         return rt to p
     }
 
@@ -197,6 +200,75 @@ class RemotePlanRuntimeTest {
         assertEquals("local_safety_gate:logging_stopped_by_user", out.reason)
         assertEquals(first.profileRevisionId, session.snapshot.value.profileRevisionId)
         assertNull(rt.summary().appliedPlanRevisionId)
+    }
+
+    // ------------------------------------------------------------ S5 contract candidates (#144-#146)
+
+    @Test fun legacyWireOmitsCandidateFields() {
+        val (rt, p) = runtime()
+        startLogging(); rt.testSession.enableByOwner()
+        server.queue += lease()
+        assertEquals(CommandState.VERIFIED, assertIs<PollOutcome.Processed>(p.pollOnce()).state)
+        assertTrue(server.claims.all { it.appliedPlanRevisionId == null })
+        assertTrue(server.reports.all { it.observedProfileRevisionIds == null })
+        val json = io.github.zawa356.romlogger.core.sync.WireJson.keepNulls
+        val c = json.encodeToString(io.github.zawa356.romlogger.core.sync.WireClaimRequest.serializer(), server.claims.last())
+        val r = json.encodeToString(io.github.zawa356.romlogger.core.sync.WireReportRequest.serializer(), server.reports.last())
+        assertFalse("applied_plan_revision_id" in c, c)
+        assertFalse("observed_profile_revision_ids" in r, r)
+        assertTrue("\"current_plan_revision_id\":null" in c || "current_plan_revision_id" in c, "existing keys kept")
+    }
+
+    @Test fun candidateReportsAllObservedRevisionsAndSeparatesAppliedPlan() {
+        val (rt, p) = runtime(features = RemoteContractFeatures.S5_CANDIDATE)
+        server.planRevisionId = uuid()      // approved scope adopted from reconcile
+        server.useAppliedPlanField = true
+        startLogging(); rt.testSession.enableByOwner()
+        val l = lease()
+        server.queue += l
+        assertEquals(CommandState.VERIFIED, assertIs<PollOutcome.Processed>(p.pollOnce()).state)
+        val verified = server.reports.last { it.state == "verified" }
+        val snap = session.snapshot.value
+        assertEquals(listOf(snap.profileRevisionId!!, snap.sensorProfileRevisionIds.getValue(ChannelKind.GNSS)), verified.observedProfileRevisionIds)
+        assertEquals(snap.profileRevisionId, verified.observedProfileRevisionId, "single field kept for old Servers")
+        // Next claim: approved scope unchanged, applied plan in its own field -> not redelivered.
+        p.pollOnce()
+        val last = server.claims.last()
+        assertEquals(server.planRevisionId, last.currentPlanRevisionId)
+        assertEquals(l.planRevisionId, last.appliedPlanRevisionId)
+        assertEquals(1, server.statesFor(l.commandId).count { it == "verified" })
+    }
+
+    @Test fun serverResolvedUnknownIsClosedLocallyAndNeverReexecuted() {
+        val (rt, p) = runtime(features = RemoteContractFeatures.S5_CANDIDATE)
+        startLogging(); rt.testSession.enableByOwner()
+        // Simulate an apply interrupted by a restart: journal entry left in APPLYING.
+        val l = lease()
+        journal.insert(l.commandId, l.action, l.planRevisionId, "{}", CommandState.RECEIVED, null, null, rfc3339(clock.now), UuidGenerator::newId)
+        journal.transition(l.commandId, CommandState.APPLYING, null, null, rfc3339(clock.now), UuidGenerator::newId)
+        val before = session.snapshot.value.profileRevisionId
+        p.reconcile()
+        assertEquals(CommandState.UNKNOWN, journal.get(l.commandId)!!.state)
+        assertTrue(server.reconciles.last().localExecutionRecords.isNotEmpty())
+        server.resolved += io.github.zawa356.romlogger.core.sync.WireResolvedCommand(l.commandId, "failed", "admin_checked_device")
+        p.reconcile()
+        assertTrue(journal.get(l.commandId)!!.locallyClosed)
+        assertEquals(CommandState.UNKNOWN, journal.get(l.commandId)!!.state, "never turned into success")
+        // A new approved command can now be claimed and applied; the old one never re-runs.
+        server.queue += lease()
+        assertEquals(CommandState.VERIFIED, assertIs<PollOutcome.Processed>(p.pollOnce()).state)
+        assertTrue(server.reconciles.last().localExecutionRecords.isEmpty())
+        assertNotEquals(before, session.snapshot.value.profileRevisionId)
+        assertTrue(server.statesFor(l.commandId).none { it == "verified" })
+    }
+
+    @Test fun resolvedListIsIgnoredWithLegacyFeatures() {
+        val (_, p) = runtime(RemoteConfigFlags(applyMeasurementPlan = true))
+        val l = lease()
+        journal.insert(l.commandId, l.action, l.planRevisionId, "{}", CommandState.RECEIVED, null, null, rfc3339(clock.now), UuidGenerator::newId)
+        server.resolved += io.github.zawa356.romlogger.core.sync.WireResolvedCommand(l.commandId, "failed", null)
+        p.reconcile(); p.reconcile()
+        assertFalse(journal.get(l.commandId)!!.locallyClosed)
     }
 
     companion object {

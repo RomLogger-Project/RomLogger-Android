@@ -43,7 +43,29 @@ data class LocalRemoteState(
     val currentRunId: String? = null,
     /** Profile revision the logger is actually using right now (observed, not desired). */
     val observedProfileRevisionId: String? = null,
+    /** S5: primary + derived GNSS/IMU revisions in effect (for the #145 candidate report field). */
+    val observedProfileRevisionIds: List<String> = emptyList(),
 )
+
+/**
+ * Server contract extensions this Agent may use (S5 candidates for RomRaiderServer #144-#146).
+ * ALL OFF by default = exactly the Server main dc82937 wire (old Servers forbid unknown request
+ * keys). Turned on only once the Server publishes the confirmed contract (pinned SHA, recorded in
+ * docs/progress/S5-remote-plan-integration.md) — in isolated tests against fixtures until then.
+ */
+data class RemoteContractFeatures(
+    /** #146: claim carries `applied_plan_revision_id`; `current_plan_revision_id` keeps the approved-scope meaning. */
+    val appliedPlanRevisionInClaim: Boolean = false,
+    /** #145: apply reports carry `observed_profile_revision_ids` (all revisions of the applied configuration). */
+    val multiObservedRevisions: Boolean = false,
+    /** #144: reconcile `resolved_commands` closes matching local `unknown` entries (never re-executes). */
+    val serverResolvedUnknown: Boolean = false,
+) {
+    companion object {
+        val LEGACY = RemoteContractFeatures()
+        val S5_CANDIDATE = RemoteContractFeatures(true, true, true)
+    }
+}
 
 sealed class GateDecision {
     object Allow : GateDecision()

@@ -62,6 +62,8 @@ class RemoteCommandProcessor(
     private val clockSkewToleranceMs: Long = DEFAULT_CLOCK_SKEW_MS,
     /** Device-side stop switch for claim/reconcile/report traffic (#36). Read on every call. */
     private val enabled: () -> Boolean = { true },
+    /** S5: Server contract extensions (#144-#146 candidates); LEGACY = Server main dc82937 wire. */
+    private val features: RemoteContractFeatures = RemoteContractFeatures.LEGACY,
 ) {
     private var recovered = false
 
@@ -99,7 +101,8 @@ class RemoteCommandProcessor(
         val claim = api.claim(WireClaimRequest(
             deviceId = cfg.deviceId, vehicleId = cfg.vehicleId,
             currentPlanRevisionId = claimPlanRevision(),
-            clientStateRevision = revision))
+            clientStateRevision = revision,
+            appliedPlanRevisionId = if (features.appliedPlanRevisionInClaim) journal.appliedPlanRevisionId?.takeIf { isUuid(it) } else null))
         val lease = when (claim) {
             is ApiResult.Ok -> claim.body.command
                 ?: return PollOutcome.NoCommand
@@ -115,7 +118,9 @@ class RemoteCommandProcessor(
      * the plan adopted from reconcile (suspend_ai_changes matching, unchanged behaviour).
      */
     private fun claimPlanRevision(): String? =
-        if (handlers[RemoteActions.APPLY_MEASUREMENT_PLAN]?.enabled == true) journal.appliedPlanRevisionId?.takeIf { isUuid(it) }
+        // #146 candidate: the applied plan travels in its own field, so this keeps the approved-scope meaning.
+        if (features.appliedPlanRevisionInClaim) journal.currentPlanRevisionId
+        else if (handlers[RemoteActions.APPLY_MEASUREMENT_PLAN]?.enabled == true) journal.appliedPlanRevisionId?.takeIf { isUuid(it) }
         else journal.currentPlanRevisionId
 
     /** Local user decision: stop listing an `unknown` entry in reconcile (never re-executes it). */
@@ -223,7 +228,10 @@ class RemoteCommandProcessor(
         try { block() } catch (e: Exception) { HandlerResult.Failed("handler_error:${e.javaClass.simpleName}") }
 
     private fun record(commandId: String, state: CommandState, reason: String?) {
-        journal.transition(commandId, state, reason, observedProfile(), rfc3339(clock.nowMs()), ids::newId)
+        val multi = if (features.multiObservedRevisions && journal.get(commandId)?.action == RemoteActions.APPLY_MEASUREMENT_PLAN)
+            localState().observedProfileRevisionIds.filter { isUuid(it) }.distinct().takeIf { it.isNotEmpty() } else null
+        journal.transition(commandId, state, reason, observedProfile(), rfc3339(clock.nowMs()), ids::newId,
+            observedProfileRevisionIds = multi)
     }
 
     private fun finish(cfg: Cfg, commandId: String, state: CommandState, reason: String?): PollOutcome {
@@ -261,7 +269,8 @@ class RemoteCommandProcessor(
             deviceId = cfg.deviceId, vehicleId = cfg.vehicleId, commandId = r.commandId,
             reportId = r.reportId, state = r.state.wire,
             observedProfileRevisionId = r.observedProfileRevisionId,
-            resultReason = r.resultReason, reportedAt = r.reportedAt)
+            resultReason = r.resultReason, reportedAt = r.reportedAt,
+            observedProfileRevisionIds = r.observedProfileRevisionIds?.takeIf { features.multiObservedRevisions })
         return when (val res = api.report(req)) {
             is ApiResult.Ok -> { journal.markReportSent(r.reportId); true }
             is ApiResult.HttpError -> when {
@@ -304,6 +313,7 @@ class RemoteCommandProcessor(
                 // Adopt the Server's active plan revision only when nothing is outstanding.
                 // It only selects which approved commands can be delivered; every lease is
                 // still validated locally.
+                if (features.serverResolvedUnknown) closeServerResolved(res.body.resolvedCommands)
                 if (res.body.status == "aligned") {
                     journal.currentPlanRevisionId = res.body.serverExpectedPlanRevisionId
                         ?.takeIf { isUuid(it) }
@@ -318,6 +328,20 @@ class RemoteCommandProcessor(
             }
             else -> ReconcileOutcome.Failed(describe(res))
         }
+    }
+
+    /**
+     * #144 candidate: an administrator closed these commands on the Server after checking the
+     * device. A matching local `unknown` entry stops being listed in reconcile (journal kept,
+     * nothing re-executed). Any other local state is left alone.
+     */
+    private fun closeServerResolved(resolved: List<io.github.zawa356.romlogger.core.sync.WireResolvedCommand>) {
+        var changed = false
+        for (r in resolved.take(MAX_LOCAL_RECORDS)) {
+            val e = journal.get(r.commandId) ?: continue
+            if (e.state == CommandState.UNKNOWN && !e.locallyClosed && journal.closeLocally(r.commandId)) changed = true
+        }
+        if (changed) journal.invalidateReconcileSnapshot()
     }
 
     private fun buildReconcile(cfg: Cfg, revision: String, reportedAt: String): WireReconcileRequest {

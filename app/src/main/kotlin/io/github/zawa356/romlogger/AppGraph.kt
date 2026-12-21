@@ -252,9 +252,12 @@ class AppGraph(context: Context) {
             ),
             localState = {
                 val s = snapshotForCurrentAssignment()
-                LocalRemoteState(currentRunId = s.runId, observedProfileRevisionId = s.profileRevisionId)
+                LocalRemoteState(currentRunId = s.runId, observedProfileRevisionId = s.profileRevisionId,
+                    observedProfileRevisionIds = if (s.runId != null) remotePlan.observedRevisionIds() else emptyList())
             },
             enabled = { RemoteCommandPolicy.CLAIM_RECONCILE_ENABLED || remotePlan.remoteTrafficAllowed() },
+            // Server #144-#146 extensions stay off until the Server publishes the confirmed contract.
+            features = RemoteCommandPolicy.CONTRACT_FEATURES,
         )
     }
 

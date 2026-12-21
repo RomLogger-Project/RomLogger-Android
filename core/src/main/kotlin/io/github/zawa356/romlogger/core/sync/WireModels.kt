@@ -1,5 +1,7 @@
 package io.github.zawa356.romlogger.core.sync
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
@@ -120,6 +122,15 @@ const val API_PREFIX = "/api/agent/v1"
     @SerialName("vehicle_id") val vehicleId: String,
     @SerialName("current_plan_revision_id") val currentPlanRevisionId: String?,
     @SerialName("client_state_revision") val clientStateRevision: String,
+    /**
+     * S5 candidate for RomRaiderServer #146 (not in Server main dc82937): the plan this device
+     * actually applied, separate from [currentPlanRevisionId] (approved scope). Omitted from the
+     * JSON unless set (an old Server forbids unknown keys); only sent when the Server contract
+     * is declared ([io.github.zawa356.romlogger.core.remote.RemoteContractFeatures]).
+     */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("applied_plan_revision_id") val appliedPlanRevisionId: String? = null,
 )
 
 @Serializable data class WireCommandLease(
@@ -155,6 +166,14 @@ const val API_PREFIX = "/api/agent/v1"
     @SerialName("observed_profile_revision_id") val observedProfileRevisionId: String?,
     @SerialName("result_reason") val resultReason: String?,
     @SerialName("reported_at") val reportedAt: String,
+    /**
+     * S5 candidate for RomRaiderServer #145: every profile revision carrying the applied plan's
+     * observations (primary ECU + derived GNSS/IMU). Omitted unless set; sent only when the
+     * Server contract is declared.
+     */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("observed_profile_revision_ids") val observedProfileRevisionIds: List<String>? = null,
 )
 
 @Serializable data class WireReconcileRequest(
@@ -172,6 +191,18 @@ const val API_PREFIX = "/api/agent/v1"
 @Serializable data class WireReconcileResponse(
     val status: String,
     @SerialName("server_expected_plan_revision_id") val serverExpectedPlanRevisionId: String? = null,
+    val reason: String? = null,
+    /**
+     * S5 candidate for RomRaiderServer #144: commands an administrator closed on the Server
+     * (e.g. an `unknown` apply resolved as failed/cancelled). Ignored unless the contract is
+     * declared; never causes a re-execution.
+     */
+    @SerialName("resolved_commands") val resolvedCommands: List<WireResolvedCommand> = emptyList(),
+)
+
+@Serializable data class WireResolvedCommand(
+    @SerialName("command_id") val commandId: String,
+    val state: String,
     val reason: String? = null,
 )
 

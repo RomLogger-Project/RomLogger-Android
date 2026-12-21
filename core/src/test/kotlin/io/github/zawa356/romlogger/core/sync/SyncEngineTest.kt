@@ -4,6 +4,7 @@ import io.github.zawa356.romlogger.core.config.AppSettings
 import io.github.zawa356.romlogger.core.model.Provenance
 import io.github.zawa356.romlogger.core.model.RecordKind
 import io.github.zawa356.romlogger.core.model.SyncState
+import io.github.zawa356.romlogger.core.util.UuidGenerator
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -369,6 +370,24 @@ class SyncEngineTest {
         val foreignPosts = f.server.requests.count { it.first.contains("telemetry/batches") && (it.second?.get("run_id") as? kotlinx.serialization.json.JsonPrimitive)?.content == foreign.runId }
         assertEquals(1, foreignPosts, "no retry loop")
         assertEquals(SyncCycleResult.NOTHING_TO_DO, e.runOnce())
+    }
+
+    @Test fun rejectionAfterScopeChangeQuarantinesNothing() {
+        // #59 P2 (S5): a 409/422 that arrives after the assignment changed says nothing about
+        // the records under the new scope: no quarantine, no bisection, data kept PENDING.
+        val run = f.newRun()
+        val recs = f.addEcu(run, 3)
+        f.server.foreignRuns += run.runId
+        val switching = object : AgentApi by f.api {
+            override fun postBatch(req: WireBatchRequest): ApiResult<WireBatchResponse> {
+                val r = f.api.postBatch(req)
+                f.settings = f.settings.copy(vehicleId = uuid()) // reassigned while the request was in flight
+                return r
+            }
+        }
+        val e = SyncEngine(f.spool, switching, { f.settings }, f.tokens, f.clock, UuidGenerator, f.config, kotlin.random.Random(7))
+        e.runOnce()
+        assertTrue(recs.all { f.spool.stateOf(it.recordId) == SyncState.PENDING }, "kept, not quarantined")
     }
 
     @Test fun segmentProfileConflictIsolatesOnlyTheConflictingRecords() {
