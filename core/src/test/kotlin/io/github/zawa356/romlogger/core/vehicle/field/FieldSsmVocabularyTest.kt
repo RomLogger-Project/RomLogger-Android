@@ -51,4 +51,21 @@ class FieldSsmVocabularyTest {
         assertEquals(EcuParameterSupport.NOT_IN_DEFINITION, b.statuses.getValue("ecu.boost").support)
         assertTrue(b.statuses.keys.none { it.startsWith("Q") })
     }
+
+    @Test fun partialBindingsAndOtherRatesAreRefusedBeforeAnySwitch() {
+        val maps = FieldSsmVocabulary.map(def)
+        val ok = listOf("ecu.engine_speed", "ecu.coolant_temp")
+        assertNull(FieldSsmVocabulary.profileRefusal(FieldSsmVocabulary.bind(def, maps, ok), ok, FieldVehicleLimits.TARGET_HZ))
+        // One readable + one unreadable (BOOST not in this definition): no partial application.
+        val partial = listOf("ecu.engine_speed", "ecu.boost")
+        val r = FieldSsmVocabulary.profileRefusal(FieldSsmVocabulary.bind(def, maps, partial), partial, FieldVehicleLimits.TARGET_HZ)
+        assertTrue(r != null && "ecu.boost" in r, r)
+        // An approved plan at another rate is refused instead of silently polled at 2 Hz.
+        for (hz in listOf(1.0, 5.0)) {
+            assertTrue(FieldSsmVocabulary.profileRefusal(FieldSsmVocabulary.bind(def, maps, ok), ok, hz) != null, "$hz Hz")
+        }
+        val three = ok + "ecu.vehicle_speed"
+        assertTrue(FieldSsmVocabulary.profileRefusal(FieldSsmVocabulary.bind(def, maps, three), three, FieldVehicleLimits.TARGET_HZ) != null)
+        assertTrue(FieldSsmVocabulary.profileRefusal(FieldSsmVocabulary.bind(def, maps, emptyList()), emptyList(), FieldVehicleLimits.TARGET_HZ) != null)
+    }
 }

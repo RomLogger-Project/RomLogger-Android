@@ -241,6 +241,22 @@ class FieldVehicleTestTest {
         assertEquals(0, opens, "refused before USB is touched")
     }
 
+    @Test fun restartAfterStopWaitsForThePreviousSessionsClose() {
+        val a1 = auth()
+        val old = FieldVehicleTransportFactory(a1, clock) { vehicle() }.open()
+        arming.disarm() // stop pressed; the old source's close has not run yet
+        val a2 = auth()
+        var opens = 0
+        val f2 = FieldVehicleTransportFactory(a2, clock, handoverMs = 50) { opens++; vehicle() }
+        assertFailsWith<VehicleSafetyRefusedException> { f2.open() }
+        assertEquals("link_handover", f2.lastFailedStep)
+        assertEquals(0, opens)
+        old.close()
+        arming.disarm()
+        FieldVehicleTransportFactory(auth(), clock, handoverMs = 50) { opens++; vehicle() }.open().close()
+        assertEquals(1, opens)
+    }
+
     @Test fun newLinkWaitsForThePreviousLinkToClose() {
         val a = auth()
         var opens = 0

@@ -243,7 +243,7 @@ class FieldTestController(private val graph: AppGraph) {
         val rev = try { revisions.create(profile, def.fingerprint) } catch (e: Exception) {
             arming.disarm(); _state.update { it.copy(message = "計測プロファイルを作れません: ${e.message}") }; return
         }
-        val bindings = try { ecuBindings(def, profile.ecuParameters, null) } catch (e: IllegalStateException) {
+        val bindings = try { ecuBindings(def, profile.ecuParameters, profile.ecuTargetHz, null) } catch (e: IllegalStateException) {
             arming.disarm(); _state.update { it.copy(message = e.message) }; return
         }
         _state.update { it.copy(running = true, basicReadOk = false, message = null, sourceLine = "接続中…") }
@@ -265,14 +265,12 @@ class FieldTestController(private val graph: AppGraph) {
      * a remote switch passes a single-use reopen ticket. Throws IllegalStateException with a
      * user-facing message when nothing can be read.
      */
-    private fun ecuBindings(def: LoggerDefinition, ids: List<String>, ticket: ReopenTicket?): List<SourceBinding> {
+    private fun ecuBindings(def: LoggerDefinition, ids: List<String>, targetHz: Double, ticket: ReopenTicket?): List<SourceBinding> {
         val auth = authorization ?: throw IllegalStateException("認可がありません")
-        if (ids.isEmpty()) throw IllegalStateException("ECU 項目がありません")
-        if (ids.size > FieldVehicleLimits.MAX_PARAMETERS) throw IllegalStateException("ECU 項目は ${FieldVehicleLimits.MAX_PARAMETERS} 個までです")
         val binding = FieldSsmVocabulary.bind(def, mappings, ids)
-        if (binding.addresses.isEmpty()) {
-            throw IllegalStateException("選んだ項目を定義から読めません: " + binding.statuses.values.joinToString { st -> "${st.parameterId}=${st.support.wire}" })
-        }
+        // All requested IDs readable, 1..2, exactly 2 Hz: otherwise refuse before any link is touched
+        // (a remote switch then keeps the current profile recording).
+        FieldSsmVocabulary.profileRefusal(binding, ids, targetHz)?.let { throw IllegalStateException("この項目・周期は読めません: $it") }
         val factory = FieldVehicleTransportFactory(auth, SystemClock, reopenTicket = ticket) {
             val d = openPort()?.takeIf { it.deviceName == deviceName } ?: throw IOException("adapter gone")
             AndroidUsbBulkIo.open(usb, d)
@@ -316,7 +314,7 @@ class FieldTestController(private val graph: AppGraph) {
         val link = current ?: throw IllegalStateException("field link not started")
         if (link.stopped || link.ssm.state.value.status != SourceStatus.RUNNING) throw IllegalStateException("field link is not reading")
         val ticket = authorization?.grantReopen() ?: throw IllegalStateException("field session not active")
-        val bindings = ecuBindings(def, p.ecuParameters, ticket)
+        val bindings = ecuBindings(def, p.ecuParameters, p.ecuTargetHz, ticket)
         synchronized(linkLock) { pendingTicket = ticket }
         return bindings
     }

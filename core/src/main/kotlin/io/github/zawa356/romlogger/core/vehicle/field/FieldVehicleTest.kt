@@ -76,12 +76,15 @@ class FieldVehicleAuthorization internal constructor(
     val parameterIds: List<String>,
     val confirmedFirmware: String,
     val expiresAtMs: Long,
+    /**
+     * At most one open adapter link: held from USB open until the transport is closed. Owned by
+     * [FieldTestArming], so it is shared by every authorization it issues: a restart right after
+     * a stop also waits for the previous session's close.
+     */
+    internal val link: Semaphore,
 ) {
     private val used = AtomicBoolean(false)
     @Volatile private var revoked = false
-
-    /** At most one open adapter link per session: held from USB open until the transport is closed. */
-    internal val link = Semaphore(1)
 
     val isRevoked: Boolean get() = revoked
 
@@ -145,13 +148,16 @@ class FieldTestArming(private val clock: Clock, private val newId: () -> String)
     @Volatile var current: FieldVehicleAuthorization? = null
         private set
 
+    /** Adapter link lock shared by all authorizations of this arming (see [FieldVehicleAuthorization.link]). */
+    private val link = Semaphore(1)
+
     /** Checks [c] and, if everything holds, returns a fresh single-use authorization (state ACTIVE). */
     @Synchronized
     fun arm(c: FieldConfirmation): ArmResult {
         val reasons = refusalReasons(c)
         if (reasons.isNotEmpty()) return ArmResult.Refused(reasons)
         val auth = FieldVehicleAuthorization(
-            newId(), c.parameterIds.distinct(), c.confirmedFirmware!!.trim(), clock.nowMs() + FieldVehicleLimits.ARM_TTL_MS)
+            newId(), c.parameterIds.distinct(), c.confirmedFirmware!!.trim(), clock.nowMs() + FieldVehicleLimits.ARM_TTL_MS, link)
         current = auth
         state = State.ACTIVE
         return ArmResult.Armed(auth)

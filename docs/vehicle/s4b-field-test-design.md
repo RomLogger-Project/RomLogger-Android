@@ -45,6 +45,6 @@ CI: `check-vehicle-gate.sh`（通常版、2定数を個別に必須）と `check
 ## 6. 遠隔計測変更（S5-A 統合、2026-12-21）
 - 既定 OFF。field 画面の「遠隔試験を開始」（所有者の操作）でのみ、その記録 1 回だけ最大 60 分有効（`RemoteTestSession.enableByOwner`）。Server・MCP・intent から有効化する経路はない。通常版は `REMOTE_TEST_SESSION_ALLOWED=false` のまま。
 - 開始条件: 記録中、Server 登録済み、基本読取で値を 1 回以上受信済み、現リンクが RUNNING。
-- Server 契約は M3（Wire v1.3、Server #147）。計画の語彙は標準パラメータ ID（`ecu.*`）で、利用者の定義 XML の SSM STANDARD パラメータに名前＋単位で一意に対応付けたものだけを読む（`FieldSsmVocabulary`）。GNSS/IMU を含む計画・3 項目以上・対応付けできない項目は拒否し、現在の記録はそのまま続く。
-- 切替の流れ: 遠隔 runtime → `AppGraph.externalSourceBindings`（field セッション中だけ設定）→ field 側で runId 一致・現リンク RUNNING を確認 → `ReopenTicket` 付きの新 source を作る → session が旧 source を停止（この時点で旧リンクが RUNNING ならチケット有効化）→ 新 source 開始。新 source は旧リンクの close（`atc3`/`ata`/USB close）完了を最大 5 秒待ってからアダプターを開く（セッション単位のリンクロック）。待ち切れなければ拒否してセッション停止。
+- Server 契約は M3（Wire v1.3、Server #147）。計画の語彙は標準パラメータ ID（`ecu.*`）で、利用者の定義 XML の SSM STANDARD パラメータに名前＋単位で一意に対応付けたものだけを読む（`FieldSsmVocabulary`）。GNSS/IMU を含む計画・3 項目以上・1 項目でも対応付けできない計画（部分適用しない）・2 Hz 以外の周期は、旧リンクに触れる前に拒否し、現在の記録はそのまま続く（`FieldSsmVocabulary.profileRefusal`）。
+- 切替の流れ: 遠隔 runtime → `AppGraph.externalSourceBindings`（field セッション中だけ設定）→ field 側で runId 一致・現リンク RUNNING を確認 → `ReopenTicket` 付きの新 source を作る → session が旧 source を停止（この時点で旧リンクが RUNNING ならチケット有効化）→ 新 source 開始。新 source は旧リンクの close（`atc3`/`ata`/USB close）完了を最大 5 秒待ってからアダプターを開く（セッション単位のリンクロック）。待ち切れなければ拒否してセッション停止。このロックは `FieldTestArming` が持ち全認可で共有するため、停止直後の再開始も旧リンクの close を待つ。
 - 遠隔切替のリビジョンには利用者定義 XML の指紋（`externalDefinitionFingerprint`）を記録する。

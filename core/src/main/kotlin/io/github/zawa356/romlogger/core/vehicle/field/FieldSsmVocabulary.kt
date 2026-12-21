@@ -67,4 +67,23 @@ object FieldSsmVocabulary {
             }
         return SsmDefinitionBinding(addresses, statuses)
     }
+
+    /**
+     * Field profile check before any link is touched (first start and every remote switch):
+     * every requested ID must be bound (no partial application), 1..[FieldVehicleLimits.MAX_PARAMETERS]
+     * IDs, and the requested rate must be exactly [FieldVehicleLimits.TARGET_HZ] (the rate the
+     * field source really polls, so plan, stored revision and acquisition never disagree).
+     * Returns a refusal reason, or null when the profile can be read as requested.
+     */
+    fun profileRefusal(binding: SsmDefinitionBinding, ids: List<String>, targetHz: Double): String? {
+        if (ids.isEmpty() || ids.distinct().size != ids.size || ids.size > FieldVehicleLimits.MAX_PARAMETERS) {
+            return "select 1..${FieldVehicleLimits.MAX_PARAMETERS} distinct ECU parameters"
+        }
+        val unbound = ids.filter { it !in binding.addresses }
+        if (unbound.isNotEmpty()) {
+            return "not readable from the loaded definition: " + unbound.joinToString { id -> "$id=${binding.statuses[id]?.support?.wire ?: "unknown"}" }
+        }
+        if (targetHz != FieldVehicleLimits.TARGET_HZ) return "field session reads at ${FieldVehicleLimits.TARGET_HZ} Hz only (requested $targetHz Hz)"
+        return null
+    }
 }
