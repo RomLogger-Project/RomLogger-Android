@@ -121,6 +121,7 @@ class SettingsFormTest {
 
 
     @Test fun s6ElapsedOnlyWhileLoggingAndMissingReasons() {
+        val preset = BuiltInDisplayPresets.resolve("standard")
         val snap = MeterUiStateBuilder.emptySnapshot().copy(
             loggerState = LoggerState.LOGGING, runId = "r",
             sources = mapOf(ChannelKind.ECU to SourceState(SourceStatus.ERROR), ChannelKind.GNSS to SourceState(SourceStatus.CONNECTING)),
