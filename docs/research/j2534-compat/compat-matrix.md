@@ -18,7 +18,7 @@
 | PassThruConnect | `openSsmTransport()`（ISO9141 4800 固定、pin16≤3000mV） | ISO9141, `ISO9141_NO_CHECKSUM`, 4800 | ISO9141/CAN/ISO15765。OpenPort は ISO9141 4800 のみ | 独自 | 合成PASS | NOT RUN（同上） | NOT RUN |
 | PassThruDisconnect | 同 close | 呼ぶ | OpenPort はセッションごと閉じる（製品がチャネル単独解放を持たない） | 独自 | 合成PASS | NOT RUN | NOT RUN |
 | PassThruReadMsgs | `VehicleTransport.read` + `SsmFrameDecoder` | 呼ぶ（ERR_TIMEOUT/BUFFER_EMPTY を許容、rxStatus 完全一致、時刻0は捨てる） | 受信バッファ・timeout 0=非ブロッキング・不足=ERR_TIMEOUT・溢れ=ERR_BUFFER_OVERFLOW。時刻は常に非0 | 独自 | 合成PASS | NOT RUN | NOT RUN |
-| PassThruWriteMsgs | `AllowlistedSsmTransport`（0xBF/0xA8 のみ） | 呼ぶ（TxFlags 0）。`clearLine()` は 0x00×20 を送る | TransmitPolicy 必須。OpenPort=製品 `SsmRequestAllowlist`（緩和不可、3重検査）。CAN=`Obd2ReadOnlyPolicy`（01/09、04 は常に拒否） | 独自 | 合成PASS | NOT RUN（ハーネス adapter モードでも送らない設計） | NOT RUN |
+| PassThruWriteMsgs | `AllowlistedSsmTransport`（0xBF/0xA8 のみ） | 呼ぶ（TxFlags 0）。`clearLine()` は 0x00×20 を送る | TransmitPolicy 必須。OpenPort=製品 `SsmRequestAllowlist`（緩和不可、3重検査）。CAN=`Obd2ReadOnlyPolicy`（01/09、04 は常に拒否）。**OpenPort は TxFlags `WAIT_P3_MIN_ONLY` を ERR_NOT_SUPPORTED で拒否**（製品 transport に1メッセージ単位の P3 制御がないため。何も送らない）。**WriteMsgs の timeout は OpenPort では呼出しごとに効かず**、製品リンクの固定値（`att` 送信予算 1 s + 猶予 0.5 s、`OpenPortTimeouts`）で戻る（PR #52 レビュー P2-1） | 独自 | 合成PASS | NOT RUN（ハーネス adapter モードでも送らない設計） | NOT RUN |
 | PassThruStartPeriodicMsg | なし | 呼ばない | **ERR_NOT_SUPPORTED**（無人送信をしない） | — | 合成PASS（拒否） | — | — |
 | PassThruStopPeriodicMsg | なし | 呼ばない | **ERR_NOT_SUPPORTED** | — | 合成PASS（拒否） | — | — |
 | PassThruStartMsgFilter | 製品は全通し（atf3） | PASS mask/pattern 1B 0x00。ISO15765 は FC フィルタ FFFFFFFF | PASS/BLOCK 最大10、1..12B。FC は ISO15765 のみ backend へ | 独自 | 合成PASS | NOT RUN | NOT RUN |
@@ -34,7 +34,7 @@
 | --- | --- | --- | --- | --- |
 | GET_CONFIG / SET_CONFIG | SSM: P1_MAX=1, P3_MIN=1, P4_MIN=0, LOOPBACK=1, DATA_BITS=0, PARITY=0 を1回で。ISO15765: BS_TX/STMIN_TX=0xFFFF, WFT_MAX=0 | 仮想: すべて受理（タイミングは保存のみと `unmodelledConfig` で明示）。**OpenPort: P1/P3/P4 等のタイミングは ERR_NOT_SUPPORTED**（製品 transport が `ats` を送らないため、受理すると成功の偽装） | 合成PASS | NOT RUN |
 | READ_VBATT | 使わない | identify 時の pin16 mV | 合成PASS | NOT RUN（S3 の probe では A-3 で取得実績あり） |
-| CLEAR_TX_BUFFER / CLEAR_RX_BUFFER | 接続直後に呼ぶ | TX は同期送信のため無操作で NOERROR、RX は backend も消去 | 合成PASS | NOT RUN |
+| CLEAR_TX_BUFFER / CLEAR_RX_BUFFER | 接続直後に呼ぶ | TX は同期送信のため無操作で NOERROR。RX はデバイス層バッファ＋backend。**仮想: 到着済みのみ破棄**（未到着バイトは消せない）。**OpenPort: 製品の公開 `VehicleTransport.read` で製品リンクのキューと USB 到着済みデータを読み捨て、20 ms 無受信を確認できた時だけ NOERROR。500 ms 以内に静穏にならなければ ERR_FAILED、切断は ERR_DEVICE_NOT_CONNECTED**（以前は framer だけ消して成功を返していた。PR #52 レビュー P1-2） | 合成PASS | NOT RUN |
 | CLEAR_MSG_FILTERS / CLEAR_PERIODIC_MSGS | — | 実装 / 無操作 | 合成PASS | — |
 | FIVE_BAUD_INIT / FAST_INIT | SSM は使わない | **ERR_NOT_SUPPORTED** | 合成PASS（拒否） | — |
 | READ_PROG_VOLTAGE、機能アドレス表 | — | **ERR_NOT_SUPPORTED** | 合成PASS（拒否） | — |
@@ -59,7 +59,7 @@ K-Line と CAN はプロトコル層（物理・フレーミング・フロー�
 
 | クライアント | 到達点 | 証跡 |
 | --- | --- | --- |
-| 当方 `SsmOverJ2534`（RomRaider 同等の手順） | 製品 `SsmReader` と同じ値・同じ 0xA8 要求バイト列 | `ssm/SsmOverJ2534Test`（合成PASS） |
+| 当方 `SsmOverJ2534`（RomRaider 同等の手順） | 製品 `SsmReader` と同じ値・同じ 0xA8 要求バイト列。**同期は fail closed**: CLEAR_RX 失敗・無応答・検証失敗・余分フレームで同期不確実とし、resync（静穏まで drain＋0xBF init マーカー）成功まで要求を送らない。帰属できない値は欠測 `sync_uncertain`（PR #52 レビュー P1-2） | `ssm/SsmOverJ2534Test`（合成PASS。遅延応答・残留フレーム・CLEAR_RX 失敗・余分フレームを仮想と OpenPort フェイクの両方で） |
 | 当方 `Obd2Client` | PassThruDevice 経由で PID・VIN | `integration/Iso15765ObdEndToEndTest`（合成PASS） |
 | Java からの呼出し | JUnit4（Java）で全ライフサイクル | `JavaCallabilityTest`（合成PASS） |
 | **RomRaider 無改変ソース**（ISO9141 接続＋SSM プロトコル 30 ファイル） | 当方 API 上で SSM init / アドレス読取が動作。書込み・リセット・`clearLine()` は拒否 | `experiments/j2534-romraider-interop`（opt-in、16 PASS / 2 SKIP、Xvfb で 17/1）。PassThruDevice＋仮想 ECU 結合 5 PASS |
@@ -72,7 +72,7 @@ K-Line と CAN はプロトコル層（物理・フレーミング・フロー�
 
 | 環境 | 結果 |
 | --- | --- |
-| JVM（コンテナ JDK21、target 17） | `:j2534-compat:test` 189 PASS、`:core:test` 311 PASS（変更なし） |
+| JVM（コンテナ JDK21、target 17） | `:j2534-compat:test` 203 PASS（PR #52 レビュー対応後。対応前 189）、`:core:test` 311 PASS（変更なし） |
 | GitHub Actions（JDK17） | PR 本文の CI URL を参照 |
-| Android エミュレーター API 33（ART） | ハーネス synthetic 13/13 PASS |
+| Android エミュレーター API 33（ART） | ハーネス synthetic 13/13 PASS（レビュー対応前。対応後は 14 ケース、CI の JVM 単体試験で確認） |
 | **XREAL Beam Pro 実機 API 34（ART）** | ハーネス synthetic 13/13 PASS（305 ms）、OpenPort 列挙 FOUND、adapter モードは BLOCKED_NO_PERMISSION（`lab-results.md`） |
