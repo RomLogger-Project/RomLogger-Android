@@ -54,6 +54,13 @@ interface VehicleFeature {
 
     /** The run ended (stop, error, service end): drop per-run link state. Idempotent. */
     fun onRunEnded()
+
+    /**
+     * S6-C additive member (contract addition, default no-op): a run start was refused before it
+     * began (no definition, preset not mappable, [VehicleStartRefused] from [ecuBindings]...).
+     * The implementation shows [message] in [VehicleUi.message]; the service also notifies.
+     */
+    fun onStartRefused(message: String) {}
 }
 
 enum class VehicleSourceMode { OPENPORT, SYNTHETIC_SSM }

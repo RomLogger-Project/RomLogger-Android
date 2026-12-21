@@ -72,6 +72,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
 
 /**
@@ -139,7 +140,11 @@ class AppGraph(context: Context) {
     /** Process-lifetime main scope for UI-independent runtime glue (USB auto-start). */
     private val appScope: CoroutineScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
 
-    val runtimePrefs: RuntimePrefs by lazy { RuntimePrefs(appContext) }
+    /** S6: the daily candidate starts with USB auto-start and GNSS upload OFF (explicit opt-in). */
+    val runtimePrefs: RuntimePrefs by lazy {
+        if (BuildConfig.DAILY_VEHICLE) RuntimePrefs(appContext, defaultUsbAutoStart = false, defaultGnssUpload = false)
+        else RuntimePrefs(appContext)
+    }
 
     /**
      * USB attach -> start, detach -> delayed stop (S2-C). Touched by MainActivity and
@@ -162,6 +167,17 @@ class AppGraph(context: Context) {
         ).also { c ->
             usbAttach.scanAttached() // adopt an already attached + permitted adapter first
             c.bind(usbAttach.state, session.snapshot.map { it.loggerState }.stateIn(appScope, SharingStarted.Eagerly, session.snapshot.value.loggerState))
+            // S6: an adapter detach ends the vehicle link at once (GNSS/IMU of a manual run keep recording).
+            vehicle?.let { v ->
+                appScope.launch {
+                    var attached = usbAttach.state.value != io.github.zawa356.romlogger.usb.UsbAttachState.NONE
+                    usbAttach.state.collect { st ->
+                        val now = st != io.github.zawa356.romlogger.usb.UsbAttachState.NONE
+                        if (attached && !now) runCatching { v.onUsbDetached() }
+                        attached = now
+                    }
+                }
+            }
         }
     }
 
@@ -258,13 +274,15 @@ class AppGraph(context: Context) {
             journal = journal,
             session = session,
             spool = spool,
-            translator = MeasurementPlanTranslator(StandardParameterCatalog),
+            // S6: the vehicle catalog's vocabulary in the daily build (StandardParameterCatalog otherwise).
+            translator = MeasurementPlanTranslator(productVocabulary),
             revisions = revisionFactory,
-            definitionFingerprint = { externalDefinitionFingerprint ?: definitionFingerprint },
-            // A field vehicle session supplies its own (definition-bound) ECU source; else the product sources.
-            bindings = { p, r -> externalSourceBindings?.invoke(p, r) ?: sourcesFor(r, p) },
+            definitionFingerprint = { externalDefinitionFingerprint ?: activeDefinitionFingerprint() },
+            // A field vehicle session supplies its own (definition-bound) ECU source; else the product
+            // sources (daily: vehicle.ecuBindings(remoteSwitch = true); a refusal keeps the old profile).
+            bindings = { p, r -> externalSourceBindings?.invoke(p, r) ?: sourcesFor(r, p, remoteSwitch = true) },
             scope = { settings.settings.value.let { it.deviceId to it.vehicleId } },
-            measuredSourcesBound = { externalSourceBindings != null || effectiveAcquisitionMode() != AcquisitionMode.MOCK },
+            measuredSourcesBound = { externalSourceBindings != null || vehicle != null || effectiveAcquisitionMode() != AcquisitionMode.MOCK },
             features = contractFeatures,
         )
     }
@@ -331,12 +349,42 @@ class AppGraph(context: Context) {
             })
     }
 
-    private val revisionFactory by lazy { ProfileRevisionFactory(UuidGenerator, SystemClock) }
+    /**
+     * Profile / remote-plan ECU vocabulary: the active definition catalog of the daily vehicle
+     * path (nothing when none is loaded), StandardParameterCatalog in every other build.
+     */
+    val productVocabulary: io.github.zawa356.romlogger.core.definitions.ParameterCatalog =
+        object : io.github.zawa356.romlogger.core.definitions.ParameterCatalog {
+            override fun find(parameterId: String) = vehicle.let { v ->
+                if (v == null) StandardParameterCatalog.find(parameterId) else v.catalog()?.find(parameterId)
+            }
+        }
+
+    private val revisionFactory by lazy { ProfileRevisionFactory(UuidGenerator, SystemClock, productVocabulary) }
     private var lastRevision: ProfileRevision? = null
     private var lastRevisionScope: Pair<String?, String?>? = null
 
     /** Built-in measurement profile vocabulary (StandardParameters, no external definition file). */
     val definitionFingerprint = "romlogger-standard-parameters-v1"
+
+    /** Definition fingerprint recorded in revisions: the vehicle catalog's in the daily build. */
+    fun activeDefinitionFingerprint(): String = vehicle.let { v ->
+        if (v == null) definitionFingerprint
+        else v.definitionFingerprint() ?: refuseStart("定義ファイルが読み込まれていません（設定 > 定義ファイル）")
+    }
+
+    /** S6: reports a vehicle start refusal to the vehicle UI and throws it (no fallback to synthetic). */
+    fun refuseStart(message: String): Nothing {
+        runCatching { vehicle?.onStartRefused(message) }
+        throw io.github.zawa356.romlogger.vehicle.VehicleStartRefused(message)
+    }
+
+    /**
+     * S6: what started the next run (set by MeasurementService right before it binds sources);
+     * the daily vehicle path opens the ECU on an automatic start only when the user allowed it.
+     */
+    @Volatile var runStartTrigger: io.github.zawa356.romlogger.core.vehicle.daily.RunStartTrigger =
+        io.github.zawa356.romlogger.core.vehicle.daily.RunStartTrigger.MANUAL
 
     @Synchronized
     fun activeProfileRevision(): ProfileRevision {
@@ -346,7 +394,22 @@ class AppGraph(context: Context) {
         // never reuse a revision across an assignment change.
         val scope = s.deviceId to s.vehicleId
         val reusable = if (scope == lastRevisionScope) lastRevision else null
-        val rev = revisionFactory.createOrReuse(profile, definitionFingerprint, reusable)
+        val fingerprint = activeDefinitionFingerprint()
+        vehicle?.let {
+            // Never drop items silently: a preset the loaded definition cannot map is refused.
+            val unknown = profile.ecuParameters.filter { id -> productVocabulary.find(id) == null }
+            if (unknown.isNotEmpty()) {
+                refuseStart("計測プロファイル「${profile.name}」の項目が定義にありません: " +
+                    unknown.joinToString { id -> io.github.zawa356.romlogger.core.model.StandardParameters.byId(id)?.name ?: id } +
+                    "。別のプロファイルを選ぶか定義ファイルを確認してください")
+            }
+        }
+        val rev = try {
+            revisionFactory.createOrReuse(profile, fingerprint, reusable)
+        } catch (e: io.github.zawa356.romlogger.core.config.profile.InvalidProfileException) {
+            if (vehicle == null) throw e
+            refuseStart("計測プロファイル「${profile.name}」は使えません（${e.message}）")
+        }
         lastRevision = rev
         lastRevisionScope = scope
         return rev
@@ -363,7 +426,9 @@ class AppGraph(context: Context) {
 
     /** Mode used for the next run (a stored mode the build does not allow falls back to MOCK). */
     fun effectiveAcquisitionMode(s: AppSettings = settings.settings.value): AcquisitionMode =
-        AcquisitionModePolicy.effective(s.acquisitionMode, deviceSensorModeAllowed)
+        // S6 daily: GNSS/IMU are always the phone's measured sensors (the ECU comes from the vehicle path).
+        if (vehicle != null) AcquisitionMode.REAL_ECU_UNSUPPORTED
+        else AcquisitionModePolicy.effective(s.acquisitionMode, deviceSensorModeAllowed)
 
     /** Settings switch; applies from the next start (sources are bound once per run). */
     fun setDeviceSensorMode(enabled: Boolean) {
@@ -378,8 +443,9 @@ class AppGraph(context: Context) {
      * PERMISSION_DENIED/UNAVAILABLE instead of values when they cannot measure.
      * One run never mixes synthetic and measured sources of the same channel.
      */
-    fun sourcesFor(revision: ProfileRevision, profile: MeasurementProfile? = null): List<SourceBinding> {
+    fun sourcesFor(revision: ProfileRevision, profile: MeasurementProfile? = null, remoteSwitch: Boolean = false): List<SourceBinding> {
         val s = settings.settings.value
+        vehicle?.let { v -> return vehicleSourcesFor(v, revision, profile, remoteSwitch) }
         // A remote plan's profile carries its own rates (S5); the built-in profiles use settings.
         val ecuHz = profile?.ecuTargetHz ?: ecuTargetHz()
         val gnssHz = profile?.gnssHz ?: s.gnssHz
@@ -403,4 +469,35 @@ class AppGraph(context: Context) {
         return out
     }
 
+    /**
+     * S6 daily: ECU from the read-only vehicle path ([io.github.zawa356.romlogger.vehicle.VehicleFeature.ecuBindings],
+     * MEASURED over OpenPort or SYNTHETIC from the synthetic SSM ECU), GNSS/IMU from the phone
+     * (measured; their failures are reported on their own channel, never as ECU failures).
+     * A refusal ([io.github.zawa356.romlogger.vehicle.VehicleStartRefused]) propagates: the start
+     * (or remote switch) does not happen; nothing falls back to synthetic data.
+     */
+    private fun vehicleSourcesFor(
+        v: io.github.zawa356.romlogger.vehicle.VehicleFeature,
+        revision: ProfileRevision,
+        profile: MeasurementProfile?,
+        remoteSwitch: Boolean,
+    ): List<SourceBinding> {
+        val s = settings.settings.value
+        val ecuHz = profile?.ecuTargetHz ?: ecuTargetHz()
+        val ecuIds = revision.parameters.filter { it.channel == ChannelKind.ECU }.map { it.parameterId }
+        val gnssIds = revision.parameters.filter { it.channel == ChannelKind.GNSS }.map { it.parameterId }
+        val imuIds = revision.parameters.filter { it.channel == ChannelKind.IMU }.map { it.parameterId }
+        val out = ArrayList<SourceBinding>()
+        if (ecuIds.isNotEmpty()) {
+            try {
+                out += v.ecuBindings(ecuIds, ecuHz, remoteSwitch)
+            } catch (e: io.github.zawa356.romlogger.vehicle.VehicleStartRefused) {
+                if (!remoteSwitch) runCatching { v.onStartRefused(e.userMessage) }
+                throw e
+            }
+        }
+        if (gnssIds.isNotEmpty()) out += SourceBinding(AndroidGnssSource(appContext), AcquisitionRequest(gnssIds, profile?.gnssHz ?: s.gnssHz))
+        if (imuIds.isNotEmpty()) out += SourceBinding(AndroidImuSource(appContext), AcquisitionRequest(imuIds, profile?.imuHz ?: s.imuHz))
+        return out
+    }
 }

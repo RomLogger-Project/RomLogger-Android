@@ -59,6 +59,9 @@ jobs:
         run: ./gradlew --no-daemon :app:assembleDebug
       - name: Assemble release APK (unsigned; no release signing key exists)
         run: ./gradlew --no-daemon :app:assembleRelease
+      # S6-C (minimal, for compile verification; the parent owns this workflow): daily candidate.
+      - name: Lint + assemble daily candidate APK (S6, applicationId ...romlogger.daily)
+        run: ./gradlew --no-daemon :app:lintDaily :app:assembleDaily
       - name: Assemble baseline debug APK (old version for the in-job update test)
         id: baseline
         continue-on-error: true  # update test then reports NOT_RUN; never hides candidate failures

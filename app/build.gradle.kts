@@ -21,6 +21,8 @@ android {
         // S4-B: true only in the fieldTest build type (see below). Standard debug/release
         // never contain the field vehicle path; this flag is informational for UI/tests.
         buildConfigField("boolean", "FIELD_VEHICLE_TEST", "false")
+        // S6: true only in the daily build type (product candidate with the read-only ECU path).
+        buildConfigField("boolean", "DAILY_VEHICLE", "false")
         // Commit the APK was built from (CI sets GITHUB_SHA); shown on the field test banner.
         buildConfigField("String", "SOURCE_SHA", "\"" + (System.getenv("ROMLOGGER_SOURCE_SHA") ?: System.getenv("GITHUB_SHA") ?: "local").take(40) + "\"")
     }
@@ -43,6 +45,17 @@ android {
             versionNameSuffix = "-fieldtest"
             matchingFallbacks += listOf("debug")
             buildConfigField("boolean", "FIELD_VEHICLE_TEST", "true")
+        }
+        // S6 daily product candidate (docs/progress/S6-contract.md): the normal MainActivity /
+        // meter / settings with the read-only ECU path of src/daily. Separate applicationId (does
+        // not overwrite the standard or the #63 fieldTest app or their data); debug-signed (CI run
+        // key, not update-compatible across runs). USB auto-start and GNSS upload default OFF.
+        create("daily") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".daily"
+            versionNameSuffix = "-daily"
+            matchingFallbacks += listOf("debug")
+            buildConfigField("boolean", "DAILY_VEHICLE", "true")
         }
     }
     sourceSets {

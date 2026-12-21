@@ -1,0 +1,516 @@
+package io.github.zawa356.romlogger.daily
+
+import android.content.Context
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
+import android.net.Uri
+import android.provider.OpenableColumns
+import io.github.zawa356.romlogger.AppGraph
+import io.github.zawa356.romlogger.core.acquisition.AcquisitionRequest
+import io.github.zawa356.romlogger.core.acquisition.AcquisitionSource
+import io.github.zawa356.romlogger.core.acquisition.ObservationSink
+import io.github.zawa356.romlogger.core.acquisition.SourceBinding
+import io.github.zawa356.romlogger.core.acquisition.SourceStatus
+import io.github.zawa356.romlogger.core.config.profile.ProfileLimits
+import io.github.zawa356.romlogger.core.definitions.ParameterCatalog
+import io.github.zawa356.romlogger.core.model.Provenance
+import io.github.zawa356.romlogger.core.model.RawObservation
+import io.github.zawa356.romlogger.core.util.SystemClock
+import io.github.zawa356.romlogger.core.util.UuidGenerator
+import io.github.zawa356.romlogger.core.vehicle.EcuParameterSupport
+import io.github.zawa356.romlogger.core.vehicle.SsmEcuSource
+import io.github.zawa356.romlogger.core.vehicle.SsmEcuSourceConfig
+import io.github.zawa356.romlogger.core.vehicle.SsmMissingReasons
+import io.github.zawa356.romlogger.core.vehicle.VehicleTransportFactory
+import io.github.zawa356.romlogger.core.vehicle.adapter.UsbAdapterCatalog
+import io.github.zawa356.romlogger.core.vehicle.adapter.VehicleAdapterKind
+import io.github.zawa356.romlogger.core.vehicle.daily.DailyRunAuthorization
+import io.github.zawa356.romlogger.core.vehicle.daily.DailySafetyAcknowledgement
+import io.github.zawa356.romlogger.core.vehicle.daily.DailyVehicleAccess
+import io.github.zawa356.romlogger.core.vehicle.daily.DailyVehicleLimits
+import io.github.zawa356.romlogger.core.vehicle.daily.DailyVehicleTransportFactory
+import io.github.zawa356.romlogger.core.vehicle.daily.SwitchTicket
+import io.github.zawa356.romlogger.core.vehicle.field.FieldVehicleLimits
+import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortSession
+import io.github.zawa356.romlogger.core.vehicle.product.CatalogItemKind
+import io.github.zawa356.romlogger.core.vehicle.product.ImportResult
+import io.github.zawa356.romlogger.core.vehicle.product.ProductCatalog
+import io.github.zawa356.romlogger.core.vehicle.product.UnsupportedReason
+import io.github.zawa356.romlogger.usb.AndroidUsbBulkIo
+import io.github.zawa356.romlogger.usb.UsbAttachHandler
+import io.github.zawa356.romlogger.vehicle.DefinitionUi
+import io.github.zawa356.romlogger.vehicle.ParamSupportUi
+import io.github.zawa356.romlogger.vehicle.VehicleFeature
+import io.github.zawa356.romlogger.vehicle.VehicleParamUi
+import io.github.zawa356.romlogger.vehicle.VehicleSourceMode
+import io.github.zawa356.romlogger.vehicle.VehicleStartRefused
+import io.github.zawa356.romlogger.vehicle.VehicleUi
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.IOException
+
+/**
+ * S6 daily product candidate: the read-only ECU path of the normal logger (build type daily).
+ *
+ * One recording lifecycle: MainActivity start -> MeasurementService -> AppGraph.sourcesFor ->
+ * [ecuBindings] (this class) for the ECU channel; phone GNSS/IMU for the others; the same
+ * SessionManager/spool/sync as every build. Remote M3 plans switch through
+ * [ecuBindings] with remoteSwitch = true (owner session required, enforced by RemotePlanRuntime).
+ *
+ * OPENPORT: real adapter over [DailyVehicleTransportFactory] (owner acknowledgement, per-run
+ * authorization, identify/firmware/pin 16 per open, allowlist, bounded reconnect) = MEASURED.
+ * SYNTHETIC_SSM: the in-process synthetic SSM ECU = SYNTHETIC (never promotes support to VERIFIED).
+ * Refusals are [VehicleStartRefused] with a Japanese message; nothing is clamped or dropped silently.
+ */
+class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
+    private val ctx: Context = graph.appContext
+    private val usb: UsbManager? = ctx.getSystemService(Context.USB_SERVICE) as? UsbManager
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val store = DailyCatalogBridge.catalogStore(AndroidDefinitionFiles(java.io.File(ctx.filesDir, "definitions")), SystemClock)
+    private val access = DailyVehicleAccess(DailySafetyAcknowledgement(PrefsSafetyAckStore(prefs)), SystemClock) { UuidGenerator.newId() }
+
+    private val _ui = MutableStateFlow(VehicleUi(mode = storedMode(), safetyAcknowledged = access.acknowledgement.isAcknowledged))
+    override val ui: StateFlow<VehicleUi> = _ui.asStateFlow()
+
+    /** Adapter seen by the last [checkAdapter] (cleared on detach). */
+    @Volatile private var checkedDevice: String? = null
+    @Volatile private var checkedFirmware: String? = null
+    @Volatile private var checkedMillivolts: Int? = null
+
+    /** Per-ID runtime support (VERIFIED from MEASURED reads; persisted per definition fingerprint). */
+    private val runtimeSupport = java.util.concurrent.ConcurrentHashMap<String, ParamSupportUi>()
+
+    // ---- link bookkeeping (leaf lock, like the #63 FieldTestController) ---------------------
+    private val linkLock = Any()
+    @Volatile private var current: Link? = null
+    private var pendingTicket: SwitchTicket? = null
+    private val watches = ArrayList<Job>()
+    @Volatile private var linkRunId: String? = null
+
+    private inner class Link(val ssm: SsmEcuSource, val factory: DailyVehicleTransportFactory?, val auth: DailyRunAuthorization?) {
+        @Volatile var stopped = false
+
+        fun started() {
+            synchronized(linkLock) { current = this }
+            linkRunId = graph.session.snapshot.value.runId
+        }
+
+        /** Session stops this source (stop or remote switch): a pending ticket becomes usable only from a reading link. */
+        fun stopping() {
+            val healthy = ssm.state.value.status == SourceStatus.RUNNING
+            stopped = true
+            synchronized(linkLock) {
+                val t = pendingTicket
+                pendingTicket = null
+                if (t != null && healthy && current === this) t.confirmPreviousLinkHealthy()
+            }
+        }
+    }
+
+    private class LinkSource(private val link: Link, private val tap: (RawObservation) -> Unit) : AcquisitionSource by link.ssm {
+        override fun start(request: AcquisitionRequest, sink: ObservationSink) {
+            link.started()
+            link.ssm.start(request) { o -> runCatching { tap(o) }; sink.onObservation(o) }
+        }
+
+        override fun stop() {
+            link.stopping()
+            link.ssm.stop()
+        }
+    }
+
+    init {
+        scope.launch { refreshUi() }
+    }
+
+    // ---- VehicleFeature -------------------------------------------------------------------
+
+    override fun catalog(): ParameterCatalog? = activeCatalog()?.vocabulary()
+
+    override fun definitionFingerprint(): String? = activeCatalog()?.summary?.fingerprint
+
+    @Synchronized
+    override fun ecuBindings(ecuIds: List<String>, targetHz: Double, remoteSwitch: Boolean): List<SourceBinding> {
+        val mode = _ui.value.mode
+        val cat = activeCatalog() ?: refuse("定義ファイルが読み込まれていません（設定 > 定義ファイル）")
+        if (mode == VehicleSourceMode.OPENPORT && cat.summary.synthetic) {
+            refuse("合成定義では実車を読み取りません。所有者の定義ファイルを読み込むか、合成 ECU モードにしてください")
+        }
+        if (mode == VehicleSourceMode.SYNTHETIC_SSM && !cat.summary.synthetic) {
+            refuse("合成 ECU モードでは同梱の合成定義を使います（設定 > 定義ファイル > 合成定義）")
+        }
+        val ids = ecuIds.distinct()
+        if (ids.isEmpty() || ids.size != ecuIds.size) refuse("ECU 項目の指定が不正です")
+        val limits = ProfileLimits()
+        if (ids.size > limits.maxEcuParameters) refuse("ECU 項目が多すぎます（${ids.size} > ${limits.maxEcuParameters}）")
+        if (!targetHz.isFinite() || targetHz !in limits.ecuHz) refuse("取得周期 $targetHz Hz は使えません")
+        val vocab = cat.vocabulary()
+        val items = cat.items().associateBy { it.parameterId }
+        val notInCatalog = ids.filter { vocab.find(it) == null }
+        if (notInCatalog.isNotEmpty()) refuse("読めない項目があります: " + notInCatalog.joinToString { names(items, it) })
+        val pre = cat.bind(ids, null)
+        // Standard items must be bound now; ECU-specific ones are bound after the ECU init (ROM ID).
+        val unbound = ids.filter { it !in pre.addresses && items[it]?.kind != CatalogItemKind.ECU_SPECIFIC }
+        if (unbound.isNotEmpty()) refuse("読めない項目があります: " + unbound.joinToString { names(items, it) })
+        DailyCatalogBridge.kLineRefusal(pre, targetHz)?.let { refuse("K-line の容量を超えます: $it") }
+
+        // Run / switch authorization (vehicle only; the synthetic ECU touches no adapter).
+        var auth: DailyRunAuthorization? = null
+        var ticket: SwitchTicket? = null
+        val factory: VehicleTransportFactory
+        var openPortFactory: DailyVehicleTransportFactory? = null
+        if (remoteSwitch) {
+            val link = current
+            if (link == null || link.stopped || linkRunId == null || graph.session.snapshot.value.runId != linkRunId) {
+                refuse("記録中の ECU 読取がないため遠隔変更できません")
+            }
+            if (link.ssm.state.value.status != SourceStatus.RUNNING) refuse("ECU を読み取れていないため遠隔変更できません")
+            auth = link.auth
+        }
+        when (mode) {
+            VehicleSourceMode.OPENPORT -> {
+                val dev = openPort() ?: refuse("OpenPort が接続されていません")
+                if (usb?.hasPermission(dev) != true) refuse("OpenPort の USB 使用許可がありません（アダプター確認から許可してください）")
+                if (!remoteSwitch) {
+                    auth = when (val r = access.authorizeRun(graph.runStartTrigger, graph.runtimePrefs.usbAutoStart.value)) {
+                        is DailyVehicleAccess.Result.Authorized -> r.authorization
+                        is DailyVehicleAccess.Result.Refused -> refuse(r.reason)
+                    }
+                } else {
+                    ticket = auth?.grantSwitch() ?: refuse("車両読取の認可が終了しています")
+                }
+                val a = auth!!
+                val name = dev.deviceName
+                openPortFactory = DailyVehicleTransportFactory(a, SystemClock, switchTicket = ticket) { openUsb(name) }
+                factory = openPortFactory
+            }
+            VehicleSourceMode.SYNTHETIC_SSM -> {
+                factory = DailyCatalogBridge.syntheticTransportFactory(SystemClock)
+                    ?: refuse("このビルドには合成 ECU がありません")
+            }
+        }
+        val provenance = if (mode == VehicleSourceMode.OPENPORT) Provenance.MEASURED else Provenance.SYNTHETIC
+        val ssm = SsmEcuSource(factory, pre.addresses, scope, SystemClock,
+            SsmEcuSourceConfig(
+                reconnectDelaysMs = DailyVehicleLimits.RECONNECT_BACKOFF_MS,
+                maxTargetHz = limits.ecuHz.endInclusive,
+            ),
+            provenance,
+            rebindAfterInit = { init -> cat.bind(ids, init).also { onRebound(it) }.addresses })
+        val link = Link(ssm, openPortFactory, auth)
+        val tapped = LinkSource(link) { o -> onObservation(o) }
+        val w = scope.launch {
+            ssm.state.collect { st ->
+                if (link.stopped || current !== link) return@collect
+                val a = link.auth
+                val line = when (st.status) {
+                    SourceStatus.RUNNING -> "読取中" + (if (provenance == Provenance.SYNTHETIC) "（合成）" else "")
+                    SourceStatus.CONNECTING -> if ((a?.consecutiveReconnects ?: 0) > 0)
+                        "再接続 ${a!!.consecutiveReconnects}/${DailyVehicleLimits.MAX_CONSECUTIVE_RECONNECTS}" else "接続中"
+                    SourceStatus.UNAVAILABLE -> "再接続待ち（${a?.consecutiveReconnects ?: 0}/${DailyVehicleLimits.MAX_CONSECUTIVE_RECONNECTS}）"
+                    SourceStatus.ERROR -> "ECU 停止: " + (st.detail ?: "エラー") +
+                        (link.factory?.lastFailedStep?.let { " [$it]" } ?: "")
+                    else -> st.status.name
+                }
+                _ui.update { it.copy(linkLine = line) }
+                if (st.status == SourceStatus.ERROR) {
+                    // ECU stops; GNSS/IMU keep recording (their own channel). No restart from here.
+                    _ui.update { it.copy(message = "ECU の読取を停止しました（GNSS/IMU の記録は継続）。再開は記録を停止してから開始し直してください") }
+                }
+            }
+        }
+        synchronized(linkLock) {
+            watches += w
+            if (ticket != null) pendingTicket = ticket
+        }
+        _ui.update { it.copy(message = null, linkLine = "接続中") }
+        return listOf(SourceBinding(tapped, AcquisitionRequest(ids, targetHz)))
+    }
+
+    override fun importDefinition(uri: Uri) {
+        if (linkActive()) { message("記録中は定義ファイルを変更できません"); return }
+        _ui.update { it.copy(busy = true, definitionError = null) }
+        scope.launch {
+            val result = try {
+                val label = displayName(uri)
+                val bytes = readCapped(uri)
+                store.import(label, bytes, synthetic = false)
+            } catch (e: Exception) {
+                ImportResult.Rejected(if (e is TooLarge) "ファイルが大きすぎます（上限 ${DailyCatalogBridge.MAX_IMPORT_BYTES / 1024 / 1024} MB）" else "読み込めませんでした（${e.javaClass.simpleName}）")
+            }
+            afterImport(result)
+        }
+    }
+
+    override fun loadSyntheticDefinition() {
+        if (linkActive()) { message("記録中は定義ファイルを変更できません"); return }
+        _ui.update { it.copy(busy = true, definitionError = null) }
+        scope.launch {
+            val bytes = DailyCatalogBridge.syntheticDefinitionBytes()
+            afterImport(if (bytes == null) ImportResult.Rejected("このビルドには合成定義が同梱されていません")
+                else store.import("synthetic", bytes, synthetic = true))
+        }
+    }
+
+    override fun checkAdapter() {
+        if (_ui.value.busy || linkActive()) return
+        val mgr = usb ?: run { _ui.update { it.copy(adapterLine = "USB を使えません", adapterOk = false) }; return }
+        val unknown = runCatching { mgr.deviceList.values.any { UsbAdapterCatalog.classify(it.vendorId, it.productId) == VehicleAdapterKind.UNKNOWN } }.getOrDefault(false)
+        val dev = openPort()
+        if (dev == null) {
+            clearAdapter(if (unknown) "対応していない USB 機器です（OpenPort 2.0 のみ）" else "OpenPort が見つかりません")
+            return
+        }
+        if (!mgr.hasPermission(dev)) {
+            mgr.requestPermission(dev, UsbAttachHandler.permissionPendingIntent(ctx))
+            clearAdapter("USB の使用許可を求めました。許可してから、もう一度「アダプター確認」を押してください")
+            return
+        }
+        _ui.update { it.copy(busy = true, adapterLine = "確認中…", adapterOk = false) }
+        scope.launch {
+            var ok = false
+            val line = try {
+                // Identify only (`ati`, `atr 16`, `ata`): no K-line channel, nothing sent to the vehicle.
+                val s = OpenPortSession(AndroidUsbBulkIo.open(mgr, dev), SystemClock)
+                try {
+                    val id = s.identify()
+                    checkedDevice = dev.deviceName
+                    checkedFirmware = id.firmware
+                    checkedMillivolts = id.batteryMillivolts
+                    val fwOk = FieldVehicleLimits.isAcceptedFirmware(id.firmware)
+                    val vOk = FieldVehicleLimits.isVehicleVoltage(id.batteryMillivolts)
+                    ok = fwOk && vOk
+                    "OpenPort 2.0 / ${id.firmware.substringAfter(':').trim()} / " +
+                        (id.batteryMillivolts?.let { "%.1f V".format(it / 1000.0) } ?: "電圧読取不可") +
+                        when {
+                            !fwOk -> "（対応外のファームウェア）"
+                            !vOk -> "（車両電圧 11.0〜15.5 V の範囲外）"
+                            else -> ""
+                        }
+                } finally {
+                    s.close()
+                }
+            } catch (e: Exception) {
+                checkedDevice = null; checkedFirmware = null; checkedMillivolts = null
+                "識別に失敗しました（${e.javaClass.simpleName}）"
+            }
+            _ui.update { it.copy(busy = false, adapterLine = line, adapterOk = ok) }
+            refreshUi()
+        }
+    }
+
+    override fun setSafetyAcknowledged(acknowledged: Boolean) {
+        val stored = access.acknowledgement.set(acknowledged)
+        if (!stored) message("安全確認を保存できませんでした")
+        if (!acknowledged) access.endRun()
+        scope.launch { refreshUi() }
+    }
+
+    override fun setSourceMode(mode: VehicleSourceMode) {
+        if (linkActive()) { message("記録中は切り替えられません"); return }
+        prefs.edit().putString(KEY_MODE, mode.name).apply()
+        _ui.update { it.copy(mode = mode, message = null) }
+        scope.launch { refreshUi() }
+    }
+
+    override fun onUsbDetached() {
+        access.endRun()
+        checkedDevice = null; checkedFirmware = null; checkedMillivolts = null
+        _ui.update {
+            it.copy(adapterLine = "アダプターが外されました", adapterOk = false,
+                message = if (current != null && _ui.value.mode == VehicleSourceMode.OPENPORT) "アダプターが外されたため ECU の読取を停止しました" else it.message)
+        }
+        scope.launch { refreshUi() }
+    }
+
+    override fun onRunEnded() {
+        access.endRun()
+        synchronized(linkLock) {
+            watches.forEach { it.cancel() }; watches.clear()
+            current = null; pendingTicket = null
+        }
+        linkRunId = null
+        _ui.update { it.copy(linkLine = "停止中") }
+        scope.launch { refreshUi() }
+    }
+
+    override fun onStartRefused(message: String) = message(message)
+
+    // ---- internals ------------------------------------------------------------------------
+
+    private fun refuse(message: String): Nothing {
+        message(message)
+        throw VehicleStartRefused(message)
+    }
+
+    private fun message(m: String) = _ui.update { it.copy(message = m) }
+
+    private fun linkActive(): Boolean = current?.let { !it.stopped } == true
+
+    private fun activeCatalog(): ProductCatalog? = runCatching { store.active() }.getOrNull()
+
+    private fun storedMode(): VehicleSourceMode =
+        runCatching { VehicleSourceMode.valueOf(prefs.getString(KEY_MODE, null) ?: "") }.getOrDefault(VehicleSourceMode.OPENPORT)
+
+    private fun names(items: Map<String, io.github.zawa356.romlogger.core.vehicle.product.CatalogItem>, id: String): String =
+        items[id]?.let { it.name + (it.unsupported?.let { r -> "（${reasonText(r)}）" } ?: "") } ?: id
+
+    private fun openPort(): UsbDevice? = runCatching {
+        usb?.deviceList?.values?.firstOrNull { UsbAdapterCatalog.classify(it.vendorId, it.productId) == VehicleAdapterKind.OPENPORT2 }
+    }.getOrNull()
+
+    /** Opens the same OpenPort (by device name) for every open of the run; anything else is refused. */
+    private fun openUsb(deviceName: String): io.github.zawa356.romlogger.core.vehicle.openport.UsbBulkIo {
+        val mgr = usb ?: throw IOException("no USB")
+        val d = openPort()?.takeIf { it.deviceName == deviceName } ?: throw IOException("adapter gone")
+        return AndroidUsbBulkIo.open(mgr, d)
+    }
+
+    private fun clearAdapter(line: String) {
+        checkedDevice = null; checkedFirmware = null; checkedMillivolts = null
+        _ui.update { it.copy(adapterLine = line, adapterOk = false) }
+        scope.launch { refreshUi() }
+    }
+
+    private fun afterImport(result: ImportResult) {
+        when (result) {
+            is ImportResult.Imported -> {
+                runtimeSupport.clear()
+                _ui.update { it.copy(busy = false, definitionError = null, message = "定義ファイルを読み込みました") }
+            }
+            is ImportResult.Rejected -> _ui.update { it.copy(busy = false, definitionError = result.reason + "（以前の定義はそのまま）") }
+        }
+        refreshUi()
+    }
+
+    private fun onRebound(binding: io.github.zawa356.romlogger.core.vehicle.SsmDefinitionBinding) {
+        for ((id, st) in binding.statuses) {
+            when (st.support) {
+                EcuParameterSupport.NOT_SUPPORTED -> runtimeSupport[id] = ParamSupportUi.NOT_SUPPORTED_BY_ECU
+                EcuParameterSupport.DEFINITION_MISMATCH -> runtimeSupport[id] = ParamSupportUi.ECU_ID_MISMATCH
+                else -> {}
+            }
+        }
+        scope.launch { refreshUi() }
+    }
+
+    private fun onObservation(o: RawObservation) {
+        var changed = false
+        for (v in o.values) {
+            if (v.value == null) continue
+            // Only MEASURED reads (real adapter) ever promote an item to VERIFIED.
+            if (o.provenance == Provenance.MEASURED && runtimeSupport[v.parameterId] != ParamSupportUi.VERIFIED) {
+                runtimeSupport[v.parameterId] = ParamSupportUi.VERIFIED
+                persistVerified(v.parameterId)
+                changed = true
+            }
+        }
+        for (m in o.missing) {
+            if (runtimeSupport[m.parameterId] == ParamSupportUi.VERIFIED) continue
+            if (m.reason == SsmMissingReasons.NO_RESPONSE || m.reason == SsmMissingReasons.BAD_RESPONSE) {
+                if (runtimeSupport.put(m.parameterId, ParamSupportUi.COMMUNICATION_FAILED) != ParamSupportUi.COMMUNICATION_FAILED) changed = true
+            }
+        }
+        if (changed) scope.launch { refreshUi() }
+    }
+
+    private fun verifiedKey(): String? = definitionFingerprint()?.let { "verified_" + it.takeLast(16) }
+
+    private fun persistVerified(id: String) {
+        val key = verifiedKey() ?: return
+        val set = prefs.getStringSet(key, emptySet()).orEmpty() + id
+        prefs.edit().putStringSet(key, set).apply()
+    }
+
+    /** Rebuilds the UI state from the catalog, acknowledgement and adapter check. Off the main thread. */
+    private fun refreshUi() {
+        val cat = activeCatalog()
+        val verified = verifiedKey()?.let { prefs.getStringSet(it, emptySet()).orEmpty() }.orEmpty()
+        val mode = _ui.value.mode
+        val acked = access.acknowledgement.isAcknowledged
+        val params = cat?.items().orEmpty().map { item ->
+            val support = runtimeSupport[item.parameterId]
+                ?: if (item.parameterId in verified) ParamSupportUi.VERIFIED
+                else if (item.available) ParamSupportUi.CANDIDATE
+                else when (item.unsupported) {
+                    UnsupportedReason.CONVERSION_UNSUPPORTED -> ParamSupportUi.CONVERSION_UNSUPPORTED
+                    UnsupportedReason.ECU_ID_MISMATCH -> ParamSupportUi.ECU_ID_MISMATCH
+                    UnsupportedReason.NOT_SUPPORTED_BY_ECU -> ParamSupportUi.NOT_SUPPORTED_BY_ECU
+                    UnsupportedReason.AMBIGUOUS, UnsupportedReason.NOT_IN_DEFINITION, null -> ParamSupportUi.NOT_IN_DEFINITION
+                }
+            VehicleParamUi(item.parameterId, item.name, item.unit, item.kind == CatalogItemKind.ECU_SPECIFIC, support,
+                item.detail ?: item.unsupported?.let { reasonText(it) })
+        }
+        val blockers = ArrayList<String>()
+        if (cat == null) blockers += "定義ファイルが読み込まれていません"
+        when (mode) {
+            VehicleSourceMode.OPENPORT -> {
+                if (cat?.summary?.synthetic == true) blockers += "合成定義では実車を読み取りません"
+                if (!acked) blockers += "車両読取の安全確認（初回のみ）"
+                if (openPort() == null) blockers += "OpenPort が接続されていません"
+                else if (checkedDevice == null) blockers += "アダプター確認が済んでいません"
+                else if (!FieldVehicleLimits.isAcceptedFirmware(checkedFirmware)) blockers += "対応外のファームウェアです"
+                else if (!FieldVehicleLimits.isVehicleVoltage(checkedMillivolts)) blockers += "車両電圧が範囲外です（11.0〜15.5 V）"
+            }
+            VehicleSourceMode.SYNTHETIC_SSM -> {
+                if (cat != null && !cat.summary.synthetic) blockers += "合成 ECU モードでは合成定義を使います"
+                if (DailyCatalogBridge.syntheticTransportFactory(SystemClock) == null) blockers += "このビルドには合成 ECU がありません"
+            }
+        }
+        _ui.update {
+            it.copy(
+                safetyAcknowledged = acked,
+                definition = cat?.summary?.let { s ->
+                    DefinitionUi(s.fileLabel, s.version, s.fingerprint.takeLast(12), s.importedAtMs, s.totalParameters,
+                        s.mappedParameters, s.skippedEntries, s.synthetic)
+                },
+                params = params,
+                startBlockers = blockers,
+            )
+        }
+    }
+
+    private fun reasonText(r: UnsupportedReason): String = when (r) {
+        UnsupportedReason.NOT_IN_DEFINITION -> "定義にありません"
+        UnsupportedReason.CONVERSION_UNSUPPORTED -> "変換式に未対応"
+        UnsupportedReason.ECU_ID_MISMATCH -> "この ECU の定義がありません（ECU 接続後に判定）"
+        UnsupportedReason.NOT_SUPPORTED_BY_ECU -> "ECU が非対応"
+        UnsupportedReason.AMBIGUOUS -> "定義内で複数一致（推測しません）"
+    }
+
+    private class TooLarge : IOException("too large")
+
+    private fun readCapped(uri: Uri): ByteArray {
+        val input = ctx.contentResolver.openInputStream(uri) ?: throw IOException("cannot open")
+        input.use { s ->
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = s.read(buf)
+                if (n < 0) break
+                if (out.size() + n > DailyCatalogBridge.MAX_IMPORT_BYTES) throw TooLarge()
+                out.write(buf, 0, n)
+            }
+            return out.toByteArray()
+        }
+    }
+
+    private fun displayName(uri: Uri): String = runCatching {
+        ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull()?.take(80) ?: "definition.xml"
+
+    private companion object {
+        const val PREFS = "daily_vehicle"
+        const val KEY_MODE = "source_mode"
+    }
+}

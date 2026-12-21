@@ -9,10 +9,16 @@ import kotlinx.coroutines.flow.asStateFlow
  * Device-local runtime preferences (not part of AppSettings: they are never sent to or
  * changed by the Server, and they do not affect what is acquired).
  */
-class RuntimePrefs(context: Context) {
+class RuntimePrefs(
+    context: Context,
+    /** S6: the daily candidate passes false (auto-start only after the owner turns it on). */
+    private val defaultUsbAutoStart: Boolean = DEFAULT_USB_AUTO_START,
+    /** S6: the daily candidate passes false (GNSS is sent only after explicit permission). */
+    private val defaultGnssUpload: Boolean = DEFAULT_GNSS_UPLOAD,
+) {
     private val prefs = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
-    private val _usbAutoStart = MutableStateFlow(prefs.getBoolean(KEY_USB_AUTO_START, DEFAULT_USB_AUTO_START))
+    private val _usbAutoStart = MutableStateFlow(prefs.getBoolean(KEY_USB_AUTO_START, defaultUsbAutoStart))
 
     /** Start measuring when the ECU adapter is attached and USB permission is granted. */
     val usbAutoStart: StateFlow<Boolean> = _usbAutoStart.asStateFlow()
@@ -24,7 +30,7 @@ class RuntimePrefs(context: Context) {
 
     private val _gnssUpload = MutableStateFlow(
         // Missing or wrong type: the decided default (ON).
-        runCatching { prefs.getBoolean(KEY_GNSS_UPLOAD, DEFAULT_GNSS_UPLOAD) }.getOrDefault(DEFAULT_GNSS_UPLOAD),
+        runCatching { prefs.getBoolean(KEY_GNSS_UPLOAD, defaultGnssUpload) }.getOrDefault(defaultGnssUpload),
     )
 
     /** S3-D(1) Send GNSS observations to the Server. Local recording is not affected. */

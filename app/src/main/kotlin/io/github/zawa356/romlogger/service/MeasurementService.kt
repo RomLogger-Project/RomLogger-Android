@@ -18,6 +18,8 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import io.github.zawa356.romlogger.MainActivity
 import io.github.zawa356.romlogger.RomLoggerApplication
+import io.github.zawa356.romlogger.core.vehicle.daily.RunStartTrigger
+import io.github.zawa356.romlogger.vehicle.VehicleStartRefused
 import io.github.zawa356.romlogger.sync.SyncCoordinator
 import io.github.zawa356.romlogger.sync.SyncScheduler
 import kotlinx.coroutines.CancellationException
@@ -81,11 +83,23 @@ class MeasurementService : Service() {
         scope.launch(Dispatchers.IO) {
             try {
                 val g = graph
+                // S6: the daily vehicle path opens the ECU on an automatic start only when allowed.
+                g.runStartTrigger = when {
+                    restarted -> RunStartTrigger.PROCESS_RESTART
+                    g.runtimePrefs.usbStartedRun -> RunStartTrigger.USB_ATTACH
+                    else -> RunStartTrigger.MANUAL
+                }
                 val rev = g.activeProfileRevision()
                 g.session.start(rev, g.sourcesFor(rev))
                 startSyncLoop()
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: VehicleStartRefused) {
+                // Never a silent fallback to synthetic data: the run does not start, the user sees why.
+                Log.w(TAG, "vehicle start refused")
+                notifyStartRefused(e.userMessage)
+                runCatching { graph.vehicle?.onRunEnded() }
+                failAndStop()
             } catch (e: Exception) {
                 Log.e(TAG, "session start failed: ${e.javaClass.simpleName}")
                 failAndStop()
@@ -135,6 +149,7 @@ class MeasurementService : Service() {
                 Log.e(TAG, "session not wired (pre-integration build)")
             }
             running = false
+            runCatching { graph.vehicle?.onRunEnded() }
             requestSyncAfterStop()
             withContext(Dispatchers.Main) { leaveForegroundAndStop() }
         }
@@ -168,6 +183,7 @@ class MeasurementService : Service() {
                 try { graph.session.stop() } catch (e: Exception) {
                     Log.w(TAG, "session stop on destroy failed: ${e.javaClass.simpleName}")
                 } catch (e: NotImplementedError) { /* not wired */ }
+                runCatching { graph.vehicle?.onRunEnded() }
             }, "measurement-stop").start()
         }
         super.onDestroy()
@@ -196,6 +212,27 @@ class MeasurementService : Service() {
         }
     }
 
+    /** S6: separate, dismissible notification for a refused start (the FGS notification goes away). */
+    private fun notifyStartRefused(message: String) {
+        try {
+            val nm = getSystemService(NotificationManager::class.java) ?: return
+            if (Build.VERSION.SDK_INT >= 33 && !hasPermission(this, Manifest.permission.POST_NOTIFICATIONS)) return
+            val open = PendingIntent.getActivity(this, 2,
+                Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            nm.notify(REFUSED_NOTIFICATION_ID, NotificationCompat.Builder(this, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_notify_error)
+                .setContentTitle("記録を開始できません")
+                .setContentText(message)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+                .setAutoCancel(true)
+                .setContentIntent(open)
+                .build())
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "refusal notification failed: ${e.javaClass.simpleName}")
+        }
+    }
+
     private fun buildNotification(): Notification {
         val open = PendingIntent.getActivity(this, 0,
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
@@ -221,6 +258,7 @@ class MeasurementService : Service() {
         const val ACTION_STOP = "io.github.zawa356.romlogger.action.STOP_MEASUREMENT"
         const val CHANNEL_ID = "measurement"
         const val NOTIFICATION_ID = 1001
+        const val REFUSED_NOTIFICATION_ID = 1002
         const val SYNC_INTERVAL_MS = 2_000L
 
         fun startIntent(context: Context): Intent =
