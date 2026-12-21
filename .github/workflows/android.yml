@@ -90,6 +90,8 @@ jobs:
             echo "- workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} (attempt ${GITHUB_RUN_ATTEMPT})"
             echo "- update baseline: ${UPGRADE_BASELINE_SHA}"
             if [ -n "$BASE" ]; then
+              sha() { awk -F'\t' '$1=="sha256"{print $2}' "facts/apk-facts-$1.tsv" 2>/dev/null; }
+              [ "$(sha debug)" = "$(sha baseline)" ] && echo "- baseline APK is byte-identical to the candidate (no app change since the baseline; update test covers the install path only)"
               if [ "$(cert debug)" = "$(cert baseline)" ]; then echo "- baseline and candidate signed by the same (this job's) debug key: yes"
               else echo "- baseline and candidate signed by the same key: **NO**"; rc=1; fi
             fi

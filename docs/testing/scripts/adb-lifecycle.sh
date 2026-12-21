@@ -101,6 +101,9 @@ adb uninstall $PKG >/dev/null 2>&1
 if [ $UPDATE = 1 ]; then
   if adb install "$BASE" > "$OUT/install-baseline.txt" 2>&1; then
     record baseline_install PASS "$(basename "$BASE") sha256=$(sha256sum "$BASE" | cut -c1-16)…"
+    if [ "$(sha256sum "$BASE" | cut -d' ' -f1)" = "$(sha256sum "$CAND" | cut -d' ' -f1)" ]; then
+      record baseline_identical INFO "baseline APK is byte-identical to the candidate (no app change since baseline): the update path is exercised, a schema/code migration is not"
+    fi
   else
     record baseline_install FAIL "$(tail -1 "$OUT/install-baseline.txt")"; UPDATE=0
   fi
