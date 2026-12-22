@@ -74,8 +74,11 @@ class MainActivity : ComponentActivity() {
 
         val settingsFlow = graph.settings.settings
         val presetFlow = settingsFlow
-            .map { BuiltInDisplayPresets.resolve(it.activeDisplayPresetId) }
-            .stateIn(lifecycleScope, SharingStarted.Eagerly, BuiltInDisplayPresets.resolve(settingsFlow.value.activeDisplayPresetId))
+            // S12: a received preset (remote.<id>) comes from the local store; unknown IDs show Standard.
+            .map { graph.displayReceiver.displayed() }
+            .stateIn(lifecycleScope, SharingStarted.Eagerly, graph.displayReceiver.displayed())
+        val presetChoices = combine(settingsFlow, graph.displayReceiver.status) { s, st -> graph.displayPresetChoices(s.activeDisplayPresetId, st) }
+            .stateIn(lifecycleScope, SharingStarted.Eagerly, BuiltInDisplayPresets.all.map { it.presetId to it })
         val usbFlow: StateFlow<String?> = combine(graph.usbAttach.state, graph.usbAutoStart.status, elapsedTick) { a, auto, now ->
             usbStatusText(a, auto, now)
         }.stateIn(lifecycleScope, SharingStarted.Eagerly, null)
@@ -89,8 +92,8 @@ class MainActivity : ComponentActivity() {
         val runtimeUi: StateFlow<RuntimeUi> = combine(
             permissions, graph.runtimePrefs.usbAutoStart, usbFlow,
             combine(gnssGate.enabled, gnssGate.committing, gnssGate.failed) { on, pending, failed -> Triple(on, pending, failed) },
-            combine(settingsFlow, graph.runtimePrefs.remoteChangesAllowed) { s, remote -> s to remote },
-        ) { p, auto, usb, gnss, (s, remotePermission) ->
+            combine(settingsFlow, graph.runtimePrefs.remoteChangesAllowed, graph.displayReceiver.status) { s, remote, display -> Triple(s, remote, display) },
+        ) { p, auto, usb, gnss, (s, remotePermission, display) ->
             RuntimeUi(
                 permissionNotes = notesFor(p, s),
                 canRequestPermissions = p != null && RuntimePermissionPolicy.permissionsToRequest(p).isNotEmpty(),
@@ -106,6 +109,7 @@ class MainActivity : ComponentActivity() {
                     io.github.zawa356.romlogger.variant.VariantPolicy.REMOTE_TEST_SESSION_ALLOWED,
                 remotePermissionAvailable = io.github.zawa356.romlogger.variant.VariantPolicy.REMOTE_PERSISTENT_PERMISSION_ALLOWED,
                 remotePermission = remotePermission,
+                remoteDisplay = display,
             )
         }.stateIn(lifecycleScope, SharingStarted.Eagerly, RuntimeUi())
         val holder = MeterStateHolder(
@@ -199,6 +203,15 @@ class MainActivity : ComponentActivity() {
                         }
                         android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
                     },
+                    onApplyHeldDisplay = {
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            val ok = runCatching { graph.displayReceiver.applyHeldByUser() }.getOrDefault(false)
+                            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                                android.widget.Toast.makeText(this@MainActivity, if (ok) "表示を切り替えました" else "表示は切り替えていません（走行中、または条件が変わりました）", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    onDismissHeldDisplay = { lifecycleScope.launch(Dispatchers.IO) { runCatching { graph.displayReceiver.dismissHeldByUser() } } },
                     onAcknowledgeUnknown = {
                         lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
                             val n = runCatching { graph.acknowledgeUnknownRemoteCommands() }.getOrDefault(0)
@@ -223,6 +236,7 @@ class MainActivity : ComponentActivity() {
                 } ?: io.github.zawa356.romlogger.ui.VehicleCallbacks(),
                 profileLabel = ::profileName,
                 diagnostics = diagnosticsFlow,
+                displayPresetChoices = presetChoices,
             )
         }
     }

@@ -26,7 +26,7 @@ class SettingsSaveSeparationTest {
 
     private fun show(saved: MutableList<AppSettings>, enrollment: EnrollmentUi = EnrollmentUi()) = compose.setContent {
         RomLoggerTheme {
-            SettingsScreen(base, true, BuiltInDisplayPresets.all, listOf("standard"), LoggerState.STOPPED,
+            SettingsScreen(base, true, BuiltInDisplayPresets.all.map { it.presetId to it }, listOf("standard"), LoggerState.STOPPED,
                 onSaveSettings = { saved += it }, onSaveToken = {}, onStart = {}, onStop = {}, onBack = {},
                 enrollment = enrollment)
         }

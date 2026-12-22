@@ -84,7 +84,7 @@ private fun SyncStateSection(sync: SyncUi) {
 fun SettingsScreen(
     settings: AppSettings,
     tokenConfigured: Boolean,
-    displayPresets: List<DisplayPreset>,
+    displayPresets: List<Pair<String, DisplayPreset>>,
     measurementProfileIds: List<String>,
     loggerState: LoggerState,
     onSaveSettings: (AppSettings) -> Unit,
@@ -150,8 +150,10 @@ fun SettingsScreen(
             RadioList(measurementProfileIds, profileId, label = profileLabel) { profileId = it }
         }
         SectionTitle("表示プリセット")
-        RadioList(displayPresets.map { it.presetId }, presetId,
-            label = { id -> displayPresets.firstOrNull { it.presetId == id }?.name ?: id }) { presetId = it }
+        RadioList(displayPresets.map { it.first }, presetId,
+            label = { id ->
+                displayPresets.firstOrNull { it.first == id }?.let { (_, p) -> if (id == p.presetId) p.name else "受信した表示: ${p.name}" } ?: id
+            }) { presetId = it }
         Text("計測プリセットは記録する項目、表示プリセットは画面に出す項目です（表示しない項目も記録されます）。" +
             "設定変更はこれ以降のログにのみ適用されます（過去の記録は変更しません）。", color = MeterColors.Dim, fontSize = 13.sp)
 

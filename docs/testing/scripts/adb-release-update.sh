@@ -5,7 +5,7 @@
 #   v1 install -> definition import, settings, pairing -> synthetic run with the server refusing
 #   batches (un-ACKed records) -> other-key APK refused -> v2 `install -r`, then v3 `install -r`:
 #   after each, registration, settings, definition and every un-ACKed record kept -> server accepts
-#   -> all delivered by v3 with the token stored by v1 -> v2 and v1 (downgrades) refused.
+#   -> all delivered by v3 with the token stored by v1 -> display delivery (S12) -> v2 and v1 (downgrades) refused.
 #
 # All APKs are the release variant signed with keys generated in the same CI job; the real
 # release key is never used. The app trusts system CAs only, so this script puts a throwaway CA into
@@ -32,6 +32,8 @@ RESULTS="$OUT/results.tsv"
 SHOT=0
 # shellcheck source=adb-ui-lib.sh
 . "$HERE/adb-ui-lib.sh"
+# shellcheck source=adb-display-delivery.sh
+. "$HERE/adb-display-delivery.sh"
 
 ANDROID_SERIAL=${ANDROID_SERIAL:-$(adb devices | awk '$2=="device"{print $1}' | head -1)}
 export ANDROID_SERIAL
@@ -242,6 +244,9 @@ check single_enrollment 1 "$(server_get enrollments)" "enrollments used"
 sleep 3
 snapshot delivered
 check spool_acked 0 "$(n_lines "$WORK/delivered/pending.txt")" "un-ACKed records left on the device"
+
+# --- 4b. S12: display presets from the synthetic server, on the registered v3 --------------------
+display_delivery_checks
 
 # --- 5. older versions over newer -----------------------------------------------------------
 for old in v2 v1; do

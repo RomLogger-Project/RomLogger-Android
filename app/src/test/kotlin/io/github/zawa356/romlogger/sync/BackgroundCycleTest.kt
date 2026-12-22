@@ -51,4 +51,21 @@ class BackgroundCycleTest {
         order.clear(); now += 2_000; c.runOnce()
         assertEquals(listOf("poll", "telemetry"), order)
     }
+
+    @Test fun displayPollRunsLastAndItsFailureDelaysNeitherMeasurementNorTelemetry() {
+        val order = mutableListOf<String>()
+        val tel = object : SyncRunner {
+            override val status: StateFlow<SyncStatus> = MutableStateFlow(SyncStatus(SyncPhase.IDLE))
+            override fun runOnce(): SyncCycleResult { order += "telemetry"; return SyncCycleResult.PROGRESS }
+        }
+        val c = BackgroundCycle(tel, clock, statusReport = {}, remoteReconcile = { Unit }, remotePoll = { order += "poll"; Unit },
+            remoteFast = { true }, displayPoll = { order += "display"; error("display down") })
+        c.runOnce()
+        assertEquals(listOf("poll", "telemetry", "display"), order)
+        order.clear()
+        repeat(3) { now += 2_000; c.runOnce() }
+        assertEquals(3, order.count { it == "poll" })
+        assertEquals(3, order.count { it == "telemetry" })
+        assertEquals(2, order.count { it == "display" }) // own backoff
+    }
 }

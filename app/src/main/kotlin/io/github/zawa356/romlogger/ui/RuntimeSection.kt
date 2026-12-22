@@ -12,6 +12,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.zawa356.romlogger.core.remote.display.RemoteDisplayStatus
 import io.github.zawa356.romlogger.service.NoteLevel
 import io.github.zawa356.romlogger.service.RuntimeNote
 import io.github.zawa356.romlogger.usb.UsbAutoStartController
@@ -39,6 +40,8 @@ data class RuntimeUi(
     /** S10: this build offers the stored permission for remote measurement changes. */
     val remotePermissionAvailable: Boolean = false,
     val remotePermission: Boolean = false,
+    /** S12: display preset received from the Server (held / last problem). */
+    val remoteDisplay: RemoteDisplayStatus = RemoteDisplayStatus(),
 )
 
 data class RuntimeCallbacks(
@@ -51,6 +54,9 @@ data class RuntimeCallbacks(
     val onRemoteTestSession: (Boolean) -> Unit = {},
     /** S10: owner allows remote measurement changes (stored) or turns them off. */
     val onSetRemotePermission: (Boolean) -> Unit = {},
+    /** S12: owner shows the held display preset now (parked), or refuses it. */
+    val onApplyHeldDisplay: () -> Unit = {},
+    val onDismissHeldDisplay: () -> Unit = {},
     /** S5: owner confirms `unknown` remote commands after checking the device (never re-executed). */
     val onAcknowledgeUnknown: () -> Unit = {},
 )
@@ -145,7 +151,7 @@ fun RemotePermissionSection(ui: RuntimeUi, callbacks: RuntimeCallbacks) {
     if (!ui.remotePermissionAvailable) return
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("遠隔からの計測変更を許可", color = MeterColors.Text, modifier = Modifier.weight(1f))
+            Text("遠隔からの計測・表示の変更を許可", color = MeterColors.Text, modifier = Modifier.weight(1f))
             Switch(checked = ui.remotePermission, onCheckedChange = callbacks.onSetRemotePermission)
         }
         Text(
@@ -153,10 +159,38 @@ fun RemotePermissionSection(ui: RuntimeUi, callbacks: RuntimeCallbacks) {
                 "設定は次の記録やアプリの再起動後も続き、OFFにすると新しい変更を受け取りません。" +
                 "Serverから記録を開始・再開することや、この設定をONにすることはできません。" +
                 "記録を停止すると変更も止まります。ECUを読み取れていない間は切り替えません。" +
-                "切替の直後にECUを読み取れなかった場合は、その記録のECU読取を停止します（位置と加速度の記録は続きます）。",
+                "切替の直後にECUを読み取れなかった場合は、その記録のECU読取を停止します（位置と加速度の記録は続きます）。" +
+                "メーターの表示項目の変更も受け取ります。表示は停車を確認できてから切り替え、計測には影響しません。",
             color = MeterColors.Dim, fontSize = 13.sp,
         )
+        val display = ui.remoteDisplay
+        if (display.heldReason != null) {
+            Text("保留中の表示変更: ${display.heldName ?: "不明"}（${displayReasonText(display.heldReason)}）", color = MeterColors.Caution)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedButton(onClick = callbacks.onApplyHeldDisplay, enabled = display.heldReason != "vehicle_moving") { Text("停車中なので反映する") }
+                OutlinedButton(onClick = callbacks.onDismissHeldDisplay) { Text("この変更を使わない") }
+            }
+        } else if (display.lastProblem != null) {
+            Text("前回の表示変更は反映していません（${displayReasonText(display.lastProblem)}）", color = MeterColors.Dim)
+        }
     }
+}
+
+/** Reasons of display delivery v1 (§6) in plain words; unknown ones are shown as they are. */
+internal fun displayReasonText(reason: String): String = when (reason) {
+    "vehicle_moving" -> "走行中のため停車待ち"
+    "stop_state_unknown" -> "停車を確認できないため待機"
+    "expired", "expired_while_held" -> "期限切れ"
+    "rejected_by_user" -> "この端末で取り消し"
+    "remote_changes_not_permitted" -> "許可がOFF"
+    "local_safety_gate:logging_stopped_by_user" -> "記録を停止したため"
+    "local_safety_gate:ai_changes_suspended" -> "Serverの停止指示中"
+    "linked_plan_not_applied" -> "対象の計測変更が適用されていない"
+    "display_preset_invalid" -> "表示の内容が不正または未対応"
+    "display_preset_version_not_newer" -> "古い版"
+    "wrong_target" -> "別の端末・車両宛て"
+    "display_save_failed" -> "保存に失敗"
+    else -> reason
 }
 
 /** Owner remote measurement session (S5); shown only where the build allows it. */
