@@ -372,7 +372,7 @@ data class OpenPortIdentity(
  */
 class OpenPortSession(
     private val io: UsbBulkIo,
-    clock: Clock,
+    private val clock: Clock,
     timeouts: OpenPortTimeouts = OpenPortTimeouts(),
     /** False: leave the adapter's K-line timing at its defaults (it did not answer the settings before). */
     private val applyTiming: Boolean = true,
@@ -380,6 +380,7 @@ class OpenPortSession(
     private val link = OpenPortLink(io, clock, timeouts)
     private val settings = mutableListOf<AdapterSetting>()
     private var requestsSent = 0
+    private var maxSendMs = 0L
 
     /** The adapter did not answer a timing setting; the session is out of sync and must be closed. */
     val timingUnanswered: Boolean get() = settings.any { it.result == AdapterSettingResult.NO_REPLY }
@@ -488,7 +489,7 @@ class OpenPortSession(
         return Transport(authorization)
     }
 
-    /** `ato3`, the timing settings, then the pass-all filter; any failure releases the channel. */
+    /** `ato3`, the K-line settings, then the pass-all filter; any failure releases the channel. */
     private fun openChannel() {
         step("open:ato3") { link.execute(OpenPortCommand.OpenSsmKLine) }
         channelOpen = true
@@ -505,11 +506,11 @@ class OpenPortSession(
     /** A refusal (`are`) is noted and the default stays; no reply ends the session like any other command. */
     private fun applyTiming() {
         settings.clear()
-        for (t in KLineTiming.entries) {
+        for (t in KLineSetting.entries) {
             fun note(r: AdapterSettingResult, code: Int? = null) { settings += AdapterSetting(t.setting, r, code) }
             if (!applyTiming) { note(AdapterSettingResult.SKIPPED); continue }
             try {
-                link.execute(OpenPortCommand.SetKLineTiming(t))
+                link.execute(OpenPortCommand.SetKLineSetting(t))
                 note(AdapterSettingResult.ACCEPTED)
             } catch (e: OpenPortException) {
                 if (link.gone) throw e
@@ -583,8 +584,10 @@ class OpenPortSession(
             if (closed) throw IOException("session closed")
             if (authorization?.isRevoked == true) throw IOException("field authorization revoked; not sent")
             SsmRequestAllowlist.check(bytes)?.let { throw IOException("refused: $it") }
+            val t0 = clock.nowMs()
             link.execute(OpenPortCommand.TransmitSsm(bytes))
             requestsSent++
+            maxSendMs = maxOf(maxSendMs, clock.nowMs() - t0)
             return bytes.size
         }
 
@@ -598,7 +601,7 @@ class OpenPortSession(
             }
         }
 
-        override fun linkFacts() = EcuLinkFacts(settings.toList(), requestsSent, link.receivedDataBytes, link.droppedByStatus())
+        override fun linkFacts() = EcuLinkFacts(settings.toList(), requestsSent, maxSendMs, link.receivedDataBytes, link.droppedByStatus())
 
         override fun close() = this@OpenPortSession.close()
     }

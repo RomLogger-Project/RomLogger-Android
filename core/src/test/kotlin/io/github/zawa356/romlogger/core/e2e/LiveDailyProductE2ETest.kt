@@ -24,7 +24,7 @@ import io.github.zawa356.romlogger.core.vehicle.adapter.AllowlistedSsmTransport
 import io.github.zawa356.romlogger.core.vehicle.product.DefinitionCatalogStore
 import io.github.zawa356.romlogger.core.vehicle.product.ImportResult
 import io.github.zawa356.romlogger.core.vehicle.product.InMemoryDefinitionFiles
-import io.github.zawa356.romlogger.core.vehicle.product.KLineTiming
+import io.github.zawa356.romlogger.core.vehicle.product.KLineSetting
 import io.github.zawa356.romlogger.core.vehicle.product.SyntheticProductDefinition
 import io.github.zawa356.romlogger.core.vehicle.product.SyntheticSsmEcu
 import kotlinx.coroutines.CoroutineScope
@@ -68,7 +68,7 @@ class LiveDailyProductE2ETest {
             val preset = BuiltInProfiles.byId(BuiltInProfiles.VEHICLE_BOOST)!!
             val rev = ProfileRevisionFactory(UuidGenerator, clock, cat.vocabulary()).create(preset, cat.summary.fingerprint)
             val ids = rev.parameters.filter { it.channel == ChannelKind.ECU }.map { it.parameterId }
-            val inner = SyntheticSsmEcu.transportFactory(clock, KLineTiming()) { ms -> if (ms > 0) Thread.sleep(ms) }
+            val inner = SyntheticSsmEcu.transportFactory(clock, KLineSetting()) { ms -> if (ms > 0) Thread.sleep(ms) }
             val src = SsmEcuSource({ AllowlistedSsmTransport(inner.open()) }, cat.bind(ids, null).addresses, scope, clock,
                 SsmEcuSourceConfig(), Provenance.SYNTHETIC, rebindAfterInit = { init -> cat.bind(ids, init).addresses })
             session.start(rev, listOf(SourceBinding(src, AcquisitionRequest(ids, preset.ecuTargetHz))))

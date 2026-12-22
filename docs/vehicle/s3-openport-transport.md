@@ -2,14 +2,14 @@
 
 - タスク: S3-B（指示書 `docs/instructions/2026-12-20_S3_hardware_parallel.md` §3 S3-B）
 - 作業branch: `task/s3-b-openport`、base `sprint/s3-android-hardware`（`2e5311b`、main `54a972f` = #21 統合後）。当初は #21 head `887654a` 上で暫定実装し、統合後に取り込んだ。
-- 先行設計案 `docs/research/s3-b-openport-transport-design.md`（統括作成）との差: 接続 flags は 512 ではなく **4608（NO_CHECKSUM＋K_LINE_ONLY、bisak §7.9 の実測例と同じ形）** で L 線を駆動しない。読取は `UsbRequest` ではなく `bulkTransfer`＋負値の判定（§3）。設計案の Q2（車両未接続での `att3` ループバック）は**実施しない**（probe は `att3` を送らない）、Q3（有効化フラグ）は統括判断により probe を debug ビルド限定の Activity（adb 明示 intent）として提供（§5）、Q4（CC4B/CC4C を fail closed）は採用。
+- 先行設計案 `docs/research/s3-b-openport-transport-design.md`（統括作成）との差: 接続 flags は当初 512 ではなく **4608（NO_CHECKSUM＋K_LINE_ONLY、bisak §7.9 の実測例と同じ形）** で L 線を駆動しない形にしたが、**rc.2 から 512 に戻した**（§2.3）。読取は `UsbRequest` ではなく `bulkTransfer`＋負値の判定（§3）。設計案の Q2（車両未接続での `att3` ループバック）は**実施しない**（probe は `att3` を送らない）、Q3（有効化フラグ）は統括判断により probe を debug ビルド限定の Activity（adb 明示 intent）として提供（§5）、Q4（CC4B/CC4C を fail closed）は採用。
 - 前提: [S2-A 採用評価](../research/s2-openport-adoption.md)、[S1 実機手順](s1-ssm-real-hardware-test.md)
 - ユーザー決定（2026-12-20）: 逆解析由来の公開資料は、出典・利用条件を確認したうえで通信仕様の参考として利用可。第三者コード・逆アセンブル断片・メーカー DLL は転載・同梱しない。Kotlin 独自実装。新規の逆解析はしない。
 - 区別: 【実装済】本PRのコードと単体試験で確認、【V/P/U】出典側の検証度（下記）、【未検証】実機が必要、【推測】本書の判断。
 
 ## 1. 結論
 
-- `core/vehicle/openport/` に OpenPort 2.0 の**ホスト側プロトコルを Kotlin で独自実装**した【実装済】。送れるアダプタコマンドは 8 種（`ati` / `atr 16` / `ata` / `ato3 4608 4800 0` / `ats3` の固定値 3 つ（§2.2、rc.2 で追加） / `atf3 1 0 1`＋pass-all / `atc3` / `att3`＋読取専用 SSM 要求）に**構造的に限定**し、ファームウェア更新・電圧設定・K-line init・定期送信・それ以外の設定変更は組み立てる手段がない。
+- `core/vehicle/openport/` に OpenPort 2.0 の**ホスト側プロトコルを Kotlin で独自実装**した【実装済】。送れるアダプタコマンドは 8 種（`ati` / `atr 16` / `ata` / `ato3 512 4800 0` / `ats3` の固定値 5 つ（§2.2、rc.2 で追加） / `atf3 1 0 1`＋pass-all / `atc3` / `att3`＋読取専用 SSM 要求）に**構造的に限定**し、ファームウェア更新・電圧設定・K-line init・定期送信・それ以外の設定変更は組み立てる手段がない。
 - `att3` の中身は既存の SSM allowlist（`0xBF` 追加データなし / `0xA8` 単発応答・1〜84 アドレス）を**コマンド生成時と transport の write 時の二重に**再検査する。
 - **車両未接続を確認できないと K-line チャネルを開かない**。`ato3` の直前に毎回 `atr 16` を読み直し、応答が `arr 16 <mV> [<seq>]` の形でない・値が不自然・3,000 mV 超のいずれかなら拒否する。車両接続用のモードは実装しておらず（S4 の許可後に追加）、S3 の承認範囲を transport 側で強制する。
 - USB `0403:CC4D` だけを OpenPort として扱う。`CC4B`（ブートローダー）と `CC4C`（SD カード時のストレージ）は公開資料上別モードのため UNKNOWN（fail closed）にした（S2 で OPENPORT2 扱いだったのを変更）。
@@ -38,7 +38,7 @@
 | F4 | 番号付きコマンドの応答は末尾に同じ番号。`ati` は番号なし。未知コマンドは無応答 | bisak §3 [V] | `OpenPortLink.execute`（番号 256〜0xFFFF で一致確認、不一致は破棄）。番号なし応答は F15 |
 | F5 | `are <J2534 code>` は失敗（9 = ERR_TIMEOUT、20 = 使用中 等） | bisak §6 [V] | `OpenPortException.j2534Error` |
 | F6 | ISO 9141 は channel 3（K, pin 7）。`ato3 <flags> <baud> 0`、第4引数は無視 | bisak §4–5 [V] | `OpenSsmKLine` |
-| F7 | flags 0x200 = ISO9141_NO_CHECKSUM（アダプタがチェックサムを付けない）、0x1000 = K_LINE_ONLY | bisak §5・§7.9（`ato3 4608 …`、`ato3 4096 …` の実例）[V]。0x200 の意味は J2534 規格値 | `CONNECT_FLAGS = 4608` |
+| F7 | flags 0x200 = ISO9141_NO_CHECKSUM（アダプタがチェックサムを付けない）、0x1000 = K_LINE_ONLY | bisak §5・§7.9（`ato3 4608 …`、`ato3 4096 …` の実例）[V]。0x200 の意味は J2534 規格値 | `CONNECT_FLAGS = 512`（rc.1 までは 4608、§2.3） |
 | F8 | **フィルタ設定前は受信が届かない**。pass-all は mask 0 / pattern 0、`atf3 1 0 1` + `00 00` | roffe §4、bisak §7.9 の実例 [V] | `PassAllFilter` |
 | F9 | `att<ch> <len> <txflags> <budget_us> <seq>` + payload。budget 0 は即タイムアウト、DLL 既定は 1 s | bisak §4 [V/P]、roffe §4 | `TransmitSsm`（1,000,000 µs） |
 | F10 | K-line 受信レコード: status 0x00 はデータ（timestamp なし）、0x80/0x40 は 4 B timestamp のみ、0x20 はループバック、0x10 は送信通知 | bisak §7.9 **[P]（エコーは実測、受信フレームは未実測）** | `OpenPortKLineRecords.dataOf`: 実機で確認できるまで **status がちょうど 0x00 のレコードだけ**をデータとし、それ以外（未知ビット・本体付き END を含む）は破棄して計数 |
@@ -50,14 +50,26 @@
 
 ### 2.2 確証がなく、送らない／決め打ちしないもの
 - **4800 bps が実際に設定されるか**: bisak §5「baud は検査されない」、`ato3 512 5 0` が DATA_RATE 10400 を返した例がある【P】。所有者は Windows の RomRaider（ベンダー DLL 経由）で 4800 の SSM を約 7Hz で読めている（指示書 §3 S2-A、所有者報告）ため、ファームウェアが 4800 を受け付ける可能性は高い【推測】。**確認には `atg3 1`（DATA_RATE 読出し）が要るが、本実装の allowlist には入れていない**。S3-A で必要と判断したら、読取専用として追加を統括に提案する。
-- PARITY / DATA_BITS / LOOPBACK の設定（`ats`）は送らない。J2534 既定（8N1、LOOPBACK off）に依存【未検証】。
-- **P1_MAX=1 / P3_MIN=1 / P4_MIN=0 は rc.2 から送る**（`ato3` の直後に `ats3 7 1` / `ats3 10 1` / `ats3 12 0`。`KLineTiming`、この 3 組以外は組み立てられない）。
-  - 理由: rc.1 の X10 確認（2026-12-22、fw 1.17.4877 の互換機）で、init（`0xBF`、6 バイト）には応答があり、アドレス読取（`0xA8`、16 バイト）だけが TIMEOUT になった。P4_MIN（送信バイト間隔）の J2534 既定が 5 ms とされるため、長い要求ほど送信が間延びし、ECU が打ち切ったという説明が付く【推測、実車で未確認】。RomRaider は同じ 3 値を設定している。
+- LOOPBACK の設定（`ats3 3 1`）は送らない。エコーを受け取るだけで、アプリでは使わない。J2534 既定（off）に依存。
+- **P1_MAX=1 / P3_MIN=1 / P4_MIN=0 / DATA_BITS=0（8 bit）/ PARITY=0（なし）は rc.2 から送る**（`ato3` の直後に `ats3 7 1` / `ats3 10 1` / `ats3 12 0` / `ats3 32 0` / `ats3 22 0`。`KLineSetting`、この 5 組以外は組み立てられない）。
+  - 理由: rc.1 の X10 確認（2026-12-22、fw 1.17.4877 の互換機）で、init（`0xBF`、6 バイト）には応答があり、アドレス読取（`0xA8`、16 バイト）だけが TIMEOUT になった。P4_MIN（送信バイト間隔）の J2534 既定が 5 ms とされるため、長い要求ほど送信が間延びし、ECU が打ち切ったという説明が付く【推測、実車で未確認】。RomRaider は同じ値・同じ順で設定している（§2.3）。
   - アダプタの K-line チャネルの一時設定で、ECU やアダプタのフラッシュには書かない。
-  - `ats` の応答の形は資料で未確認。`aro <seq>`、または番号が一致する `ars … <seq>` を受理とする。`are` は記録して既定のまま続行。**無応答なら §3 の規則どおりリンクを閉じ**、同じ計測中の次の再接続・遠隔切替からは `ats` を省いて既定の動作（rc.1 と同じ）で開く。fieldTest ビルドは `ats` を送らない（従来どおり）。
+  - `ats` の応答は、fw 1.15.4340 では `aro`（§2.3）。fw 1.17.4877 の互換機では未確認のため、`aro <seq>` のほか、番号が一致する `ars … <seq>` も受理とする。`are` は記録して既定のまま続行。**無応答なら §3 の規則どおりリンクを閉じ**、同じ計測中の次の再接続・遠隔切替からは `ats` を省いて既定の動作（rc.1 と同じ）で開く。fieldTest ビルドは `ats` を送らない（従来どおり）。
 - 5-baud init / fast init（`atw` / `aty`）は SSM に不要で、送らない。
 - K-line 受信レコードの実際の分割（1 応答が何レコードに分かれるか）は未実測。transport は data レコードを連結したバイト列を返し、SSM フレームの境界は既存 `SsmFrameDecoder` が決めるので、分割方法に依存しない。
 - 互換機（所有者の機材）が純正と同じ応答をするかは不明。
+
+### 2.3 RomRaider の USB 通信の記録（X270 USBPcap 2026-12-22）
+
+条件: 車両なし、純正 OpenPort 2.0（fw 1.15.4340、応答に番号なし）、RomRaider 1.1.0 と純正 DLL。別スレッドで記録・解析した結果の転記で、10 回の接続はすべて同じ並びだった。
+
+`ati` → `ata` → `ato3 512 4800 0` → `ats3 7 1` → `ats3 10 1` → `ats3 12 0` → `ats3 3 1` → `ats3 32 0` → `ats3 22 0` → `atf3 1 0 1`＋`00 00` → `att3 6 0`＋`80 10 F0 01 BF 40`
+
+- `ats3` は 1 行 1 項目で、応答はどれも `aro`（約 0.3 ms）。
+- `att3` の `aro` は 12.8〜13.1 ms 後。6 バイトを隙間なく送る時間（4800 bps で 12.5 ms）とほぼ同じため、`aro` は送信完了後に返ると見られる【推測】。診断の `send`（送信から `aro` までの最大時間）で実車の送信の間延びを見分けられる。16 バイトなら隙間なしで約 33 ms、P4_MIN 5 ms なら約 110 ms の見込み。
+- rc.2 はこの並びに合わせた。差は、LOOPBACK（`ats3 3 1`）を送らないこと、`att3` に送信の時間上限を付けること（この形で init は実車で成功済み）、`ato3` 直前の電圧確認。
+- flags 512 は K_LINE_ONLY を付けない。所有者の車両で RomRaider が使っている設定と同じで、L 線を使う 5-baud init / fast init は引き続き送らない。
+- 未確認: fw 1.17.4877 の互換機の `ats` の応答、`0xA8` の要求と応答レコードの並び（車両なしのため記録なし）。
 
 ## 3. 実装の構成【実装済】
 
@@ -73,7 +85,7 @@
 挙動の要点:
 - write: allowlist 再検査 → `att3` を1回の bulk write → `aro` を待つ（budget 1 s ＋ 0.5 s）。`are 9` 等は `IOException` → 既存 `SsmExchanger` が TRANSPORT エラー → 欠測（0 埋めしない）。
 - read: 受信済み K-line data を返す。なければ指定時間 bulk IN を待つ。0 = タイムアウト、-1 = 抜去後。
-- 診断（rc.2）: `VehicleTransport.linkFacts()` が、設定の受理結果、送信回数、受信データ長、破棄したレコードの status 別件数と長さを返す（中身は含まない）。ECU の無応答時に `SsmEcuSource` の詳細へ付け、再接続上限で止まったときも直前のエラーを残す。診断の共有テキストにも 1 行で出る。例: `POLL TIMEOUT partial=0 P1_MAX=ok P3_MIN=ok P4_MIN=ok tx=6 rx=57 drop=80x6(4)`（`drop` は status 16進 x 件数(長さ)）。
+- 診断（rc.2）: `VehicleTransport.linkFacts()` が、設定の受理結果、送信回数、送信完了までの最大時間、受信データ長、破棄したレコードの status 別件数と長さを返す（中身は含まない）。ECU の無応答時に `SsmEcuSource` の詳細へ付け、再接続上限で止まったときも直前のエラーを残す。診断の共有テキストにも 1 行で出る。例: `POLL TIMEOUT partial=0 P1_MAX=ok P3_MIN=ok P4_MIN=ok DATA_BITS=ok PARITY=ok tx=6 send=36ms rx=57 drop=80x6(4)`（`drop` は status 16進 x 件数(長さ)）。
 - 抜去: bulk IN/OUT の失敗で `gone`。以後の write は例外、read は -1。`SsmEcuSource` が既存の再接続ループで新しいセッションを開く。
 - **部分書込み**（行だけ届いて payload が欠けた等）でも `gone` にし、以後一切書かない（`close()` の `atc3`/`ata` も送らない）。アダプタが次の行を payload として K-line に流すのを防ぐため。
 - スレッド: リンクは単一の所有スレッド（ポーリングループ）からだけ使う。USB 抜去の通知を受けた別スレッドから `close()` を呼ばない。
@@ -115,7 +127,7 @@ adb -s "$SERIAL" logcat -s OpenPortProbe:I
 # 1) USB 列挙＋identify のみ（ati → atr 16 → ata）
 adb -s "$SERIAL" shell am start -n "$ACT"
 
-# 2) 1) に加えて K-line チャネルの開閉（atr 16 → ato3 4608 4800 0 → atf3 → atc3 → ata）
+# 2) 1) に加えて K-line チャネルの開閉（atr 16 → ato3 512 4800 0 → ats3 × 5 → atf3 → atc3 → ata）
 #    pin 16 が 3,000 mV を超える・読めない場合はチャネルを開かずに STOPPED
 adb -s "$SERIAL" shell am start -n "$ACT" --ez open_channel true
 

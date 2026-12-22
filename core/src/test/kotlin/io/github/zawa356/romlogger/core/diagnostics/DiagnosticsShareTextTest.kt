@@ -36,7 +36,7 @@ class DiagnosticsShareTextTest {
         val allowed = listOf(
             "RomLogger 診断メモ", "アプリ版: (不明|[0-9.]+(-rc\\.[0-9]+)?(-updatetest[0-9])?(-[a-z]+)?)（-?[0-9]+）", "現在の入力: (合成|実測)", "最初に確認する段階: (なし|$stage)",
             "\\[接続の段階\\]", "\\[直近の記録\\]", stage,
-            "直前のECU通信エラー: (INIT|POLL) [A-Z_]+( partial=[0-9]+)?( (P1_MAX|P3_MIN|P4_MIN)=(ok|err[0-9]*|noreply|skipped))* tx=[0-9]+ rx=[0-9]+ drop=(0|[0-9A-F]{2}x[0-9]+\\([0-9-]+\\)(,[0-9A-F]{2}x[0-9]+\\([0-9-]+\\))*)", "直近の記録: (まだありません|不明（読み取れませんでした）)",
+            "直前のECU通信エラー: (INIT|POLL) [A-Z_]+( partial=[0-9]+)?( (P1_MAX|P3_MIN|P4_MIN|DATA_BITS|PARITY)=(ok|err[0-9]*|noreply|skipped))* tx=[0-9]+ send=[0-9]+ms rx=[0-9]+ drop=(0|[0-9A-F]{2}x[0-9]+\\([0-9-]+\\)(,[0-9A-F]{2}x[0-9]+\\([0-9-]+\\))*)", "直近の記録: (まだありません|不明（読み取れませんでした）)",
             "記録時間: (不明|([0-9]+時間)?([0-9]+分)?[0-9]+秒(（最後の記録まで）)?)",
             "終わり方: (正常に停止|端末への保存に失敗して終了|途中で中断（停止の記録なし）|不明（停止の記録が端末に残っていません）)",
             "(ECU|GNSS|IMU)の記録（(合成|実測|合成/実測不明)）: $n(（一度も取得できず）|（端末に残っていない記録があります）)?", "記録件数: 不明",
@@ -95,10 +95,10 @@ class DiagnosticsShareTextTest {
         val failure = EcuLinkFailure(EcuLinkFailure.Phase.POLL, SsmErrorKind.TIMEOUT, 0, EcuLinkFacts(
             listOf(AdapterSetting(AdapterSetting.Name.P1_MAX, AdapterSettingResult.ACCEPTED),
                 AdapterSetting(AdapterSetting.Name.P4_MIN, AdapterSettingResult.REFUSED, 15)),
-            6, 57, listOf(DroppedRecords(0x80, 6, 4, 4), DroppedRecords(0x10, 2, 4, 6))))
+            6, 36, 57, listOf(DroppedRecords(0x80, 6, 4, 4), DroppedRecords(0x10, 2, 4, 6))))
         val text = DiagnosticsShareText.build(app, connection(), LastRun.None, 0, failure)
         assertAllowed(text)
-        assertTrue("直前のECU通信エラー: POLL TIMEOUT partial=0 P1_MAX=ok P4_MIN=err15 tx=6 rx=57 drop=80x6(4),10x2(4-6)" in text.lines(), text)
+        assertTrue("直前のECU通信エラー: POLL TIMEOUT partial=0 P1_MAX=ok P4_MIN=err15 tx=6 send=36ms rx=57 drop=80x6(4),10x2(4-6)" in text.lines(), text)
         assertFalse("ECU通信エラー" in DiagnosticsShareText.build(app, connection(), LastRun.None, 0))
     }
 

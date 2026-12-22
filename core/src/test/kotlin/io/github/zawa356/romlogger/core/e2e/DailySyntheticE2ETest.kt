@@ -421,7 +421,7 @@ class DailySyntheticE2ETest {
         assertTrue(StandardParameters.KNOCK_CORRECTION.parameterId !in pre.addresses, "ECU-specific: bound only after init")
         assertEquals(null, io.github.zawa356.romlogger.core.vehicle.product.KLineCapacity.refusal(pre, ids, preset.ecuTargetHz))
         val inner = io.github.zawa356.romlogger.core.vehicle.product.SyntheticSsmEcu.transportFactory(clock,
-            io.github.zawa356.romlogger.core.vehicle.product.KLineTiming()) { ms -> if (ms > 0) Thread.sleep(ms) }
+            io.github.zawa356.romlogger.core.vehicle.product.KLineSetting()) { ms -> if (ms > 0) Thread.sleep(ms) }
         val src = SsmEcuSource({ io.github.zawa356.romlogger.core.vehicle.adapter.AllowlistedSsmTransport(inner.open()) },
             pre.addresses, scope, clock, SsmEcuSourceConfig(reconnectDelaysMs = DailyVehicleLimits.RECONNECT_BACKOFF_MS),
             Provenance.SYNTHETIC, rebindAfterInit = { init -> cat.bind(ids, init).addresses })
