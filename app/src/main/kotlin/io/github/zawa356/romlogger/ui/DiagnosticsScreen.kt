@@ -96,7 +96,12 @@ fun DiagnosticsScreen(ui: DiagnosticsUi?, onBack: () -> Unit, onShare: (String) 
         AlertDialog(
             onDismissRequest = { preview = null },
             title = { Text("共有する内容の確認") },
-            text = { Text(text, Modifier.verticalScroll(rememberScrollState()), fontSize = 13.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("下へスクロールして全文を確認してください。", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text(text, Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), fontSize = 13.sp)
+                }
+            },
             confirmButton = { TextButton(onClick = { preview = null; onShare(text) }) { Text("共有先を選ぶ") } },
             dismissButton = { TextButton(onClick = { preview = null }) { Text("閉じる") } },
         )
