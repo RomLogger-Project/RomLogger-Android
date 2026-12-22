@@ -169,9 +169,15 @@ slow_find() { # slow_find <mode> <text>: from the top, small steps that cannot f
 tap_slow() { local pos; pos=$(slow_find "$1" "$2") || return 1; adb shell input tap $pos; sleep 1; }
 
 # set_debug_mode true|false: the developer switch in the open settings (demo input is offered only when ON).
+# It is the last item of the developer settings, so scroll down only (searching from the top took minutes).
 set_debug_mode() {
-  local pos
-  slow_find exact "デバッグモード" >/dev/null || { tap_slow exact "▶ 詳細設定（開発者向け）" && slow_find exact "デバッグモード" >/dev/null; } || return 1
+  local i pos=
+  for i in $(seq 1 20); do
+    dump_ui || continue
+    if pos=$(find_switch "デバッグモード"); then break; fi
+    if pos=$(find_node exact "▶ 詳細設定（開発者向け）"); then adb shell input tap $pos; sleep 1; fi
+    swipe up
+  done
   pos=$(find_switch "デバッグモード") || return 1
   [ "${pos##* }" = "$1" ] && return 0
   adb shell input tap ${pos% *}; sleep 1
