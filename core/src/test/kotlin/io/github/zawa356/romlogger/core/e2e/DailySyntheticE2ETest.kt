@@ -752,7 +752,8 @@ class DailySyntheticE2ETest {
     }
 
     @Test fun localStopDuringTheSwitchPreventsTheReturn() =
-        assertNoReturnAfter(setOf(";restore_skipped:recording_ended_during_switch")) { userStopped = true; session.stop(); access.endRun() }
+        // Which one depends on whether the run is already closed when the stop is noticed.
+        assertNoReturnAfter(setOf(";restore_skipped:logging_stopping", ";restore_skipped:recording_ended_during_switch")) { userStopped = true; session.stop(); access.endRun() }
 
     @Test fun permissionTurnedOffDuringTheSwitchPreventsTheReturn() =
         assertNoReturnAfter(setOf(";restore_skipped:permission_withdrawn")) { it.testSession.end() }
