@@ -132,8 +132,8 @@
 
 | # | 内容 | 状態 |
 | --- | --- | --- |
-| 1 | OpenPort backend が製品の送る P1_MAX=1 / P3_MIN=1 / P4_MIN=0 と一致する要求だけ成功にする | **保留**（PR #83 が main に入ってから取り込む） |
-| 2 | 同上の取り込み | **保留** |
+| 1 | OpenPort backend が製品の送る P1_MAX=1 / P3_MIN=1 / P4_MIN=0 と一致する要求だけ成功にする | 対応済み（§11） |
+| 2 | 同上の取り込み | 対応済み（§11） |
 | 3 | `VirtualKLineBackend` に送信時間と P4_MIN のモデル、「未設定だと init は通り 0xA8 は無応答」の回帰試験 | **合成PASS**（`VirtualKLineTimingTest` 4件）。ECU のしきい値は仮定と明記 |
 | 4 | 受信の 32 バイト分割、エコーと時刻レコード、`aro` の割り込み、USB が消えて新しい機器で戻る場合 | **合成PASS**（`OpenPortKLineBackendTest` に 3件追加） |
 | 5 | 文書の未検証項目の更新 | `prior-art.md` §8、`compat-matrix.md` §6.4、`design.md` §9.4 を追記。`docs/vehicle/s3-openport-transport.md` は正本が PR #83 側にあり、このブランチの版は古い基準のまま変更していない（#83 取り込み時に置き換わる） |
@@ -142,3 +142,12 @@
 
 試験: `./gradlew --no-daemon -q :j2534-compat:test` → 295 件、失敗 0（クラウドコンテナ）。製品 `:core` は無変更。ハーネスのビルドは CI で確認。
 
+
+## 11. main（PR #83）の取り込みと OpenPort backend の設定受理（2026-12-22 23:30 JST 以降）
+
+- main `51a9a816690a49775b606e423d15aadf49825bf5`（PR #83 のマージコミット）を `experiment/j2534-sprint2` に merge（衝突なし）。このため PR #53 の base（`experiment/j2534-overnight`）との差分には main の変更（製品 `:core`／`:app` を含む）が混ざる。研究分だけを見るときは `main...experiment/j2534-sprint2` で比較する。製品コードはこの merge 以外では変更していない。
+- `OpenPortKLineBackend`: SET_CONFIG の P1_MAX / P3_MIN / P4_MIN は、値が製品の送る 1 / 1 / 0 と一致し、かつ製品 transport の記録でアダプターが受理した場合だけ成功。別の値は ERR_INVALID_IOCTL_VALUE、拒否・無応答だった設定は ERR_FAILED、他のタイミング項目は ERR_NOT_SUPPORTED のまま。backend は `ats` を送らない。P4_MIN を設定できないと製品 transport がチャネルを開かないので PassThruConnect が失敗する。
+- `SsmOverJ2534.Options` の既定値を P1_MAX=1 / P3_MIN=1 / P4_MIN=0 に変更（以前は 2 / 0 / 0。OpenPort 経路で拒否されるため）。
+- ハーネスの `S3CommandGuardIo`: 製品の新しい書込み（`ato3 512 4800 0`、番号なしの `ats3` 5 本）だけを許可。以前の `ato3 4608 …` は拒否になる。
+- 試験（クラウドコンテナ、合成のみ）: `./gradlew --no-daemon -q :core:test :j2534-compat:test` → core 311 件・j2534 297 件、失敗 0。追加した試験: 製品が適用した値だけ成功／アダプターが拒否した設定は成功にしない／P4_MIN なしではチャネルが開かない。ハーネスのビルドと単体試験は CI で確認。
+- NOT RUN: 実機（Beam Pro、OpenPort）、実車、RomRaider 実体を OpenPort backend に通す試験。ハーネスの adapter モードは、この変更後は実機で未確認（§9 の PASS は変更前のコマンド列）。

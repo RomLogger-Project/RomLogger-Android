@@ -1,6 +1,9 @@
 package io.github.zawa356.romlogger.j2534.kline
 
 import io.github.zawa356.romlogger.core.util.Clock
+import io.github.zawa356.romlogger.core.vehicle.AdapterSetting
+import io.github.zawa356.romlogger.core.vehicle.AdapterSettingResult
+import io.github.zawa356.romlogger.core.vehicle.EcuLinkFacts
 import io.github.zawa356.romlogger.core.vehicle.VehicleTransport
 import io.github.zawa356.romlogger.core.vehicle.adapter.SsmRequestAllowlist
 import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortCloseReport
@@ -33,16 +36,22 @@ fun interface UsbBulkIoFactory {
  * J2534 backend over the product OpenPort 2.0 transport ([OpenPortSession]), unchanged.
  *
  * - Only ISO9141 at 4800 bps 8N1 with ISO9141_NO_CHECKSUM (the product always opens
- *   `ato3` with NO_CHECKSUM|K_LINE_ONLY). Any other protocol/baud/flags is refused.
+ *   `ato3` with NO_CHECKSUM; the product decides the adapter flags). Any other protocol/baud/flags is refused.
  * - Transmit policy is the product [SsmRequestAllowlist] (0xBF init, 0xA8 single read),
  *   always; [OpenPortSession] checks it a second time. There is no way to relax it.
  * - The product adapter-only guard stays: the K-line channel is refused when pin 16 reads
  *   more than [OpenPortSession.VEHICLE_ABSENT_MAX_MV] mV (surfaced as ERR_FAILED text).
  * - READ_VBATT returns the pin 16 value from identify (the product exposes no separate
  *   read; the value is not refreshed).
- * - Timing parameters (P1/P3/P4...) are refused with ERR_NOT_SUPPORTED: the product
- *   transport sends no configuration command (`ats`) to the adapter, so storing them
- *   would fake success.
+ * - Timing parameters: the product transport itself sends the K-line settings when it opens
+ *   the channel (`ats3`: P1_MAX = 1, P3_MIN = 1, P4_MIN = 0, DATA_BITS, PARITY; required since
+ *   the vehicle check of 2026-12-22 showed that the ECU does not answer address reads with the
+ *   default P4_MIN). This backend sends nothing of its own. SET_CONFIG for P1_MAX / P3_MIN /
+ *   P4_MIN therefore succeeds only when the requested value is exactly what the product sent
+ *   ([PRODUCT_TIMING]) AND the adapter accepted that setting in this session
+ *   ([EcuLinkFacts.settings]). Another value is ERR_INVALID_IOCTL_VALUE (it cannot be applied);
+ *   a setting the adapter refused or did not answer is ERR_FAILED (no success that did not
+ *   happen). Every other timing parameter stays ERR_NOT_SUPPORTED.
  * - TxFlags: WAIT_P3_MIN_ONLY is refused with ERR_NOT_SUPPORTED (the product transport has
  *   no per-message timing control, so it cannot be honoured). The WriteMsgs timeout is not
  *   applied per call either: a write returns when the product link's fixed timeouts
@@ -221,7 +230,23 @@ class OpenPortKLineBackend @JvmOverloads constructor(
             J2534Config.PARITY -> if (value == J2534Config.NO_PARITY) S.STATUS_NOERROR else S.ERR_INVALID_IOCTL_VALUE
             J2534Config.DATA_BITS -> if (value == J2534Config.DATA_BITS_8) S.STATUS_NOERROR else S.ERR_INVALID_IOCTL_VALUE
             J2534Config.LOOPBACK -> S.STATUS_NOERROR // emulated by the device layer; adapter loopback stays off
+            in PRODUCT_TIMING.keys -> productTiming(parameter, value)
             else -> S.ERR_NOT_SUPPORTED
+        }
+
+        /** See the class KDoc: success only for the value the product sent and the adapter accepted. */
+        private fun productTiming(parameter: Int, value: Int): Int {
+            val (name, productValue) = PRODUCT_TIMING.getValue(parameter)
+            if (value != productValue) {
+                lastFailure = "$name=$value cannot be applied: the product transport sets $name=$productValue only"
+                return S.ERR_INVALID_IOCTL_VALUE
+            }
+            val applied = transport.linkFacts()?.settings?.firstOrNull { it.name == name }
+            if (applied?.result != AdapterSettingResult.ACCEPTED) {
+                lastFailure = "$name=$productValue was not applied by the adapter (${applied?.result ?: "not sent"})"
+                return S.ERR_FAILED
+            }
+            return S.STATUS_NOERROR
         }
 
         /**
@@ -272,6 +297,19 @@ class OpenPortKLineBackend @JvmOverloads constructor(
     }
 
     companion object {
+        /**
+         * The K-line timing the product transport sends on every channel open (0.5 ms units), by
+         * J2534 parameter id. Kept equal to the product's `KLineSetting` (whose values are not
+         * visible from this module); `OpenPortKLineBackendTest` pins it to the `ats3` lines the
+         * product really writes.
+         */
+        @JvmField
+        val PRODUCT_TIMING: Map<Int, Pair<AdapterSetting.Name, Int>> = mapOf(
+            J2534Config.P1_MAX to (AdapterSetting.Name.P1_MAX to 1),
+            J2534Config.P3_MIN to (AdapterSetting.Name.P3_MIN to 1),
+            J2534Config.P4_MIN to (AdapterSetting.Name.P4_MIN to 0),
+        )
+
         /** CLEAR_RX_BUFFER succeeds only after this long without a received K-line byte (~10 byte times at 4800 bps). */
         const val CLEAR_QUIET_MS = 20
         /** Upper bound of one CLEAR_RX_BUFFER drain. */

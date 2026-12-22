@@ -31,7 +31,7 @@ experiments/j2534-romraider-interop (opt-in -Pj2534.romraider=true, RomRaider �
 
 ## 3. 安全設計
 - **送信は TransmitPolicy を必ず通る**。方針を出さない backend は全拒否。OpenPort は製品の SSM 読取 allowlist（0xBF/0xA8 単発）固定で緩和手段がなく、デバイス層・backend・製品セッションの3か所で検査。
-- SetProgrammingVoltage、周期送信、FIVE_BAUD/FAST_INIT、READ_PROG_VOLTAGE は常に ERR_NOT_SUPPORTED。未対応は明示エラーで、成功を偽装しない（OpenPort のタイミング設定も受理しない）。
+- SetProgrammingVoltage、周期送信、FIVE_BAUD/FAST_INIT、READ_PROG_VOLTAGE は常に ERR_NOT_SUPPORTED。未対応は明示エラーで、成功を偽装しない（OpenPort のタイミング設定は、製品 transport が実際に送ってアダプターが受理した値と一致する要求だけ成功にする。§9.4）。
 - OpenPort の K-Line 開設は製品の pin16 ≤3000 mV（車両未接続）ガードを経由。ハーネスはさらに S3 検証済みコマンド以外の USB 書込みを止める。
 - 欠測は null + 理由（通信失敗 / ECU 未対応 / 未読取）で、0 に置換しない。
 - close は全経路で冪等、ISO15765 ワーカースレッドも停止。
@@ -103,6 +103,6 @@ rc.1 の実車確認で、製品アプリは init に成功しながら値を 1 
 
 - 反省: 仮想 K-Line は「タイミング設定は受理するが未モデル化」と明記していたが、明記しただけでは試験は失敗しない。実機で効くと分かった設定は、合成側でも「設定しないと失敗する」形にする。
 - 対応: `VirtualKLineBackend` に送信時間と P4_MIN のモデルを入れ、「未設定だと短い init は通り、0xA8 は無応答」を回帰試験にした。送信時間は実測（設定なし 16 バイトで約 109 ms、P4_MIN=0 で約 34 ms）に合わせた。ECU が要求を無視する条件は未測定のため、「バイト間の空き時間の合計が 50 ms を超えたら無視」という**仮定**で置いている（実測が挟む範囲は約 30〜76 ms）。
-- 未対応（PR #83 が main に入った後）: OpenPort backend が P1_MAX / P3_MIN / P4_MIN を一律に拒否している点。§4 と `romraider-reuse.md` の「RomRaider over OpenPort は不可」はこの拒否が理由で、製品が送る値と一致する要求だけ成功にすれば解消する見込み。製品 `:core` はこのブランチでは変更しない。
+- 対応済み（2026-12-22、main `51a9a81`＝PR #83 を取り込み後）: OpenPort backend は P1_MAX=1 / P3_MIN=1 / P4_MIN=0 の要求を、製品 transport が開設時に送りアダプターが受理した場合だけ成功にする。別の値は ERR_INVALID_IOCTL_VALUE、アダプターが拒否・無応答だった設定は ERR_FAILED。backend 自身は `ats` を送らず、送信コマンドは製品と同じまま。§4 と `romraider-reuse.md` の「RomRaider over OpenPort は不可」の理由だった SET_CONFIG の拒否は解消したが、`clearLine()` の拒否は残り、RomRaider 実体での通しは NOT RUN。製品 `:core` はこのブランチでは main の取り込みでしか変わらない。
 - 車両接続ガード（pin16）と 0xBF / 0xA8 だけの allowlist は変えていない。
 

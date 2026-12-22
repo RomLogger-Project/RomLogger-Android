@@ -299,7 +299,7 @@ class SsmOverJ2534OpenPortTest {
         val backend = OpenPortKLineBackend(UsbBulkIoFactory { FakeOpenPortIo(clock, ecu).also { it.omitSeq = omitSeq; ios += it } }, clock)
         val c = SsmOverJ2534(PassThruDevice(BackendFactory { backend }, clock), clock)
         assertEquals(S.STATUS_NOERROR, c.open())
-        assertEquals(3, c.notes.size, c.notes.toString()) // P1_MAX/P3_MIN/P4_MIN not applied by the adapter path
+        assertTrue(c.notes.isEmpty(), c.notes.toString()) // P1_MAX/P3_MIN/P4_MIN are what the product transport applied
         assertIs<SsmJ2534Init.Ok>(c.init())
         val p = c.read(listOf(RPM, COOLANT, THROTTLE))
         assertEquals(2000.0, p.of("rpm")!!.value)
@@ -307,7 +307,8 @@ class SsmOverJ2534OpenPortTest {
         c.close()
         assertTrue(backend.lastCloseReport!!.confirmed)
         assertTrue(ios.all { it.closed == 1 })
-        assertTrue(ios.flatMap { it.lines }.none { it.startsWith("ats") || it.startsWith("atv") || it.startsWith("atp") })
+        assertTrue(ios.flatMap { it.lines }.none { it.startsWith("atv") || it.startsWith("atp") })
+        assertEquals(5, ios.flatMap { it.lines }.count { it.startsWith("ats3 ") }) // the product's own K-line settings only
     }
 
     @Test fun `ssm read over OpenPort fake fw 1_17`() = run(omitSeq = false)

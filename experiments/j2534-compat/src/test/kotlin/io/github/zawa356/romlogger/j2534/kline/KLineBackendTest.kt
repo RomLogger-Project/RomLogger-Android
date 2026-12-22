@@ -267,7 +267,7 @@ class OpenPortKLineBackendTest {
     private val h = Harness(PassThruDevice(BackendFactory { backend }, clock))
     private val readReq = SsmRequests.readAddresses(listOf(0x100, 0x101, 0x102)).toBytes()
 
-    private val allowedLine = Regex("^(ati|atr 16 \\d+|ata \\d+|ato3 4608 4800 0 \\d+|atf3 1 0 1 \\d+|att3 \\d+ 0 \\d+ \\d+|atc3 \\d+)$")
+    private val allowedLine = Regex("^(ati|atr 16 \\d+|ata \\d+|ato3 512 4800 0 \\d+|ats3 (7 1|10 1|12 0|32 0|22 0)|atf3 1 0 1 \\d+|att3 \\d+ 0 \\d+ \\d+|atc3 \\d+)$")
 
     private fun roundTrip() {
         assertEquals(S.STATUS_NOERROR, h.openConnect())
@@ -385,11 +385,59 @@ class OpenPortKLineBackendTest {
         assertTrue(ios.flatMap { it.lines }.none { it.startsWith("ato") })
     }
 
-    @Test fun `timing config is refused honestly`() {
+    private fun setConfig(parameter: Int, value: Int) =
+        h.dev.passThruIoctl(h.ch, J2534Ioctl.SET_CONFIG, arrayOf(SConfig(parameter, value)), null)
+
+    @Test fun `timing config succeeds only for the values the product applied`() {
         assertEquals(S.STATUS_NOERROR, h.openConnect())
-        assertEquals(S.ERR_NOT_SUPPORTED, h.dev.passThruIoctl(h.ch, J2534Ioctl.SET_CONFIG, arrayOf(SConfig(J2534Config.P1_MAX, 2)), null))
-        assertEquals(S.STATUS_NOERROR, h.dev.passThruIoctl(h.ch, J2534Ioctl.SET_CONFIG, arrayOf(SConfig(J2534Config.LOOPBACK, 1)), null))
-        assertTrue(ios.flatMap { it.lines }.none { it.startsWith("ats") })
+        val lines = ios.flatMap { it.lines }
+        // The backend's table is what the product really wrote (and nothing else was configured).
+        assertEquals(listOf("ats3 7 1", "ats3 10 1", "ats3 12 0", "ats3 32 0", "ats3 22 0"), lines.filter { it.startsWith("ats") })
+        for ((parameter, nameAndValue) in OpenPortKLineBackend.PRODUCT_TIMING) {
+            assertTrue("ats3 $parameter ${nameAndValue.second}" in lines)
+            assertEquals(S.STATUS_NOERROR, setConfig(parameter, nameAndValue.second))
+        }
+        // RomRaider's whole list in one call (LOOPBACK is emulated by the device layer).
+        val romRaider = arrayOf(
+            SConfig(J2534Config.P1_MAX, 1), SConfig(J2534Config.P3_MIN, 1), SConfig(J2534Config.P4_MIN, 0),
+            SConfig(J2534Config.LOOPBACK, 1), SConfig(J2534Config.DATA_BITS, 0), SConfig(J2534Config.PARITY, 0),
+        )
+        assertEquals(S.STATUS_NOERROR, h.dev.passThruIoctl(h.ch, J2534Ioctl.SET_CONFIG, romRaider, null))
+
+        // Any other value cannot be applied, and is not stored as if it were.
+        assertEquals(S.ERR_INVALID_IOCTL_VALUE, setConfig(J2534Config.P1_MAX, 2))
+        assertEquals(S.ERR_INVALID_IOCTL_VALUE, setConfig(J2534Config.P4_MIN, 10))
+        assertTrue(backend.lastFailure!!.contains("P4_MIN=10 cannot be applied"), backend.lastFailure)
+        val got = arrayOf(SConfig(J2534Config.P4_MIN))
+        assertEquals(S.STATUS_NOERROR, h.dev.passThruIoctl(h.ch, J2534Ioctl.GET_CONFIG, got, null))
+        assertEquals(0, got[0].value)
+        // Timing parameters the product does not set stay unsupported.
+        assertEquals(S.ERR_NOT_SUPPORTED, setConfig(J2534Config.P3_MAX, 1))
+        // SET_CONFIG never made this backend write to the adapter.
+        assertEquals(lines, ios.flatMap { it.lines })
+    }
+
+    @Test fun `a timing setting the adapter refused is not reported as set`() {
+        configure = { it.refuseSetting[J2534Config.P1_MAX] = S.ERR_NOT_SUPPORTED }
+        assertEquals(S.STATUS_NOERROR, h.openConnect()) // optional setting: the product notes it and goes on
+        assertEquals(S.ERR_FAILED, setConfig(J2534Config.P1_MAX, 1))
+        assertTrue(backend.lastFailure!!.contains("REFUSED"), backend.lastFailure)
+        assertEquals(S.STATUS_NOERROR, setConfig(J2534Config.P4_MIN, 0))
+    }
+
+    @Test fun `without P4_MIN the channel does not open`() {
+        // The product does not read without P4_MIN; neither does this backend.
+        configure = { it.refuseSetting[J2534Config.P4_MIN] = S.ERR_NOT_SUPPORTED }
+        assertTrue(h.openConnect() != S.STATUS_NOERROR)
+        assertTrue(h.dev.passThruGetLastError().contains("open:ats3"), h.dev.passThruGetLastError())
+        assertTrue(ios.flatMap { it.lines }.none { it.startsWith("att") || it.startsWith("atf") })
+
+        ios.clear()
+        val silent = OpenPortKLineBackend(UsbBulkIoFactory { FakeOpenPortIo(clock, ecu).also { it.silentSetting += J2534Config.P4_MIN; ios += it } }, clock)
+        val h2 = Harness(PassThruDevice(BackendFactory { silent }, clock))
+        assertTrue(h2.openConnect() != S.STATUS_NOERROR)
+        assertTrue(ios.flatMap { it.lines }.none { it.startsWith("att") })
+        assertTrue(ecu.requests.isEmpty())
     }
 
     @Test fun `WAIT_P3_MIN_ONLY is refused and nothing is transmitted`() {

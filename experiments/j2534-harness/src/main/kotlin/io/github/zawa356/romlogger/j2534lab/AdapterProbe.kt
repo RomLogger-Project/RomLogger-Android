@@ -15,9 +15,10 @@ import io.github.zawa356.romlogger.j2534.kline.UsbBulkIoFactory
 /**
  * Defence in depth for the `adapter` mode: every host→adapter write must be, byte for byte,
  * one of the writes the product [io.github.zawa356.romlogger.core.vehicle.openport.OpenPortSession]
- * makes in the sequence already verified on the bench in S3 (parser resync, identify, pin 16
- * read, close-all, channel open, pass-all filter, channel close). Anything else — in
- * particular `att` (a frame towards a vehicle), `ats` (configuration), a second command
+ * makes when it identifies the adapter and opens and closes the K-line channel (parser resync,
+ * identify, pin 16 read, close-all, channel open, the five fixed K-line settings the product
+ * sends since the vehicle check of 2026-12-22, pass-all filter, channel close). Anything else —
+ * in particular `att` (a frame towards a vehicle), any other `ats` (configuration), a second command
  * appended to an allowed one, or trailing bytes — is not written at all (zero bytes reach
  * the adapter): the write fails (-1), which the product transport treats as a disconnect,
  * so the session stops and closes.
@@ -25,6 +26,9 @@ import io.github.zawa356.romlogger.j2534.kline.UsbBulkIoFactory
  * The whole buffer is validated, not just its first line (PR #52 review P1-1):
  * - resync: exactly `\r\n\r\n` (what `OpenPortLink.resync()` writes);
  * - a plain command: exactly one allowed ASCII line followed by one CR LF, nothing after it;
+ * - a K-line setting: exactly `ats3 7 1`, `ats3 10 1`, `ats3 12 0`, `ats3 32 0` or `ats3 22 0`
+ *   (P1_MAX, P3_MIN, P4_MIN, DATA_BITS, PARITY with the product's values; the product sends
+ *   them without a command number). Another parameter or value is refused;
  * - the filter command `atf3 1 0 1 <seq>`: its line, CR LF, then exactly the product's
  *   2-byte pass-all payload (mask 0x00, pattern 0x00), nothing else.
  * Command numbers must be in the product's range (256..65535, `OpenPortLink.FIRST_SEQ`).
@@ -52,11 +56,12 @@ class S3CommandGuardIo(private val inner: UsbBulkIo) : UsbBulkIo {
 
     companion object {
         /**
-         * S3-verified command lines (without CR LF), as the product encodes them:
-         * ati / atr 16 / ata / ato3 4608 4800 0 (ISO9141, NO_CHECKSUM|K_LINE_ONLY) /
-         * atf3 1 0 1 (pass-all) / atc3. `<seq>` is checked separately.
+         * Command lines (without CR LF), as the product encodes them:
+         * ati / atr 16 / ata / ato3 512 4800 0 (ISO9141, NO_CHECKSUM) / the five fixed
+         * `ats3 <id> <value>` settings (no command number) / atf3 1 0 1 (pass-all) / atc3.
+         * `<seq>` is checked separately.
          */
-        val ALLOWED = Regex("^(ati|atr 16 ([1-9]\\d{2,4})|ata ([1-9]\\d{2,4})|ato3 4608 4800 0 ([1-9]\\d{2,4})|atf3 1 0 1 ([1-9]\\d{2,4})|atc3 ([1-9]\\d{2,4}))$")
+        val ALLOWED = Regex("^(ati|atr 16 ([1-9]\\d{2,4})|ata ([1-9]\\d{2,4})|ato3 512 4800 0 ([1-9]\\d{2,4})|ats3 (?:7 1|10 1|12 0|32 0|22 0)|atf3 1 0 1 ([1-9]\\d{2,4})|atc3 ([1-9]\\d{2,4}))$")
 
         /** Product resync write: two bare CR LF pairs. */
         private val RESYNC = byteArrayOf(CR, LF, CR, LF)
@@ -64,7 +69,7 @@ class S3CommandGuardIo(private val inner: UsbBulkIo) : UsbBulkIo {
         /** Product pass-all filter payload after the `atf3` line: mask 0x00, pattern 0x00. */
         private val PASS_ALL_PAYLOAD = byteArrayOf(0x00, 0x00)
 
-        /** Longest allowed write ("ato3 4608 4800 0 65535\r\n" is 24 bytes). */
+        /** Longest allowed write ("ato3 512 4800 0 65535\r\n" is 23 bytes). */
         const val MAX_WRITE = 32
 
         private const val MIN_SEQ = 256
@@ -106,7 +111,7 @@ class S3CommandGuardIo(private val inner: UsbBulkIo) : UsbBulkIo {
  * a factory that opens the USB pipe). Sequence, stopping at the first failure but always
  * closing: PassThruOpen (identify: ati, atr 16, ata) → READ_VBATT → PassThruReadVersion →
  * PassThruConnect ISO9141 4800 NO_CHECKSUM (the product pin 16 ≤ 3000 mV guard decides
- * whether `ato3`/`atf3` are sent) → PassThruDisconnect (atc3, ata) → PassThruClose.
+ * whether `ato3`/`ats3`/`atf3` are sent) → PassThruDisconnect (atc3, ata) → PassThruClose.
  * PassThruWriteMsgs is never called: no frame towards a vehicle.
  */
 class AdapterProbe(private val hasPermission: Boolean, private val ioFactory: UsbBulkIoFactory, private val clock: Clock) {

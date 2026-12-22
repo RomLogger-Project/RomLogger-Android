@@ -32,7 +32,7 @@
 
 | Ioctl | RomRaider の期待 | 実装 | 模擬 | アダプター実機 |
 | --- | --- | --- | --- | --- |
-| GET_CONFIG / SET_CONFIG | SSM: P1_MAX=1, P3_MIN=1, P4_MIN=0, LOOPBACK=1, DATA_BITS=0, PARITY=0 を1回で。ISO15765: BS_TX/STMIN_TX=0xFFFF, WFT_MAX=0 | 仮想: すべて受理（タイミングは保存のみと `unmodelledConfig` で明示）。**OpenPort: P1/P3/P4 等のタイミングは ERR_NOT_SUPPORTED**（製品 transport が `ats` を送らないため、受理すると成功の偽装） | 合成PASS | NOT RUN |
+| GET_CONFIG / SET_CONFIG | SSM: P1_MAX=1, P3_MIN=1, P4_MIN=0, LOOPBACK=1, DATA_BITS=0, PARITY=0 を1回で。ISO15765: BS_TX/STMIN_TX=0xFFFF, WFT_MAX=0 | 仮想: すべて受理（タイミングは保存のみと `unmodelledConfig` で明示）。**OpenPort（2026-12-22 改訂、§6.4）: P1_MAX=1 / P3_MIN=1 / P4_MIN=0 は、製品 transport が開設時に送ってアダプターが受理した場合だけ成功。別の値は ERR_INVALID_IOCTL_VALUE、アダプターが拒否・無応答だった設定は ERR_FAILED、それ以外のタイミングは ERR_NOT_SUPPORTED**（backend 自身は `ats` を送らない） | 合成PASS | NOT RUN |
 | READ_VBATT | 使わない | identify 時の pin16 mV | 合成PASS | NOT RUN（S3 の probe では A-3 で取得実績あり） |
 | CLEAR_TX_BUFFER / CLEAR_RX_BUFFER | 接続直後に呼ぶ | TX は同期送信のため無操作で NOERROR。RX はデバイス層バッファ＋backend。**仮想: 到着済みのみ破棄**（未到着バイトは消せない）。**OpenPort: 製品の公開 `VehicleTransport.read` で製品リンクのキューと USB 到着済みデータを読み捨て、20 ms 無受信を確認できた時だけ NOERROR。500 ms 以内に静穏にならなければ ERR_FAILED、切断は ERR_DEVICE_NOT_CONNECTED**（以前は framer だけ消して成功を返していた。PR #52 レビュー P1-2） | 合成PASS | NOT RUN |
 | CLEAR_MSG_FILTERS / CLEAR_PERIODIC_MSGS | — | 実装 / 無操作 | 合成PASS | — |
@@ -66,7 +66,7 @@ K-Line と CAN はプロトコル層（物理・フレーミング・フロー�
 | 当方 `client/ReadOnlyLoggerClient`（S2、`PassThruApi` のみ使用の最小読み取りクライアント） | 同じ呼出し列で SSM/ISO9141（仮想 K-Line）と OBD-II Mode 01/ISO15765（仮想 CAN）を読取。禁止要求（SSM 0xB8、Mode 04）は ERR_INVALID_MSG で backend 未到達。timeout 等の後は再接続まで送信しない。新しいアダプター配線はない（`PassThruApi` を受け取るだけなので、既存の OpenPort K-Line backend 上で使えば製品の SSM allowlist がそのまま適用される。その組合せは未試験）。**合成PASS**、アダプター実機・実車 NOT RUN | `client/ReadOnlyLoggerClientTest`、`ReadOnlyLoggerClientJavaTest`、`api-compat-s2.md` §3 |
 | **RomRaider 無改変ソース**（ISO9141 接続＋SSM プロトコル 30 ファイル） | 当方 API 上で SSM init / アドレス読取が動作。書込み・リセット・`clearLine()` は拒否 | `experiments/j2534-romraider-interop`（opt-in、16 PASS / 2 SKIP、Xvfb で 17/1）。PassThruDevice＋仮想 ECU 結合 5 PASS |
 | RomRaider `SSMLoggerConnection`（Settings/AWT 依存） | Xvfb 下でのみ動作。headless では HeadlessException | 同上（2 PASS、1 は例外を確認） |
-| RomRaider over **OpenPort** backend | **不可**: P1/P3/P4 の SET_CONFIG 拒否で接続時に中断（安全側）。`clearLine()` も拒否 | コード調査＋J-B/J-C の試験から（実機 NOT RUN） |
+| RomRaider over **OpenPort** backend | **未確認**（2026-12-22 改訂）: RomRaider が送る SET_CONFIG 6 項目は成功するようになった（合成PASS）。`clearLine()`（0x00×20 の送信）は引き続き拒否。RomRaider 実体を OpenPort backend に通す試験は NOT RUN | コード調査＋`OpenPortKLineBackendTest`（実機・実車 NOT RUN） |
 | RomRaider ISO15765 / ISO14230 接続クラス | ISO15765 はコンパイルのみ、ISO14230 はシムに API 不足でコンパイル不可 | `romraider-reuse.md` §4.2 |
 | ネイティブ J2534 DLL/.so ABI | 対象外（Android に読み込むクライアントがない、arm64 で `unsigned long` 幅が異なる） | `romraider-reuse.md` §6、`prior-art.md` §6 |
 
@@ -122,7 +122,7 @@ K-Line と CAN はプロトコル層（物理・フレーミング・フロー�
 | `client/SsmIso9141Protocol` | SET_CONFIG なし | P1_MAX=1、P3_MIN=1、P4_MIN=0 を設定（RomRaider・製品 rc.2 と同じ値） |
 | OpenPort backend の受信 | 32 バイト分割・エコー・時刻レコード・`aro` の割り込みは未試験 | 実車と同じレコード並びの合成データで試験（合成PASS）。エコー（20）と時刻レコードは ECU データとして渡らない |
 | USB の瞬断 | 抜けた後の扱いのみ | 「古い接続は戻らず、開き直すと成功」を試験（合成PASS） |
-| OpenPort backend の SET_CONFIG P1_MAX / P3_MIN / P4_MIN | ERR_NOT_SUPPORTED で拒否（§2 の表、RomRaider over OpenPort は不可） | **未変更（保留）**。製品側が設定を送る PR #83 が main に入った後、製品が送る値（1、1、0）と一致する要求だけ成功にし、他の値は拒否、製品側の設定が失敗したら成功を返さない形に直す |
+| OpenPort backend の SET_CONFIG P1_MAX / P3_MIN / P4_MIN | ERR_NOT_SUPPORTED で一律に拒否 | **対応済み**（main `51a9a81`＝PR #83 を取り込み後）。製品が送る値（1、1、0）と一致し、かつ製品 transport の記録（`EcuLinkFacts.settings`）でアダプターが受理した設定だけ成功。別の値は ERR_INVALID_IOCTL_VALUE、拒否・無応答だった設定は ERR_FAILED。P4_MIN を設定できなければ製品 transport がチャネルを開かない（PassThruConnect が失敗）。backend は `ats` を自分では送らない。合成PASS、実機・実車 NOT RUN |
 
 §2 の「GET_CONFIG / SET_CONFIG」行の「仮想: すべて受理（タイミングは保存のみ）」は、P4_MIN についてはこの節の内容に読み替える。
 
