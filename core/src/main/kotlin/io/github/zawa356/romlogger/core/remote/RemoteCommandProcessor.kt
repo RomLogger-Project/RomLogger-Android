@@ -73,8 +73,8 @@ class RemoteCommandProcessor(
      */
     @Synchronized
     fun reconcile(): ReconcileOutcome {
-        if (!enabled()) return ReconcileOutcome.NotConfigured(DISABLED_REASON)
         recoverInterrupted()
+        if (!enabled()) return ReconcileOutcome.NotConfigured(DISABLED_REASON)
         val cfg = configured() ?: return ReconcileOutcome.NotConfigured("device_not_provisioned")
         flushReports(cfg)
         return sendReconcile(cfg)
@@ -83,8 +83,8 @@ class RemoteCommandProcessor(
     /** One claim cycle. Reconciles first when local state changed since the last reconcile. */
     @Synchronized
     fun pollOnce(): PollOutcome {
-        if (!enabled()) return PollOutcome.NotConfigured(DISABLED_REASON)
         recoverInterrupted()
+        if (!enabled()) return PollOutcome.NotConfigured(DISABLED_REASON)
         val cfg = configured() ?: return PollOutcome.NotConfigured("device_not_provisioned")
         reportFailure = null
         flushReports(cfg)
@@ -272,7 +272,11 @@ class RemoteCommandProcessor(
 
     // ---------------------------------------------------------------- recovery
 
-    /** Once per process: entries interrupted mid-flight become `unknown` (never re-executed). */
+    /**
+     * Once per process: entries interrupted mid-flight become `unknown` (never re-executed). Local
+     * journal only, so it also runs while [enabled] is off (S8-C: after a restart the device must not
+     * keep showing an interrupted change as in progress); the report waits until traffic is enabled.
+     */
     private fun recoverInterrupted() {
         if (recovered) return
         recovered = true

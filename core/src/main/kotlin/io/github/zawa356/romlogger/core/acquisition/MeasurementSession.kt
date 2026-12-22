@@ -16,6 +16,16 @@ interface MeasurementSession {
     /** New immutable revision -> new segment in the same run; past data untouched. */
     fun switchProfile(revision: ProfileRevision, sources: List<SourceBinding>)
 
+    /**
+     * S8-C (#66): as above, but only while [expectedRunId] is still the current run (null = any). A
+     * change prepared for one run is thereby never applied to the run started after it. The default
+     * is a plain check; [SessionManager] checks atomically with start/stop.
+     */
+    fun switchProfile(revision: ProfileRevision, sources: List<SourceBinding>, expectedRunId: String?) {
+        if (expectedRunId != null && snapshot.value.runId != expectedRunId) return
+        switchProfile(revision, sources)
+    }
+
     /** Stops sources, flushes the queue, writes logging_stop, ends the run. */
     fun stop()
 
