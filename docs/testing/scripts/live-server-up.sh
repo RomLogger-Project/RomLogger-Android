@@ -101,6 +101,16 @@ set -euo pipefail
 exec psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -At -c "\$1"
 SQL
 chmod 700 "$STATE/sql.sh"
+# Runs python in the Server's tree with the Server's own switches: for service functions without a CLI
+# (S12 display requests, normally called by the admin API / MCP). THIS disposable DB only.
+cat > "$STATE/py.sh" <<PYSH
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$STATE/server"
+export DATABASE_URL="$DATABASE_URL"
+exec env ${SERVER_ENV[@]+"${SERVER_ENV[@]}"} "$VENV/bin/python" "\$@"
+PYSH
+chmod 700 "$STATE/py.sh"
 python3 - "$STATE/device.json" "$PORT" "$STATE/admin.sh" > "$STATE/env.sh" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
@@ -110,6 +120,7 @@ print(f"export ROMLOGGER_LIVE_SERVER_DEVICE_ID={d['device_id']}")
 print(f"export ROMLOGGER_LIVE_SERVER_VEHICLE_ID={d['vehicle_id']}")
 print(f"export ROMLOGGER_LIVE_ADMIN_CMD='bash {sys.argv[3]}'")
 print(f"export ROMLOGGER_LIVE_SQL_CMD='bash {sys.argv[3][:-len('admin.sh')]}sql.sh'")
+print(f"export ROMLOGGER_LIVE_PY_CMD='bash {sys.argv[3][:-len('admin.sh')]}py.sh'")
 PY
 trap - ERR
 

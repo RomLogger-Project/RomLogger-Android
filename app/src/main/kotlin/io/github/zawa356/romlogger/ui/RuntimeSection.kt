@@ -164,14 +164,16 @@ fun RemotePermissionSection(ui: RuntimeUi, callbacks: RuntimeCallbacks) {
             color = MeterColors.Dim, fontSize = 13.sp,
         )
         val display = ui.remoteDisplay
-        if (display.heldReason != null) {
-            Text("保留中の表示変更: ${display.heldName ?: "不明"}（${displayReasonText(display.heldReason)}）", color = MeterColors.Caution)
+        val held = display.heldReason
+        val problem = display.lastProblem
+        if (held != null) {
+            Text("保留中の表示変更: ${display.heldName ?: "不明"}（${displayReasonText(held)}）", color = MeterColors.Caution)
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedButton(onClick = callbacks.onApplyHeldDisplay, enabled = display.heldReason != "vehicle_moving") { Text("停車中なので反映する") }
+                OutlinedButton(onClick = callbacks.onApplyHeldDisplay, enabled = held != "vehicle_moving") { Text("停車中なので反映する") }
                 OutlinedButton(onClick = callbacks.onDismissHeldDisplay) { Text("この変更を使わない") }
             }
-        } else if (display.lastProblem != null) {
-            Text("前回の表示変更は反映していません（${displayReasonText(display.lastProblem)}）", color = MeterColors.Dim)
+        } else if (problem != null) {
+            Text("前回の表示変更は反映していません（${displayReasonText(problem)}）", color = MeterColors.Dim)
         }
     }
 }

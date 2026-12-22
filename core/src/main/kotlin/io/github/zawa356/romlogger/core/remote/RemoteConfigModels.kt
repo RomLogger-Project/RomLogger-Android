@@ -8,8 +8,8 @@ import kotlinx.serialization.json.Json
 /**
  * Feature flags for Server-driven configuration changes (S2-D, S4-A3).
  *
- * Both are OFF in production and there is NO persistent setting or remote command that can
- * turn them on: the app wires [PRODUCTION] (a code constant). RomRaiderServer main b2c46fc
+ * OFF in production and there is NO persistent setting or remote command that can
+ * turn it on: the app wires [PRODUCTION] (a code constant). RomRaiderServer main b2c46fc
  * delivers `apply_measurement_plan` only to devices an administrator marked `simulated`
  * behind two Server flags (measurement_plan_v1.md §4); that label is not a technical proof
  * that the device is not in a real vehicle, so the Agent never relies on it. Only isolated
@@ -17,7 +17,7 @@ import kotlinx.serialization.json.Json
  * docs/progress/S4-A3-server-e2e.md). Display presets have their own
  * delivery and receiver ([io.github.zawa356.romlogger.core.remote.display.RemoteDisplayPresetReceiver]).
  *
- * With a flag OFF the corresponding handler is disabled, so the processor rejects the action
+ * With the flag OFF its handler is disabled, so the processor rejects the action
  * as `unsupported_action` before any other step.
  */
 data class RemoteConfigFlags(
