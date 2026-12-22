@@ -120,8 +120,8 @@ case "$VARIANT" in
     [ "$nsc_debug_overrides" = false ] || fail "release APK network config contains debug-overrides"
     [ "$nsc_user_ca" = false ] || fail "release APK trusts user CAs"
     [ "$probe" = false ] || fail "release APK contains the debug-only OpenPortProbeActivity"
-    case "$vname" in *-updatetest) [ -z "${EXPECT_CERT_SHA256:-}" ] || fail "update-test build must never be signed for release";;
-      *) echo "$vname" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || fail "release versionName must be X.Y.Z (got: $vname)";; esac
+    case "$vname" in *-updatetest[0-9]) [ -z "${EXPECT_CERT_SHA256:-}" ] || fail "update-test build must never be signed for release";;
+      *) echo "$vname" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?' || fail "release versionName must be X.Y.Z or X.Y.Z-rc.N (got: $vname)";; esac
     # Permission set reviewed for v0.1.0 (app manifest + WorkManager). A new one must be added here on purpose.
     for perm in $perms; do case "$perm" in
       INTERNET|ACCESS_NETWORK_STATE|CHANGE_NETWORK_STATE|ACCESS_FINE_LOCATION|ACCESS_COARSE_LOCATION|FOREGROUND_SERVICE) ;;

@@ -1,12 +1,14 @@
 name: release
 
-# S7-C: signed release APK (docs/release/README.md). Started by hand, from main only.
+# S7-C/S9: signed release APK, vX.Y.Z or release candidate vX.Y.Z-rc.N (docs/release/README.md).
+# Started by hand, from main only.
 #
 #   build : no secrets. Checks that the tag is on main, passed CI there and matches the version, that
 #           the android-release environment is protected, then builds the unsigned release APK.
 #   sign  : waits for the owner's approval of the android-release environment. Runs no Gradle and no
 #           third-party code: only scripts/release/sign-apk.sh (zipalign/apksigner) of the same
-#           commit. Creates a DRAFT GitHub Release; publishing it stays a manual step of the owner.
+#           commit. Creates a DRAFT GitHub Release (an RC as pre-release, never "Latest"); publishing
+#           it stays a manual step of the owner.
 #
 # The signed APK is never uploaded as an artifact: artifacts of a public repository are readable by
 # others, a draft release only by people with write access.
@@ -14,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing tag on main, for example v0.1.0"
+        description: "Existing tag on main, for example v0.1.0-rc.1 or v0.1.0"
         required: true
         type: string
 
@@ -36,11 +38,12 @@ jobs:
       sha: ${{ steps.check.outputs.sha }}
       cert: ${{ steps.check.outputs.cert }}
       apk_sha256: ${{ steps.pack.outputs.apk_sha256 }}
+      prerelease: ${{ steps.pack.outputs.prerelease }}
     env:
       TAG: ${{ inputs.tag }}
     steps:
       - name: Tag format
-        run: echo "$TAG" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+' || { echo "::error::tag must be vX.Y.Z"; exit 1; }
+        run: echo "$TAG" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?' || { echo "::error::tag must be vX.Y.Z or vX.Y.Z-rc.N"; exit 1; }
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           ref: refs/tags/${{ inputs.tag }}
@@ -100,8 +103,9 @@ jobs:
           apk=unsigned/app-release-unsigned.apk
           cp app/build/outputs/apk/release/app-release-unsigned.apk "$apk"
           docs/testing/scripts/apk-facts.sh "$apk" release facts
-          version=$(awk -F'\t' '$1=="version_name"{print $2}' facts/apk-facts-release.tsv)
-          [ "v$version" = "$TAG" ] || { echo "::error::tag $TAG does not match versionName $version"; exit 1; }
+          fact() { awk -F'\t' -v k="$1" '$1==k{print $2}' facts/apk-facts-release.tsv; }
+          scripts/release/check-version.sh "$TAG" "$(fact version_name)" "$(fact version_code)" > version.txt
+          cat version.txt >> "$GITHUB_OUTPUT"
           echo "apk_sha256=$(sha256sum "$apk" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -164,13 +168,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          PRERELEASE: ${{ needs.build.outputs.prerelease }}
         run: |
-          # The approval can come much later: the tag must still be the commit that was built.
-          tagged=$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/$TAG" "refs/tags/$TAG^{}" | tail -1 | cut -f1)
-          [ "$tagged" = "$SHA" ] || { echo "::error::$TAG now points to $tagged, built $SHA"; exit 1; }
-          # Never replace an existing release or draft: delete a wrong draft by hand first.
-          existing=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
-          if grep -qxF "$TAG" <<< "$existing"; then echo "::error::a release or draft for $TAG already exists"; exit 1; fi
-          gh release create "$TAG" --draft --verify-tag --title "RomLogger $TAG" \
-            --notes-file "docs/release/notes/$TAG.md" out/*
-          echo "Draft release created. Check it and publish it by hand: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases" >> "$GITHUB_STEP_SUMMARY"
+          scripts/release/draft-release.sh "$TAG" "$SHA" "$PRERELEASE" out
+          echo "Draft release created (pre-release: $PRERELEASE). Check it and publish it by hand: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases" >> "$GITHUB_STEP_SUMMARY"
