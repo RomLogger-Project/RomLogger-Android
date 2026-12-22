@@ -133,6 +133,19 @@ class ServerDefinitionSyncTest {
         assertEquals(sha(v2), active)
     }
 
+    @Test fun aLocalChangeIsShownWithoutACheck() {
+        val s = sync()
+        s.localDefinitionChanged()
+        assertEquals(ServerDefinitionState.UNCHECKED, s.state(), "nothing known about the Server yet")
+        s.runOnce()
+        val before = paths.size
+        store.import("local.xml", local); s.localDefinitionChanged()
+        assertEquals(ServerDefinitionState.LOCAL_CHOICE_KEPT, s.state())
+        store.import("same as on the Server.xml", v1); s.localDefinitionChanged()
+        assertEquals(ServerDefinitionState.UP_TO_DATE, s.state())
+        assertEquals(before, paths.size, "no traffic")
+    }
+
     @Test fun pickedDuringTheDownloadWins() {
         val s = sync()
         onContent = { store.import("local.xml", local) }

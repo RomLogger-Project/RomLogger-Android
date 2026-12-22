@@ -1,6 +1,7 @@
 package io.github.zawa356.romlogger.sync
 
 import io.github.zawa356.romlogger.core.capability.CapabilitySyncResult
+import io.github.zawa356.romlogger.core.sync.ApiResult
 import io.github.zawa356.romlogger.core.sync.SyncCycleResult
 import io.github.zawa356.romlogger.core.sync.SyncPhase
 import io.github.zawa356.romlogger.core.sync.SyncRunner
@@ -32,6 +33,25 @@ class BackgroundCycleTest {
         assertEquals(listOf(2, 1, 1, 1, 1), listOf(telemetryRuns, status, reconcile, poll, purge))
         now += 31_000; c.runOnce()
         assertEquals(listOf(3, 2, 1, 2, 1), listOf(telemetryRuns, status, reconcile, poll, purge))
+    }
+
+    @Test fun theFirstStatusReportAfterAnOutageEndsTheWaitOnce() {
+        var woken = 0
+        val tel = object : SyncRunner {
+            override val status: StateFlow<SyncStatus> = MutableStateFlow(SyncStatus(SyncPhase.BACKOFF))
+            override fun runOnce() = SyncCycleResult.BACKING_OFF
+            override fun onServerReachableAgain(): Boolean { woken++; return true }
+        }
+        var report: ApiResult<Unit> = ApiResult.Ok(200, Unit)
+        val c = BackgroundCycle(tel, clock, statusReport = { report }, remoteReconcile = {}, remotePoll = {})
+        fun next(): SyncCycleResult { now += 10_000; return c.runOnce() }
+        assertEquals("no outage seen", SyncCycleResult.BACKING_OFF, next())
+        report = ApiResult.NetworkError("offline")
+        assertEquals(SyncCycleResult.BACKING_OFF, next())
+        report = ApiResult.Ok(200, Unit)
+        assertEquals("the worker goes on at once", SyncCycleResult.PROGRESS, next())
+        assertEquals("batches still fail: the growing delay applies", SyncCycleResult.BACKING_OFF, next())
+        assertEquals(1, woken)
     }
 
     @Test fun aBacklogIsReportedAndDoesNotPollTheServerMoreOften() {

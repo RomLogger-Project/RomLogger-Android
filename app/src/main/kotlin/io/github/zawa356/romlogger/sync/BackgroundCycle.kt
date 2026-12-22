@@ -2,6 +2,7 @@ package io.github.zawa356.romlogger.sync
 
 import io.github.zawa356.romlogger.core.capability.CapabilitySyncResult
 import io.github.zawa356.romlogger.core.remote.RemotePollScheduler
+import io.github.zawa356.romlogger.core.sync.ApiResult
 import io.github.zawa356.romlogger.core.sync.SyncCycleResult
 import io.github.zawa356.romlogger.core.sync.SyncRunner
 import io.github.zawa356.romlogger.core.sync.SyncStatus
@@ -16,7 +17,8 @@ import kotlinx.coroutines.flow.StateFlow
 class BackgroundCycle(
     private val telemetry: SyncRunner,
     private val clock: Clock,
-    private val statusReport: () -> Unit,
+    /** Its [ApiResult] also tells when the Server can be reached again. */
+    private val statusReport: () -> Any?,
     private val remoteReconcile: () -> Any?,
     private val remotePoll: () -> Any?,
     /** Deletes only ACKED records past retention / over the byte cap (never PENDING). */
@@ -50,15 +52,24 @@ class BackgroundCycle(
     private var lastStatusMs = Long.MIN_VALUE / 2
     private var lastPurgeMs = Long.MIN_VALUE / 2
     private var reconciled = false
+    private var unreachable = false
 
     override fun runOnce(): SyncCycleResult {
         val fast = runCatching(remoteFast).getOrDefault(false)
         if (fast) remoteStep(fast)
-        val result = telemetry.runOnce()
+        var result = telemetry.runOnce()
         val now = clock.nowMs()
         if (now - lastStatusMs >= statusIntervalMs) {
             lastStatusMs = now
-            runCatching { statusReport() }
+            when (runCatching(statusReport).getOrNull()) {
+                is ApiResult.NetworkError -> unreachable = true
+                is ApiResult.Ok<*> -> {
+                    // Only on the change: a Server that answers this but fails every batch keeps its growing delay.
+                    if (unreachable && telemetry.onServerReachableAgain()) result = SyncCycleResult.PROGRESS
+                    unreachable = false
+                }
+                else -> Unit
+            }
         }
         if (!fast) remoteStep(fast)
         val displayNow = clock.nowMs()

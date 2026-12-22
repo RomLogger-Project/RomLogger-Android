@@ -551,7 +551,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         } finally {
             graph.runSequencer.endMaintenance()
         }
-        scope.launch { refreshUi() }
+        scope.launch { refreshUi(); serverDefinition.localDefinitionChanged() }
     }
 
     override fun onUsbDetached() {
@@ -775,6 +775,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
             is ImportResult.Rejected -> _ui.update { it.copy(busy = false, definitionError = result.reason + "（以前の定義はそのまま）") }
         }
         refreshUi()
+        serverDefinition.localDefinitionChanged()
     }
 
     private fun onDefinitionReplaced(message: String) {

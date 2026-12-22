@@ -83,7 +83,7 @@ internal fun definitionSummary(d: DefinitionUi): String =
         (if (d.skippedEntries > 0) " / 読み飛ばし ${d.skippedEntries}件" else "")
 
 /** What the owner can do about the definition registered on the Server. */
-internal fun serverDefinitionText(s: ServerDefinitionStatus): String = when (s.state) {
+internal fun serverDefinitionText(s: ServerDefinitionStatus, hasDefinition: Boolean): String = when (s.state) {
     ServerDefinitionState.UNCHECKED -> "Serverの定義XML: 未確認"
     ServerDefinitionState.NOT_PAIRED -> "ペアリングすると、Serverに登録した定義XMLを自動で取り込みます"
     ServerDefinitionState.CHECKING -> "Serverの定義XML: 確認中…"
@@ -94,7 +94,8 @@ internal fun serverDefinitionText(s: ServerDefinitionStatus): String = when (s.s
     ServerDefinitionState.REFUSED -> "Serverの定義XMLは使えません: ${s.detail ?: "形式が不正です"}"
     ServerDefinitionState.UNSUPPORTED_BY_SERVER -> "このServerは定義XMLの配信に対応していません（「定義XMLを選択」を使ってください）"
     ServerDefinitionState.NOT_AUTHORIZED -> "Serverに接続を拒否されました。ペアリングをやり直してください"
-    ServerDefinitionState.RETRYING -> "Serverの定義XMLを取り込めませんでした。あとで自動的に再試行します" + (s.detail?.let { "（$it）" } ?: "")
+    ServerDefinitionState.RETRYING -> (if (hasDefinition) "Serverの定義XMLを確認できませんでした。今の定義を使い続け、あとで自動的に再試行します"
+        else "Serverの定義XMLを取り込めませんでした。あとで自動的に再試行します") + (s.detail?.let { "（$it）" } ?: "")
 }
 
 private val SERVER_DEFINITION_PROBLEMS = setOf(ServerDefinitionState.NOT_REGISTERED, ServerDefinitionState.REFUSED,
@@ -170,7 +171,7 @@ fun VehicleSection(ui: VehicleUi, logging: Boolean, callbacks: VehicleCallbacks,
         }
         ui.definitionError?.let { Text("定義の読込に失敗しました（前の定義を使い続けます）: $it", color = MeterColors.Warn) }
         val server = ui.serverDefinition
-        Text(serverDefinitionText(server), color = if (server.state in SERVER_DEFINITION_PROBLEMS) MeterColors.Caution else MeterColors.Dim, fontSize = 14.sp)
+        Text(serverDefinitionText(server, hasDefinition = d != null), color = if (server.state in SERVER_DEFINITION_PROBLEMS) MeterColors.Caution else MeterColors.Dim, fontSize = 14.sp)
         if (server.state != ServerDefinitionState.NOT_PAIRED) {
             val working = server.state == ServerDefinitionState.CHECKING || server.state == ServerDefinitionState.DOWNLOADING
             Button(onClick = callbacks.onFetchServerDefinition, enabled = idle && !working) { Text("Serverから取り込む") }
