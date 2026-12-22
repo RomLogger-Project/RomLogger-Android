@@ -38,13 +38,22 @@ object SyncScheduler {
      * stops (S3-C finding 3) so leftovers do not wait for the 15 min periodic job; when
      * offline the network constraint holds it until connectivity returns.
      */
-    fun requestNow(context: Context) {
+    fun requestNow(context: Context) = enqueue(context, ExistingWorkPolicy.KEEP)
+
+    /**
+     * S11: after a registration or definition change. REPLACE, because a drain that is already running
+     * may have passed the changed state and one waiting in its retry backoff (up to minutes) belongs to
+     * the old state. An interrupted cycle loses nothing: only confirmed records are marked as sent.
+     */
+    fun requestAfterChange(context: Context) = enqueue(context, ExistingWorkPolicy.REPLACE)
+
+    private fun enqueue(context: Context, policy: ExistingWorkPolicy) {
         val req = OneTimeWorkRequestBuilder<SyncWorker>()
             .addTag(ONE_TIME_TAG)
             .setConstraints(connected)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .build()
         WorkManager.getInstance(context.applicationContext)
-            .enqueueUniqueWork(ONE_TIME_WORK, ExistingWorkPolicy.KEEP, req)
+            .enqueueUniqueWork(ONE_TIME_WORK, policy, req)
     }
 }

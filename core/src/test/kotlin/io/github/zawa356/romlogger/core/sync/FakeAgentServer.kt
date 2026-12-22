@@ -65,6 +65,9 @@ class FakeAgentServer(
     val requests = ArrayList<Pair<String, JsonObject?>>() // path -> parsed body
     /** Every Authorization header received, in order (also for rejected requests). */
     val authHeaders = ArrayList<String?>()
+    /** snapshot_id -> body as stored; [capabilityRequests] also counts failed attempts. */
+    val capabilities = LinkedHashMap<String, JsonObject>()
+    var capabilityRequests = 0
     val statusReports = ArrayList<JsonObject>()
     /** Record IDs rejected with 422 and no details (forces bisection). */
     val opaqueRejectIds = HashSet<String>()
@@ -94,6 +97,7 @@ class FakeAgentServer(
         val bodyText = req.body.readUtf8()
         val parsed = try { Json.parseToJsonElement(bodyText) as? JsonObject } catch (e: Exception) { null }
         requests += path to parsed
+        if (path.startsWith("$API_PREFIX/capability-snapshots/")) capabilityRequests++
         authHeaders += req.getHeader("Authorization")
 
         val fault = (if (isBatch) batchFaults.removeFirstOrNull() else null) ?: faults.removeFirstOrNull()
@@ -114,6 +118,8 @@ class FakeAgentServer(
         val resp = when {
             req.method == "PUT" && path.startsWith("$API_PREFIX/profile-revisions/") ->
                 putProfile(path.substringAfterLast('/'), parsed)
+            req.method == "PUT" && path.startsWith("$API_PREFIX/capability-snapshots/") ->
+                putCapability(path.substringAfterLast('/'), parsed)
             req.method == "POST" && isBatch -> postBatch(parsed, bodyText, fault)
             req.method == "POST" && path == "$API_PREFIX/status" -> postStatus(parsed)
             else -> error(404, "NOT_FOUND", "no route")
@@ -159,6 +165,25 @@ class FakeAgentServer(
             existing == null -> { profiles[id] = p; json(201, """{"status":"registered","profile_revision_id":"$id"}""") }
             existing == p -> json(200, """{"status":"already_registered","profile_revision_id":"$id"}""")
             else -> error(409, "PROFILE_REVISION_CONFLICT", "Profile ID has different content")
+        }
+    }
+
+    /** Server 035fa7a `register_capability`: immutable per snapshot_id, same content is idempotent. */
+    private fun putCapability(id: String, p: JsonObject): MockResponse {
+        schemaIssues(p, CAPABILITY_KEYS, CAPABILITY_REQUIRED, "body")?.let { return it }
+        scope(p)?.let { return it }
+        val params = (p["parameters"] as? JsonArray)?.map { it as JsonObject } ?: return invalid(listOf("body", "parameters"))
+        params.forEachIndexed { i, o ->
+            schemaIssues(o, CAPABILITY_PARAM_KEYS, CAPABILITY_PARAM_KEYS - "evidence", "body.parameters.$i")?.let { return it }
+            if (str(o, "availability") !in CAPABILITY_STATES) return invalid(listOf("body", "parameters", "$i", "availability"))
+        }
+        val names = params.map { str(it, "parameter_id") }
+        if (names.size != names.toSet().size) return error(422, "DUPLICATE_PARAMETER", "Capability parameter repeated")
+        val old = capabilities[id]
+        return when {
+            old == null -> { capabilities[id] = p; json(201, """{"status":"registered"}""") }
+            old == p -> json(200, """{"status":"already_registered"}""")
+            else -> error(409, "CAPABILITY_SNAPSHOT_CONFLICT", "different content")
         }
     }
 
@@ -370,6 +395,10 @@ class FakeAgentServer(
             "gnss.horizontal_accuracy" to Triple(0.0, INF, true), "gnss.vertical_accuracy" to Triple(0.0, INF, true),
             "gnss.speed_accuracy" to Triple(0.0, INF, true), "gnss.bearing_accuracy" to Triple(0.0, 360.0, true),
         )
+        val CAPABILITY_REQUIRED = setOf("protocol_version", "device_id", "vehicle_id", "logger_version", "definition_fingerprint", "observed_at", "parameters")
+        val CAPABILITY_KEYS = CAPABILITY_REQUIRED + "ecu_identity"
+        val CAPABILITY_PARAM_KEYS = setOf("parameter_id", "name", "unit", "availability", "evidence")
+        val CAPABILITY_STATES = setOf("defined", "possibly_supported", "verified_readable", "unsupported", "unknown")
         val PARAM_KEYS = setOf("parameter_id", "name", "unit")
         val BATCH_KEYS = setOf("protocol_version", "batch_id", "device_id", "vehicle_id", "run_id", "records")
         val OBS_KEYS = setOf("kind", "record_id", "segment_id", "captured_at", "source_kind", "sequence", "profile_revision_id", "values")
