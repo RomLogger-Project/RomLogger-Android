@@ -23,12 +23,13 @@
 #      referenced only from core/src/main, core/src/test, app/src/fieldTest (+ testFieldTest) and
 #      (S6) app/src/product (+ testDaily). app/src/main, debug, standard, release, test, androidTest
 #      must not mention them.
-#   3. VariantPolicy constants: src/standard = true/true/false/false/false, src/fieldTest = true/false/true/true/true,
-#      (S6) src/product = true/true/true/true/true (daily: the USB auto-start user switch defaults OFF in
+#   3. VariantPolicy constants: src/standard = true/true/false/false/false/false, src/fieldTest = true/false/true/true/true/false,
+#      (S6) src/product = true/true/true/false/true/true (daily: the USB auto-start user switch defaults OFF in
 #      RuntimePrefs via BuildConfig.DAILY_VEHICLE; checked below)
 #      (SERVER_SYNC_ALLOWED / USB_AUTO_START_ALLOWED / FIELD_VEHICLE_PATH / REMOTE_TEST_SESSION_ALLOWED /
-#      REMOTE_CONTRACT_M3), each const val. The Server needs the owner's enrollment; remote changes need
-#      the owner's on-device test session (S5).
+#      REMOTE_CONTRACT_M3 / REMOTE_PERSISTENT_PERMISSION_ALLOWED), each const val. The Server needs the
+#      owner's enrollment; remote changes need the owner's on-device test session (fieldTest, S5) or
+#      stored device permission, default OFF (product, S10).
 #   4. (integrated) every field symbol is declared in core/src/main, FieldTestActivity exists in
 #      app/src/fieldTest, and app/src/fieldTest/AndroidManifest.xml exists.
 #   5. fieldTest sources do not reference the debug-only bench probe (OpenPortProbe) nor the
@@ -82,15 +83,15 @@ check_policy() { # <file> <server> <usbauto> <field>
   local f="$root/$1"
   if [ ! -f "$f" ]; then fails+=("VariantPolicy missing: $1"); return; fi
   local k v
-  for kvp in "SERVER_SYNC_ALLOWED=$2" "USB_AUTO_START_ALLOWED=$3" "FIELD_VEHICLE_PATH=$4" "REMOTE_TEST_SESSION_ALLOWED=$5" "REMOTE_CONTRACT_M3=$6"; do
+  for kvp in "SERVER_SYNC_ALLOWED=$2" "USB_AUTO_START_ALLOWED=$3" "FIELD_VEHICLE_PATH=$4" "REMOTE_TEST_SESSION_ALLOWED=$5" "REMOTE_CONTRACT_M3=$6" "REMOTE_PERSISTENT_PERMISSION_ALLOWED=$7"; do
     k=${kvp%=*}; v=${kvp#*=}
     grep -qE "^\s*const\s+val\s+$k\s*(:\s*Boolean)?\s*=\s*$v\s*$" "$f" \
       || fails+=("$1: expected 'const val $k = $v'")
   done
 }
-check_policy app/src/standard/kotlin/io/github/zawa356/romlogger/variant/VariantPolicy.kt true true false false false
-check_policy app/src/fieldTest/kotlin/io/github/zawa356/romlogger/variant/VariantPolicy.kt true false true true true
-check_policy app/src/product/kotlin/io/github/zawa356/romlogger/variant/VariantPolicy.kt true true true true true
+check_policy app/src/standard/kotlin/io/github/zawa356/romlogger/variant/VariantPolicy.kt true true false false false false
+check_policy app/src/fieldTest/kotlin/io/github/zawa356/romlogger/variant/VariantPolicy.kt true false true true true false
+check_policy app/src/product/kotlin/io/github/zawa356/romlogger/variant/VariantPolicy.kt true true true false true true
 vp_count=$(grep -rlE '^\s*object\s+VariantPolicy\b' "$root/app/src" 2>/dev/null | wc -l)
 [ "$vp_count" -eq 3 ] || fails+=("expected exactly 3 VariantPolicy objects (standard, fieldTest, product), found $vp_count")
 # S6 daily: USB auto-start and GNSS upload default OFF, the flag is true only in release (S7) and daily.

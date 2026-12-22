@@ -65,6 +65,7 @@ class UsbAutoStartControllerTest {
             clock = { t.now },
             persistedStartedByUsb = persisted,
             persist = { persistedValues += it },
+            clearUserStop = { userStopped = false },
         )
         init { c.bind(usb, logger) }
     }
@@ -147,14 +148,83 @@ class UsbAutoStartControllerTest {
         h.userStopped = true
         h.logger.value = LoggerState.STOPPED; runCurrent() // user pressed stop
         h.usb.value = UsbAttachState.NONE; runCurrent()
-        h.t.advance(grace * 2)
+        h.t.advance(grace - 1)
         assertEquals(0, h.stops) // the run already ended
         h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
+        h.c.onAttachIntent(h.usb.value); runCurrent()
         assertEquals(1, h.starts) // glitch / re-plug does not restart after a user stop
         h.userStopped = false // manual start clears the flag
         h.usb.value = UsbAttachState.NONE; runCurrent()
         h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
         assertEquals(2, h.starts)
+    }
+
+    /** S10: the process often outlives the drive; yesterday's stop must not disable today's auto-start. */
+    @Test fun nextDriveStartsAgainAfterAUserStop() = runTest {
+        val h = Harness(this)
+        h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
+        h.logger.value = LoggerState.LOGGING; runCurrent()
+        h.userStopped = true
+        h.logger.value = LoggerState.STOPPED; runCurrent()
+        h.usb.value = UsbAttachState.NONE; runCurrent()
+        h.t.advance(grace)
+        h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
+        h.c.onAttachIntent(h.usb.value); runCurrent()
+        assertEquals(2, h.starts)
+        assertFalse("the new drive's run is not a stopped run for the remote gate", h.userStopped)
+        // Stopped again in the new drive: the same connection does not restart it.
+        h.logger.value = LoggerState.LOGGING; runCurrent()
+        h.userStopped = true
+        h.logger.value = LoggerState.STOPPED; runCurrent()
+        h.c.onAttachIntent(h.usb.value); runCurrent()
+        assertEquals(2, h.starts)
+    }
+
+    /** S10: a permission given late does not turn a short glitch into a new drive. */
+    @Test fun latePermissionAfterAGlitchDoesNotRestartAUserStoppedRun() = runTest {
+        val h = Harness(this)
+        h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
+        h.userStopped = true
+        h.usb.value = UsbAttachState.NONE; runCurrent()
+        h.t.advance(5_000)
+        h.usb.value = UsbAttachState.PERMISSION_PENDING; runCurrent()
+        h.t.advance(grace * 2)
+        h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
+        assertEquals(1, h.starts)
+    }
+
+    /** S10: head unit slept past the grace deadline: the next drive never joins the old run. */
+    @Test fun overdueStopEndsTheOldRunAndStartsANewOne() = runTest {
+        val h = Harness(this)
+        h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
+        h.logger.value = LoggerState.LOGGING; runCurrent()
+        h.usb.value = UsbAttachState.NONE; runCurrent()
+        h.t.now += 10 * 3_600_000L // asleep: neither timer fired
+        h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
+        h.c.onAttachIntent(h.usb.value); runCurrent()
+        assertEquals(1, h.stops)
+        assertEquals(2, h.starts)
+        h.logger.value = LoggerState.STOPPED; runCurrent()
+        h.logger.value = LoggerState.LOGGING; runCurrent()
+        assertEquals(UsbAutoStartStatus.RunningByUsb, h.c.status.value)
+        // The new run is still USB-owned: a detach ends it after the grace time.
+        h.usb.value = UsbAttachState.NONE; runCurrent()
+        h.t.advance(grace); runCurrent()
+        assertEquals(2, h.stops)
+    }
+
+    /** S10: an attach while our own stop is still in progress is not lost. */
+    @Test fun attachWhileTheGraceStopIsRunningStartsTheNextRun() = runTest {
+        val h = Harness(this)
+        h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
+        h.logger.value = LoggerState.LOGGING; runCurrent()
+        h.usb.value = UsbAttachState.NONE; runCurrent()
+        h.t.advance(grace); runCurrent()
+        assertEquals(1, h.stops)
+        h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent() // session still LOGGING
+        assertEquals(2, h.starts)
+        h.logger.value = LoggerState.STOPPED; runCurrent()
+        assertEquals(true, h.persistedValues.last())
     }
 
     @Test fun disabledOrDeniedNeverStarts() = runTest {

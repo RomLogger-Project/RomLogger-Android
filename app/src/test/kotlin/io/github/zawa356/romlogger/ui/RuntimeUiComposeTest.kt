@@ -94,6 +94,22 @@ class RuntimeUiComposeTest {
         compose.onNodeWithText("再起動すると前回保存された設定", substring = true).assertExists()
     }
 
+    @Test fun remotePermissionIsHiddenUnlessTheBuildOffersIt() {
+        compose.setContent { RomLoggerTheme { RuntimeSection(RuntimeUi(), RuntimeCallbacks()) } }
+        compose.onNodeWithText("遠隔からの計測変更を許可").assertDoesNotExist()
+    }
+
+    @Test fun remotePermissionSwitchForwardsTheChoice() {
+        val set = mutableListOf<Boolean>()
+        compose.setContent {
+            RomLoggerTheme { RemotePermissionSection(RuntimeUi(remotePermissionAvailable = true), RuntimeCallbacks(onSetRemotePermission = { set += it })) }
+        }
+        compose.onNodeWithText("遠隔からの計測変更を許可").assertExists()
+        compose.onNodeWithText("この記録で試験を開始").assertDoesNotExist()
+        compose.onNode(androidx.compose.ui.test.isToggleable()).performClick()
+        org.junit.Assert.assertEquals(listOf(true), set)
+    }
+
     @Test fun deviceSensorSwitchIsHiddenUnlessTheBuildAllowsIt() {
         compose.setContent { RomLoggerTheme { RuntimeSection(RuntimeUi(), RuntimeCallbacks()) } }
         compose.onNodeWithText("【debug】端末のGNSS/IMUを実測で記録").assertDoesNotExist()

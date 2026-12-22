@@ -99,7 +99,8 @@ data class MeasurementChip(val text: String, val caution: Boolean)
 
 /** Japanese status chips for the measurement configuration in effect. Pure; unit tested in :core. */
 object MeasurementStatusText {
-    fun chips(summary: RemotePlanSummary?, applied: List<AppliedParameter>, testSessionRemainingMs: Long?): List<MeasurementChip> {
+    fun chips(summary: RemotePlanSummary?, applied: List<AppliedParameter>, testSessionRemainingMs: Long?,
+              remotePermissionActive: Boolean = false, aiChangesSuspended: Boolean = false): List<MeasurementChip> {
         val out = ArrayList<MeasurementChip>()
         val activePlan = summary?.appliedPlanRevisionId?.takeIf { summary.appliedPlanActive }
         val unverified = summary?.unverifiedPlanRevisionId?.takeIf { activePlan == null }
@@ -122,6 +123,10 @@ object MeasurementStatusText {
             }
         }
         testSessionRemainingMs?.let { out += MeasurementChip("遠隔試験中 残り${(it + 59_999) / 60_000}分", true) }
+        if (remotePermissionActive) {
+            out += if (aiChangesSuspended) MeasurementChip("遠隔変更 停止中（Serverの停止指示）", true)
+                else MeasurementChip("遠隔変更 許可中", false)
+        }
         val missing = applied.count { it.status == AppliedValueStatus.MISSING || it.status == AppliedValueStatus.PREVIOUS_SEGMENT }
         val stale = applied.count { it.status == AppliedValueStatus.STALE }
         if (missing > 0) out += MeasurementChip("未取得 ${missing}/${applied.size}項目", true)

@@ -36,6 +36,9 @@ data class RuntimeUi(
     val deviceSensorMode: Boolean = false,
     /** S5: this build may offer the owner-enabled remote measurement test session. */
     val remoteTestAvailable: Boolean = false,
+    /** S10: this build offers the stored permission for remote measurement changes. */
+    val remotePermissionAvailable: Boolean = false,
+    val remotePermission: Boolean = false,
 )
 
 data class RuntimeCallbacks(
@@ -46,6 +49,8 @@ data class RuntimeCallbacks(
     val onSetDeviceSensorMode: (Boolean) -> Unit = {},
     /** S5: owner turns the remote measurement test session on (current run only) or off. */
     val onRemoteTestSession: (Boolean) -> Unit = {},
+    /** S10: owner allows remote measurement changes (stored) or turns them off. */
+    val onSetRemotePermission: (Boolean) -> Unit = {},
     /** S5: owner confirms `unknown` remote commands after checking the device (never re-executed). */
     val onAcknowledgeUnknown: () -> Unit = {},
 )
@@ -60,6 +65,7 @@ fun RuntimeSection(ui: RuntimeUi, callbacks: RuntimeCallbacks, modifier: Modifie
         PermissionSection(ui, callbacks)
         UsbAutoStartSection(ui, callbacks, showStatus = true)
         GnssUploadSection(ui, callbacks)
+        RemotePermissionSection(ui, callbacks)
         RemoteSessionSection(ui, callbacks, includeAcknowledge = true)
         DeviceSensorSection(ui, callbacks)
     }
@@ -99,7 +105,8 @@ fun UsbAutoStartSection(ui: RuntimeUi, callbacks: RuntimeCallbacks, showStatus: 
         Text(
             "アダプター接続とUSB許可で記録を開始し、自動開始した記録はアダプターが外れて" +
                 "${UsbAutoStartController.DEFAULT_DETACH_GRACE_MS / 1000}秒以内に戻らなければ停止します。" +
-                "手動で開始した記録は止めません。",
+                "手動で開始した記録は止めません。自動開始した記録は、エンジン始動前など ECU が応答しない間も最長約30分待って読み取りを始めます。" +
+                "停止ボタンで止めたときは、アダプターが${UsbAutoStartController.DEFAULT_DETACH_GRACE_MS / 1000}秒以上外れてから再び接続されるまで自動開始しません。",
             color = MeterColors.Dim, fontSize = 13.sp,
         )
         if (showStatus) UsbStatusLine(ui)
@@ -129,6 +136,26 @@ fun GnssUploadSection(ui: RuntimeUi, callbacks: RuntimeCallbacks) {
         )
         if (ui.gnssUploadPending) Text("切替を反映中…（通信中の送信の完了を待っています）", color = MeterColors.Caution)
         if (ui.gnssUploadFailed) Text(gnssUploadFailureText(ui.gnssUpload), color = MeterColors.Caution)
+    }
+}
+
+/** S10: stored owner permission for remote measurement changes (product builds). */
+@Composable
+fun RemotePermissionSection(ui: RuntimeUi, callbacks: RuntimeCallbacks) {
+    if (!ui.remotePermissionAvailable) return
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("遠隔からの計測変更を許可", color = MeterColors.Text, modifier = Modifier.weight(1f))
+            Switch(checked = ui.remotePermission, onCheckedChange = callbacks.onSetRemotePermission)
+        }
+        Text(
+            "ONにすると、記録中だけServerから計測計画（読み取り項目と周期だけ）を受け取り、記録を続けたまま切り替えます。" +
+                "設定は次の記録やアプリの再起動後も続き、OFFにすると新しい変更を受け取りません。" +
+                "Serverから記録を開始・再開することや、この設定をONにすることはできません。" +
+                "記録を停止すると変更も止まります。ECUを読み取れていない間は切り替えません。" +
+                "切替の直後にECUを読み取れなかった場合は、その記録のECU読取を停止します（位置と加速度の記録は続きます）。",
+            color = MeterColors.Dim, fontSize = 13.sp,
+        )
     }
 }
 

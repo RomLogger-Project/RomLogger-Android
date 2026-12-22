@@ -45,6 +45,21 @@ class ConnectionEvaluatorTest {
     private fun DiagnosticsInput.blockedIssue(): DiagIssue? = blocked()?.issue
     private fun DiagnosticsInput.vehicle(f: VehicleDiagFacts.() -> VehicleDiagFacts) = copy(vehicle = vehicle!!.f())
 
+    /** S10: an automatic run waiting for the engine is waiting, not failed; a manual or finished one is unchanged. */
+    @Test fun standbyOfAnAutomaticRunIsWaitingNotFailed() {
+        val lowVoltage = recording.copy(ecuStatus = SourceStatus.UNAVAILABLE, ecuValueSeen = false, ecuIssue = DiagIssue.ECU_RECONNECTING)
+            .vehicle { copy(adapterAccepted = false, adapterIssue = DiagIssue.ADAPTER_VOLTAGE_OUT_OF_RANGE) }
+        val standby = lowVoltage.vehicle { copy(standingBy = true) }
+        standby.check(DiagStageId.ADAPTER, DiagStatus.WAITING, DiagIssue.ECU_STANDBY)
+        standby.check(DiagStageId.ECU_FIRST_RESPONSE, DiagStatus.WAITING, DiagIssue.ECU_STANDBY)
+        lowVoltage.check(DiagStageId.ADAPTER, DiagStatus.FAILED, DiagIssue.ADAPTER_VOLTAGE_OUT_OF_RANGE)
+        standby.copy(loggerState = LoggerState.STOPPED).check(DiagStageId.ADAPTER, DiagStatus.FAILED, DiagIssue.ADAPTER_VOLTAGE_OUT_OF_RANGE)
+        // Another adapter fault keeps its own reason.
+        standby.vehicle { copy(adapterIssue = DiagIssue.ADAPTER_IDENTIFY_FAILED) }.check(DiagStageId.ADAPTER, DiagStatus.FAILED, DiagIssue.ADAPTER_IDENTIFY_FAILED)
+        // Unplugged: the USB stage names it.
+        standby.vehicle { copy(usb = UsbPresence.NONE) }.check(DiagStageId.USB_DETECTED, DiagStatus.FAILED, DiagIssue.USB_NO_DEVICE)
+    }
+
     // ---- every combination ---------------------------------------------------------------
 
     @Test fun invariantsHoldForEveryCombination() {

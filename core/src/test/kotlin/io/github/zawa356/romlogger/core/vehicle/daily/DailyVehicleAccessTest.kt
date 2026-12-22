@@ -187,6 +187,101 @@ class DailyVehicleAccessTest {
         assertEquals(1 + DailyVehicleLimits.MAX_CONSECUTIVE_RECONNECTS, probe.usbOpens)
     }
 
+    // ---- S10: automatic runs wait for the ECU ------------------------------------------------
+
+    private fun autoSource(scope: TestScope, f: DailyVehicleTransportFactory) =
+        SsmEcuSource(f, catalog, scope.backgroundScope, clock,
+            SsmEcuSourceConfig(maxConsecutiveFailedCycles = 3), Provenance.SYNTHETIC, reconnectDelay = f::nextReconnectDelayMs)
+
+    @Test fun automaticRunReadsTheEcuWhenTheEngineStartsMinutesAfterTheAttach() = runTest {
+        var ignition = false
+        val probe = Probe { if (ignition) vehicle() else FakeOpenPortDevice(clock, null).also { it.batteryMillivolts = 12_200 } }
+        val a = auth(RunStartTrigger.USB_ATTACH, auto = true)
+        val src = autoSource(this, DailyVehicleTransportFactory(a, clock) { probe.open() })
+        val got = mutableListOf<RawObservation>()
+        src.start(request) { got += it }
+        runCurrent(); advanceTimeBy(5 * 60_000); runCurrent()
+        assertTrue(got.isEmpty())
+        assertTrue(a.standingBy && a.mayReconnect)
+        assertFalse(SsmEcuSource.isFinal(src.state.value), src.state.value.detail)
+        ignition = true
+        advanceTimeBy(DailyVehicleLimits.STANDBY_RETRY_MS + 1_000); runCurrent()
+        assertEquals(SourceStatus.RUNNING, src.state.value.status)
+        assertTrue(got.isNotEmpty())
+        src.stop(); runCurrent()
+        assertTrue(probe.devices.all { it.closed })
+    }
+
+    @Test fun standbyOfAnAutomaticRunIsBoundedAndSlow() = runTest {
+        val probe = Probe { FakeOpenPortDevice(clock, null).also { it.batteryMillivolts = 12_200 } }
+        val a = auth(RunStartTrigger.USB_ATTACH, auto = true)
+        val src = autoSource(this, DailyVehicleTransportFactory(a, clock) { probe.open() })
+        src.start(request) { }
+        runCurrent(); advanceTimeBy(10 * 60_000); runCurrent()
+        assertTrue(probe.usbOpens in 10..1 + DailyVehicleLimits.MAX_CONSECUTIVE_RECONNECTS + 20, "${probe.usbOpens}")
+        advanceTimeBy(5L * 3_600_000); runCurrent()
+        assertEquals(1 + DailyVehicleLimits.MAX_CONSECUTIVE_RECONNECTS + DailyVehicleLimits.MAX_STANDBY_RETRIES, probe.usbOpens)
+        assertTrue(SsmEcuSource.isFinal(src.state.value), src.state.value.detail)
+        assertFalse(a.mayReconnect)
+    }
+
+    @Test fun lowVoltageWhileCrankingIsRetriedOnlyInAnAutomaticRunAndNeverOpensTheChannel() = runTest {
+        var mv = 9_000
+        val probe = Probe { vehicle(mv) }
+        val a = auth(RunStartTrigger.USB_ATTACH, auto = true)
+        val src = autoSource(this, DailyVehicleTransportFactory(a, clock) { probe.open() })
+        src.start(request) { }
+        runCurrent()
+        assertEquals(1, probe.usbOpens)
+        assertTrue(probe.devices.single().lines.none { it.startsWith("ato") || it.startsWith("att") })
+        mv = 13_800
+        advanceTimeBy(5_000); runCurrent()
+        assertEquals(SourceStatus.RUNNING, src.state.value.status)
+        src.stop(); runCurrent()
+        // Too high or unreadable stays final, also in an automatic run.
+        for (bad in listOf<Int?>(15_501, null)) assertFailsWith<VehicleSafetyRefusedException> {
+            DailyVehicleTransportFactory(auth(RunStartTrigger.USB_ATTACH, auto = true), clock) { vehicle(bad) }.open()
+        }
+    }
+
+    @Test fun reattachedAdapterResumesTheAutomaticRunWithoutSpendingTheBudgetWhileAbsent() = runTest {
+        var present = true
+        val probe = Probe { vehicle() }
+        val a = auth(RunStartTrigger.USB_ATTACH, auto = true)
+        val src = autoSource(this, DailyVehicleTransportFactory(a, clock, adapterPresent = { present }) { probe.open() })
+        src.start(request) { }
+        runCurrent(); advanceTimeBy(2_000); runCurrent()
+        assertEquals(SourceStatus.RUNNING, src.state.value.status)
+        present = false
+        probe.devices.single().disconnectAfterWrites = 0
+        advanceTimeBy(40_000); runCurrent()
+        assertEquals(1, probe.usbOpens, "nothing opened while the adapter is away")
+        assertTrue(a.totalReconnects <= 1)
+        present = true
+        advanceTimeBy(5_000); runCurrent()
+        assertEquals(SourceStatus.RUNNING, src.state.value.status)
+        access.endRun() // stop: never again, whatever is attached
+        src.stop(); runCurrent()
+        val opens = probe.usbOpens
+        advanceTimeBy(600_000); runCurrent()
+        assertEquals(opens, probe.usbOpens)
+    }
+
+    @Test fun spentPerRunCapLeavesOnlyTheSlowPaceInAnAutomaticRun() {
+        val a = auth(RunStartTrigger.USB_ATTACH, auto = true)
+        val f = DailyVehicleTransportFactory(a, clock) { vehicle() }
+        f.open().close()
+        repeat(DailyVehicleLimits.MAX_RECONNECTS_PER_RUN) {
+            assertTrue(f.nextReconnectDelayMs() <= 10_000)
+            val t = f.open()
+            clock.now += DailyVehicleLimits.STABLE_LINK_MS
+            t.close()
+        }
+        assertEquals(DailyVehicleLimits.STANDBY_RETRY_MS, f.nextReconnectDelayMs())
+        f.open().close()
+        assertEquals(DailyVehicleLimits.MAX_RECONNECTS_PER_RUN, a.totalReconnects)
+    }
+
     @Test fun stableLinkResetsTheConsecutiveCountButThePerRunCapHolds() {
         val a = auth()
         val f = DailyVehicleTransportFactory(a, clock) { vehicle() }

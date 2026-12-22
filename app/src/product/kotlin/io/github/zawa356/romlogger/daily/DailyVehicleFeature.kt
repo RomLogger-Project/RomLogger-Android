@@ -11,6 +11,7 @@ import io.github.zawa356.romlogger.core.acquisition.AcquisitionSource
 import io.github.zawa356.romlogger.core.acquisition.ObservationSink
 import io.github.zawa356.romlogger.core.acquisition.RunSequencer
 import io.github.zawa356.romlogger.core.acquisition.SourceBinding
+import io.github.zawa356.romlogger.core.acquisition.SourceState
 import io.github.zawa356.romlogger.core.acquisition.SourceStatus
 import io.github.zawa356.romlogger.core.config.profile.ProfileLimits
 import io.github.zawa356.romlogger.core.definitions.ParameterCatalog
@@ -143,6 +144,10 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         /** Review P1-1: first ECU value of this link (after open, init and post-init rebind/capacity). */
         val readiness = EcuLinkReadiness()
 
+        /** S10: automatic run whose source will still retry by itself in state [st]. */
+        fun keepsWaiting(st: SourceState): Boolean =
+            !stopped && auth?.automatic == true && auth.mayReconnect && !SsmEcuSource.isFinal(st)
+
         fun started() {
             synchronized(linkLock) { current = this }
             linkRunId = graph.session.snapshot.value.runId
@@ -241,15 +246,20 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                 }
                 val a = auth!!
                 val name = dev.deviceName
-                val opf = DailyVehicleTransportFactory(a, SystemClock, switchTicket = ticket) { openUsb(name) }
+                var openedName = name // S10: the re-attached adapter of the same run has a new name
+                val opf = DailyVehicleTransportFactory(a, SystemClock, switchTicket = ticket,
+                    adapterPresent = { openPort() != null }) { openUsb(name, a.automatic) { openedName = it } }
                 openPortFactory = opf
                 // S8: only notes how the open ended (diagnostics); result and exceptions are unchanged.
                 factory = VehicleTransportFactory {
                     try {
-                        opf.open().also { adapterOpen.last = AdapterResult(name, null) }
+                        opf.open().also { adapterOpen.last = AdapterResult(openedName, null) }
                     } catch (e: Exception) {
-                        adapterIssueOfOpenFailure(e is VehicleSafetyRefusedException, opf.lastFailedStep, opf.lastFirmware)
-                            ?.let { adapterOpen.last = AdapterResult(name, it) }
+                        // S10: waiting for a detached adapter says nothing about the adapter.
+                        if (openPort() != null) {
+                            adapterIssueOfOpenFailure(e is VehicleSafetyRefusedException, opf.lastFailedStep, opf.lastFirmware)
+                                ?.let { adapterOpen.last = AdapterResult(openedName, it) }
+                        }
                         throw e
                     }
                 }
@@ -276,17 +286,20 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                     throw VehicleSafetyRefusedException(it)
                 }
                 b.addresses
-            })
+            },
+            reconnectDelay = openPortFactory?.takeIf { auth?.automatic == true }?.let { f -> f::nextReconnectDelayMs })
         val link = Link(ssm, openPortFactory, auth, adapterOpen)
         val tapped = LinkSource(link) { o -> onObservation(o) }
         val w = scope.launch {
             ssm.state.collect { st ->
                 if (link.stopped || current !== link) return@collect
                 val a = link.auth
+                // S10: an automatic run keeps waiting for the ECU (engine not started yet, ACC only).
+                val waiting = link.keepsWaiting(st)
                 // S8: the source retries these by itself (same classification as the diagnosis screen).
                 val retried = st.status == SourceStatus.ERROR &&
                     ecuIssueOf(st.status, st.detail).let { it == DiagIssue.ECU_INIT_FAILED || it == DiagIssue.ECU_NO_RESPONSE }
-                val line = when (st.status) {
+                val line = if (waiting && openPort() == null) "アダプター再接続待ち" else if (waiting && a!!.standingBy && st.status != SourceStatus.RUNNING) STANDBY_LINE else when (st.status) {
                     SourceStatus.RUNNING -> "読取中" + (if (provenance == Provenance.SYNTHETIC) "（合成）" else "")
                     SourceStatus.CONNECTING -> if ((a?.consecutiveReconnects ?: 0) > 0)
                         "再接続 ${a!!.consecutiveReconnects}/${DailyVehicleLimits.MAX_CONSECUTIVE_RECONNECTS}" else "接続中"
@@ -296,7 +309,8 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                     else -> st.status.name
                 }
                 _ui.update { it.copy(linkLine = line) }
-                if (st.status == SourceStatus.ERROR && !retried) {
+                if (st.status == SourceStatus.RUNNING && a?.automatic == true) _ui.update { it.copy(message = null) }
+                if (st.status == SourceStatus.ERROR && !waiting && !retried) {
                     // ECU stops; GNSS/IMU keep recording (their own channel). No restart from here.
                     _ui.update { it.copy(message = "ECU の読取を停止しました（GNSS/IMU の記録は継続）。再開は記録を停止してから開始し直してください") }
                 }
@@ -444,13 +458,22 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     }
 
     override fun onUsbDetached() {
-        access.endRun()
+        // S10: a USB-started run is kept for the detach grace time (UsbAutoStartController ends it after
+        // that), so its ECU link must be able to come back with the adapter. Other runs: final, as before.
+        val keep = graph.runtimePrefs.usbStartedRun && access.current?.automatic == true
+        if (!keep) access.endRun()
+        val resumes = keep && current?.let { l ->
+            !l.stopped && l.auth?.mayReconnect == true && !SsmEcuSource.isFinal(l.ssm.state.value)
+        } == true
         checkedDevice = null; checkedFirmware = null; checkedMillivolts = null
         // Same lock as endRunState, which hands the open result of the run over to checkedAdapter.
         synchronized(linkLock) { checkedAdapter = null; current?.adapterOpen?.last = null }
         _ui.update {
             it.copy(adapterLine = "アダプターが外されました", adapterOk = false,
-                message = if (current != null && _ui.value.mode == VehicleSourceMode.OPENPORT) "アダプターが外されたため ECU の読取を停止しました" else it.message)
+                message = if (current != null && _ui.value.mode == VehicleSourceMode.OPENPORT)
+                    if (resumes) RESUME_MESSAGE
+                    else "アダプターが外されたため ECU の読取を停止しました"
+                else it.message)
         }
         scope.launch { refreshUi() }
     }
@@ -474,7 +497,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
             current = null; pendingTicket = null
         }
         linkRunId = null
-        _ui.update { it.copy(linkLine = "停止中") }
+        _ui.update { it.copy(linkLine = "停止中", message = it.message.takeIf { m -> m != RESUME_MESSAGE }) }
         scope.launch { refreshUi() }
     }
 
@@ -515,6 +538,8 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
             startRefused = refused != 0L && refused == graph.runSequencer.currentGeneration,
             reconnecting = link != null && !link.stopped && (link.auth?.consecutiveReconnects ?: 0) > 0 &&
                 (ecuStatus == SourceStatus.CONNECTING || ecuStatus == SourceStatus.UNAVAILABLE),
+            standingBy = link != null && link.keepsWaiting(link.ssm.state.value) &&
+                (link.auth?.standingBy == true || link.adapterOpen.last?.issue == DiagIssue.ADAPTER_VOLTAGE_OUT_OF_RANGE),
         )
     }
 
@@ -590,10 +615,17 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         usb?.deviceList?.values?.firstOrNull { UsbAdapterCatalog.classify(it.vendorId, it.productId) == VehicleAdapterKind.OPENPORT2 }
     }.getOrNull()
 
-    /** Opens the same OpenPort (by device name) for every open of the run; anything else is refused. */
-    private fun openUsb(deviceName: String): io.github.zawa356.romlogger.core.vehicle.openport.UsbBulkIo {
+    /**
+     * Opens the same OpenPort (by device name) for every open of the run; anything else is refused.
+     * S10: a re-attached adapter gets a new device name, so an automatic run ([reattachable]) accepts it
+     * under the new name; permission, firmware pin and pin 16 are checked again by the open path.
+     */
+    private fun openUsb(deviceName: String, reattachable: Boolean, onDevice: (String) -> Unit): io.github.zawa356.romlogger.core.vehicle.openport.UsbBulkIo {
         val mgr = usb ?: throw IOException("no USB")
-        val d = openPort()?.takeIf { it.deviceName == deviceName } ?: throw IOException("adapter gone")
+        val original = runCatching { mgr.deviceList[deviceName] }.getOrNull()
+            ?.takeIf { UsbAdapterCatalog.classify(it.vendorId, it.productId) == VehicleAdapterKind.OPENPORT2 }
+        val d = original ?: openPort()?.takeIf { reattachable } ?: throw IOException("adapter gone")
+        onDevice(d.deviceName)
         return AndroidUsbBulkIo.open(mgr, d)
     }
 
@@ -757,6 +789,8 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         const val PREFS = "daily_vehicle"
         const val KEY_MODE = "source_mode"
         const val KEY_ECU_SALT = "ecu_key_salt"
+        const val RESUME_MESSAGE = "アダプターが外れました。すぐに再接続すると ECU の読取を再開します"
+        const val STANDBY_LINE = "ECU 待機中（エンジン始動後に自動で読取）"
         const val RUN_LOCKED_DEFINITION = "記録中（開始・停止の処理中を含む）は定義ファイルを変更できません"
         const val RUN_LOCKED_ADAPTER = "記録中（開始・停止の処理中を含む）はアダプター確認できません"
     }

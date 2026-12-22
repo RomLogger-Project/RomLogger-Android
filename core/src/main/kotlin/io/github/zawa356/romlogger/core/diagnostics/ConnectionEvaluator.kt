@@ -82,6 +82,9 @@ object ConnectionEvaluator {
         return when {
             ecuReading(i, v) -> DiagStage(id, DiagStatus.OK)
             issue == DiagIssue.ADAPTER_CHECKING -> DiagStage(id, DiagStatus.WAITING, issue)
+            // S10: retried by itself while below the window (engine not running yet): not a failure. Too high is final.
+            issue == DiagIssue.ADAPTER_VOLTAGE_OUT_OF_RANGE && running(i) && v.standingBy ->
+                DiagStage(id, DiagStatus.WAITING, DiagIssue.ECU_STANDBY)
             issue != null && issue != DiagIssue.ADAPTER_NOT_CHECKED -> DiagStage(id, DiagStatus.FAILED, issue)
             v.adapterAccepted -> DiagStage(id, DiagStatus.OK)
             opening -> DiagStage(id, DiagStatus.WAITING, DiagIssue.ADAPTER_CHECKING)
@@ -106,6 +109,8 @@ object ConnectionEvaluator {
         val v = i.vehicle ?: return DiagStage(id, DiagStatus.NOT_APPLICABLE)
         if (!running(i)) return DiagStage(id, DiagStatus.NOT_RUN)
         val failed = DiagStage(id, DiagStatus.FAILED, i.ecuIssue ?: DiagIssue.ECU_LINK_ERROR)
+        if (v.standingBy && (i.ecuStatus == SourceStatus.CONNECTING || i.ecuStatus == SourceStatus.UNAVAILABLE ||
+                i.ecuStatus == SourceStatus.ERROR)) return DiagStage(id, DiagStatus.WAITING, DiagIssue.ECU_STANDBY)
         return when (i.ecuStatus) {
             // While STARTING the session has not published its sources yet: not known, not "no ECU".
             null ->

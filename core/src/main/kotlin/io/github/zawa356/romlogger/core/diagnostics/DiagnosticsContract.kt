@@ -36,7 +36,7 @@ enum class DiagIssue {
     // definition
     DEFINITION_MISSING, DEFINITION_SYNTHETIC_FOR_REAL_ECU, DEFINITION_REAL_FOR_SYNTHETIC_ECU, DEFINITION_ITEMS_UNREADABLE,
     // ECU
-    ECU_CONNECTING, ECU_RECONNECTING, ECU_INIT_FAILED, ECU_NO_RESPONSE, ECU_NO_VALUE_YET, ECU_PLAN_REFUSED,
+    ECU_CONNECTING, ECU_RECONNECTING, ECU_STANDBY, ECU_INIT_FAILED, ECU_NO_RESPONSE, ECU_NO_VALUE_YET, ECU_PLAN_REFUSED,
     ECU_LINK_REFUSED, ECU_LINK_ERROR, ECU_NOT_IN_PROFILE,
     // recording
     SAFETY_NOT_ACKNOWLEDGED, READY_TO_START, STARTING, WAITING_FIRST_RECORD, START_REFUSED, STORAGE_WRITE_FAILED,
@@ -75,6 +75,8 @@ data class VehicleDiagFacts(
     val startRefused: Boolean,
     /** Reconnect in progress in the current link. */
     val reconnecting: Boolean,
+    /** S10: an automatically started run keeps retrying (engine not started yet, low voltage while cranking). */
+    val standingBy: Boolean = false,
 )
 
 /** Everything the evaluator needs. [vehicle] null = build without the vehicle path. */
