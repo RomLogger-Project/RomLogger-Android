@@ -16,6 +16,7 @@ import io.github.zawa356.romlogger.core.definitions.StandardParameterCatalog
 import io.github.zawa356.romlogger.core.e2e.LiveAdmin.Companion.s
 import io.github.zawa356.romlogger.core.model.ChannelKind
 import io.github.zawa356.romlogger.core.model.ProfileRevision
+import io.github.zawa356.romlogger.core.remote.ActiveConfiguration
 import io.github.zawa356.romlogger.core.remote.CommandJournal
 import io.github.zawa356.romlogger.core.remote.CommandState
 import io.github.zawa356.romlogger.core.remote.DefaultLocalSafetyGate
@@ -31,7 +32,10 @@ import io.github.zawa356.romlogger.core.remote.RemoteFlags
 import io.github.zawa356.romlogger.core.remote.RemotePlanRuntime
 import io.github.zawa356.romlogger.core.remote.RemoteTestSession
 import io.github.zawa356.romlogger.core.remote.SuspendAiChangesHandler
+import io.github.zawa356.romlogger.core.remote.SwitchRecovery
 import io.github.zawa356.romlogger.core.spool.SqliteSpool
+import io.github.zawa356.romlogger.core.sync.AgentApiFactory
+import io.github.zawa356.romlogger.core.sync.ConnectionScopes
 import io.github.zawa356.romlogger.core.sync.MemTokenStore
 import io.github.zawa356.romlogger.core.sync.MutableClock
 import io.github.zawa356.romlogger.core.sync.OkHttpAgentApi
@@ -75,10 +79,14 @@ class LiveM3ContractE2ETest {
 
     private inner class Device(val admin: LiveAdmin, val dev: LiveAdmin.Device) {
         val clock = MutableClock(System.currentTimeMillis())
+        /** S13: false = no network (the assignment stays the same). */
+        @Volatile var online = true
         val settings = { AppSettings(serverBaseUrl = url, deviceId = dev.deviceId, vehicleId = dev.vehicleId) }
-        val api = OkHttpAgentApi({ url }, { dev.token })
+        val api = OkHttpAgentApi({ if (online) url else "http://127.0.0.1:9" }, { dev.token })
         val spool = SqliteSpool(JdbcSqlDriver(tmp("m3-spool").path).also { d -> closers += { d.close() } }, clock)
-        val engine = SyncEngine(spool, api, settings, MemTokenStore(dev.token), clock, UuidGenerator)
+        private val tokens = MemTokenStore(dev.token)
+        val engine = SyncEngine(spool, AgentApiFactory { api }, { ConnectionScopes.current(settings(), tokens, requireTokenBinding = false) },
+            clock, UuidGenerator, requireTokenBinding = false, requiredProfiles = { processor.profilesAwaitedByResults(it) })
         val ticker = ManualTicker(clock.now)
         val session = SessionManager(spool, clock, UuidGenerator, settings).also { s -> closers += { s.close() } }
         val factory = ProfileRevisionFactory(UuidGenerator, clock)
@@ -101,11 +109,12 @@ class LiveM3ContractE2ETest {
         }
 
         /** New journal handle = process restart. */
-        fun boot() {
+        fun boot(switchReadiness: ((MeasurementProfile) -> String?)? = null, recovery: SwitchRecovery? = null) {
             val journal = CommandJournal(JdbcSqlDriver(journalFile.path).also { d -> closers += { d.close() } }, clock)
             rt = RemotePlanRuntime(RemoteConfigFlags.PRODUCTION, testSession, journal, session, spool,
                 MeasurementPlanTranslator(StandardParameterCatalog), factory, { fp }, ::bindings,
-                { dev.deviceId to dev.vehicleId }, { false }, RemoteContractFeatures.M3)
+                { dev.deviceId to dev.vehicleId }, { false }, RemoteContractFeatures.M3,
+                switchReadiness = switchReadiness, recovery = recovery)
             val rf = RemoteFlags(journal)
             processor = RemoteCommandProcessor(api, journal, settings, clock, UuidGenerator,
                 mapOf(RemoteActions.SUSPEND_AI_CHANGES to SuspendAiChangesHandler(rf), RemoteActions.APPLY_MEASUREMENT_PLAN to rt.handler),
@@ -125,6 +134,9 @@ class LiveM3ContractE2ETest {
                 tick(500); drain()
             }
             return last
+        }
+        fun reportDeliveries(): List<String> = JdbcSqlDriver(journalFile.path).use { j ->
+            j.query("SELECT DISTINCT delivery FROM remote_reports", emptyList()) { it.string("delivery") }
         }
         fun settle() { repeat(6) { tick(1_000); drain(); processor.pollOnce() } }
     }
@@ -216,5 +228,48 @@ class LiveM3ContractE2ETest {
         assertEquals(CommandState.VERIFIED, ps.state, ps.reason)
         assertTrue(ms < 10_000, "suspend delivery took $ms ms")
         log("P1-2 suspend on approved plan E delivered while D still applied: ${ms} ms")
+    }
+
+    /** S13: the Server takes the result of a failed, undone switch after an outage, with remote changes turned off. */
+    @Test fun undoneSwitchIsReportedAfterAnOutageAndPermissionOff() {
+        assumeTrue("SKIP: needs ROMLOGGER_LIVE_SERVER_URL/_ADMIN_CMD and ROMLOGGER_LIVE_CONTRACT=m3",
+            !url.isNullOrBlank() && !adminCmd.isNullOrBlank() && System.getenv("ROMLOGGER_LIVE_CONTRACT") == "m3")
+        val admin = LiveAdmin(adminCmd!!, url!!)
+        val dev = admin.newDevice("S13 synthetic recovery vehicle")
+        admin.plan("simulated-device", "--device-id", dev.deviceId, "--on")
+        val d = Device(admin, dev)
+        var fail = true
+        d.boot(switchReadiness = { if (fail) { d.online = false; "ecu_init_failed" } else null }, recovery = object : SwitchRecovery {
+            override fun refusal(failure: String): String? = null
+            override fun bindings(previous: ActiveConfiguration) = d.bindings(previous.profile, previous.revision)
+            override fun awaitRestored(previous: ActiveConfiguration): String? = null
+        })
+        val std = BuiltInProfiles.byId(BuiltInProfiles.STANDARD)!!
+        val first = d.factory.create(std, d.fp)
+        d.session.start(first, d.bindings(std, first)); d.tick(2_000); d.drain()
+        assertEquals(201, admin.putCapabilities(dev, d.clock.now))
+        d.testSession.enableByOwner()
+        val p = admin.draftAndApprove(dev.vehicleId, "S13: undone switch", "ecu.engine_speed:5", "ecu.boost:5")
+        admin.issue(p, dev.deviceId)
+        val r = assertIs<PollOutcome.Processed>(d.pollUntilProcessed())
+        assertEquals(CommandState.FAILED to "verification_failed:ecu_init_failed;previous_restored", r.state to r.reason)
+        assertEquals(first.profileRevisionId, d.session.snapshot.value.profileRevisionId)
+        assertEquals("received", stage(admin.stages(p), "application"), "the outage began during the switch")
+        repeat(25) { d.processor.pollOnce() }
+        d.testSession.end()
+        d.online = true
+        d.settle()
+        assertEquals("failed", stage(admin.stages(p), "application"))
+        assertTrue("previous_restored" in admin.show(p).toString(), "the Server keeps the reason")
+        assertTrue(!d.processor.hasPendingResults())
+        assertEquals(listOf("SENT"), d.reportDeliveries(), "the profile that read nothing was registered, no report was given up")
+        // The device is settled again: a later request is delivered and verified.
+        fail = false
+        d.testSession.enableByOwner()
+        val next = admin.draftAndApprove(dev.vehicleId, "S13: next change", "ecu.engine_speed:5", "ecu.throttle:5")
+        admin.issue(next, dev.deviceId)
+        val rn = assertIs<PollOutcome.Processed>(d.pollUntilProcessed())
+        assertEquals(CommandState.VERIFIED, rn.state, rn.reason)
+        log("S13 undone switch: failed;previous_restored delivered while OFF, next change verified")
     }
 }
