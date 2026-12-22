@@ -110,6 +110,11 @@ enum class RunEnd {
     WRITE_FAILURE,
     /** No end was stored (process death / power loss). */
     INTERRUPTED,
+    /**
+     * An end time is stored but the closing record is gone (deleted after ACK, or the storage failed so
+     * badly that not even the failure could be recorded): normal stop and write failure cannot be told apart.
+     */
+    UNKNOWN,
 }
 
 /** Counts of ONE run by sync state, all record kinds. */
