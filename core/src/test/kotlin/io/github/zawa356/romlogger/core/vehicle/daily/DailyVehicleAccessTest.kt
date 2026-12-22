@@ -306,6 +306,44 @@ class DailyVehicleAccessTest {
         assertEquals(opens, probe.usbOpens)
     }
 
+    /** Order seen on the vehicle (X270, 2026-12-22): key off, no answer; cranking, the adapter is gone 0.3 s and back as a new device. */
+    @Test fun keyOffThenUsbGlitchWhileCrankingResumesTheSameAutomaticRun() = runTest {
+        var usable = true // attached and permitted
+        val probe = Probe { vehicle() }
+        val a = auth(RunStartTrigger.USB_ATTACH, auto = true)
+        val f = DailyVehicleTransportFactory(a, clock, adapterPresent = { usable }) { probe.open() }
+        val src = autoSource(this, f)
+        val got = mutableListOf<RawObservation>()
+        src.start(request) { got += it }
+        runCurrent(); advanceTimeBy(2_000); runCurrent()
+        assertEquals(SourceStatus.RUNNING, src.state.value.status)
+
+        val old = probe.devices.single()
+        old.ecuGivesUpAfterMs = 0.0 // sending works, the ECU is off
+        advanceTimeBy(5_000); runCurrent()
+        assertTrue(old.closed, "init is tried again on a fresh link")
+        assertTrue(probe.usbOpens > 1)
+        assertFalse(SsmEcuSource.isFinal(src.state.value), src.state.value.detail)
+
+        usable = false // gone, then back but the USB permission is still being asked for
+        probe.devices.last().disconnectAfterWrites = 0
+        advanceTimeBy(5_000); runCurrent()
+        val opens = probe.usbOpens
+        val used = a.totalReconnects
+        advanceTimeBy(30_000); runCurrent()
+        assertEquals(opens, probe.usbOpens)
+        assertEquals(used, a.totalReconnects)
+        assertTrue(probe.devices.all { it.closed && it.writesAfterUnplug == 0 }, "the old connection is closed and not written to")
+
+        usable = true
+        val before = got.count { it.values.isNotEmpty() }
+        advanceTimeBy(DailyVehicleLimits.STANDBY_RETRY_MS); runCurrent()
+        assertEquals(SourceStatus.RUNNING, src.state.value.status)
+        assertTrue(got.count { it.values.isNotEmpty() } > before)
+        src.stop(); runCurrent()
+        assertTrue(probe.devices.all { it.closed })
+    }
+
     @Test fun spentPerRunCapLeavesOnlyTheSlowPaceInAnAutomaticRun() {
         val a = auth(RunStartTrigger.USB_ATTACH, auto = true)
         val f = DailyVehicleTransportFactory(a, clock) { vehicle() }

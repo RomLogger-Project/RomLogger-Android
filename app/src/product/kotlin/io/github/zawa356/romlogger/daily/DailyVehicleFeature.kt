@@ -283,7 +283,8 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                 val name = dev.deviceName
                 var openedName = name // S10: the re-attached adapter of the same run has a new name
                 val opf = DailyVehicleTransportFactory(a, SystemClock, switchTicket = ticket,
-                    adapterPresent = { openPort() != null }) { openUsb(name, a.automatic) { openedName = it } }
+                    // Re-attached but not permitted yet: wait like for an absent adapter, spend no reconnect.
+                    adapterPresent = { openPort()?.let { usb?.hasPermission(it) } == true }) { openUsb(name, a.automatic) { openedName = it } }
                 openPortFactory = opf
                 // S8: only notes how the open ended (diagnostics); result and exceptions are unchanged.
                 factory = VehicleTransportFactory {

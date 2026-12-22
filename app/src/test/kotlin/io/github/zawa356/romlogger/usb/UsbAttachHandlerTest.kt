@@ -104,6 +104,28 @@ class UsbAttachHandlerTest {
         assertEquals(UsbAttachState.PERMISSION_PENDING, h.state.value)
     }
 
+    @Test fun lateDetachOfTheOldNameDoesNotHideTheReattachedAdapter() {
+        val h = UsbAttachHandler(ctx)
+        h.onDeviceAttached(key, true, "old") {}
+        h.onDeviceAttached(key, true, "new") {}
+        h.onDetached(key, "old")
+        assertEquals(UsbAttachState.ATTACHED_UNSUPPORTED, h.state.value)
+        h.onDetached(key, "new")
+        assertEquals(UsbAttachState.NONE, h.state.value)
+    }
+
+    @Test fun reattachedAdapterIsAskedForAgainAndTheOldAnswerIsIgnored() {
+        val h = UsbAttachHandler(ctx)
+        var requested = 0
+        h.onDeviceAttached(key, false, "old") { requested++ }
+        h.onDeviceAttached(key, false, "new") { requested++ }
+        assertEquals(2, requested)
+        h.onPermissionResult(key, granted = false, name = "old")
+        assertEquals(UsbAttachState.PERMISSION_PENDING, h.state.value)
+        h.onPermissionResult(key, granted = true, name = "new")
+        assertEquals(UsbAttachState.ATTACHED_UNSUPPORTED, h.state.value)
+    }
+
     @Test fun systemDetachBroadcastIsReceivedWithoutActivity() {
         val h = UsbAttachHandler(ctx)
         h.onDeviceAttached(key, true) {}
