@@ -467,6 +467,24 @@ class DailySyntheticE2ETest {
         assertSwitchFailsSafely(rt, p, setOf(R.NO_RESPONSE, R.NO_VALUE), "no_response")
     }
 
+    /** Review (ae73b7f): the same plan re-sent after a failed link is not verified from the revision ID alone. */
+    @Test fun samePlanResentAfterAFailedLinkIsNotVerified() {
+        val (rt, p) = readyRemoteRun()
+        nextEcu = { it.silentWhen = { true } }
+        val l = lease(ecuIds.take(4).map { ecuParam(it, 2.0) })
+        commands.queue += l
+        val first = assertIs<PollOutcome.Processed>(p.pollOnce())
+        assertEquals(CommandState.FAILED, first.state, first.reason)
+        val again = l.copy(commandId = UUID.randomUUID().toString(), taskId = UUID.randomUUID().toString())
+        commands.queue += again
+        val second = p.pollOnce()
+        if (second is PollOutcome.Processed) {
+            assertNotEquals(CommandState.VERIFIED, second.state, "re-sent plan with a stopped ECU link: ${second.reason}")
+        }
+        assertEquals(null, rt.handler.currentAppliedPlan(), "plan never persisted as applied")
+        session.stop(); access.endRun()
+    }
+
     @Test fun localStopDuringTheReadinessWaitWins() {
         val (rt, p) = readyRemoteRun()
         nextEcu = { e -> e.silentWhen = { f -> f.size > 4 && (f[4].toInt() and 0xFF) == readCmd } }

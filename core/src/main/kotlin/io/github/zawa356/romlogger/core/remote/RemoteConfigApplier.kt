@@ -187,7 +187,13 @@ class ApplyMeasurementPlanHandler(
                 switchedProfiles[lease.commandId] = a.profile
                 HandlerResult.Ok
             }
-            is RemoteApplyResult.MeasurementUnchanged -> { targets[lease.commandId] = r.profileRevisionId; HandlerResult.Ok }
+            is RemoteApplyResult.MeasurementUnchanged -> {
+                targets[lease.commandId] = r.profileRevisionId
+                // Review: an unchanged revision (e.g. the same plan re-sent after its link failed)
+                // must pass the same readiness check; it is never verified from the revision ID alone.
+                switchedProfiles[lease.commandId] = a.profile
+                HandlerResult.Ok
+            }
             is RemoteApplyResult.Rejected -> HandlerResult.Failed(r.code)
             is RemoteApplyResult.Failed -> HandlerResult.Failed(r.code)
             is RemoteApplyResult.DisplayApplied -> HandlerResult.Failed("unexpected_result")

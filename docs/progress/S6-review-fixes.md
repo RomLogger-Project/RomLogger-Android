@@ -28,6 +28,9 @@ fieldTest（#63）の経路は変更していない（`vehicle == null` の buil
 | init 後の容量超過（rebind 拒否） | PASS: FAILED `ecu_not_ready:plan_refused_after_init` | 17 ms |
 | 無応答（init は応答、読取が無応答） | PASS: FAILED `ecu_not_ready:ecu_no_response` | 3.3 s |
 | 待機中のローカル停止 | PASS: FAILED `ecu_not_ready:stopped_before_ready`（または `profile_not_active`）、< 4 s、STOPPED、リンクなし | 0.7 s |
+| 失敗後に同じ planRevisionId を再送（`MeasurementUnchanged` 経路） | PASS: VERIFIED にならず applied-plan も null（追加修正、下記） | — |
+
+- 追加修正（独立レビュー 2 回目、ae73b7f 対象）: `apply()` の `MeasurementUnchanged` 分岐が `switchedProfiles` に記録していなかったため、FAILED の後に同じプランが再送されると `verify` が readiness 確認を飛ばして VERIFIED になっていた。`MeasurementUnchanged` でも `switchedProfiles[commandId]` を記録し、verify で必ず readiness を確認するよう修正。試験 `samePlanResentAfterAFailedLinkIsNotVerified` は修正前に FAIL（Actual: VERIFIED）、修正後 PASS を確認。
 
 ## P1-2 記録開始と停止の競合で停止後に実 ECU 開始が残り得た
 
