@@ -1,6 +1,6 @@
 # RomLogger Android のインストール・更新・リリース
 
-正式版は `io.github.zawa356.romlogger`（表示名 RomLogger）。GitHub Releases の `RomLogger-vX.Y.Z.apk` を端末へ直接入れる。署名鍵の保管と復旧は [signing-key.md](signing-key.md)。
+正式版は `io.github.zawa356.romlogger`（表示名 RomLogger）。GitHub Releases の `RomLogger-vX.Y.Z.apk` を端末へ直接入れる。正式版の前に試す版（RC、`RomLogger-vX.Y.Z-rc.N.apk`）は**同じ ID・同じ署名**なので、RC → 次の RC → 正式版と上書きで更新でき、データは残る。以下の `X.Y.Z` は RC では `X.Y.Z-rc.N` と読み替える。RC は Releases に「Pre-release」と表示される（Latest にはならない）。下書きの間はオーナーだけが見られる。署名鍵の保管と復旧は [signing-key.md](signing-key.md)。
 
 ## 1. 初めて入れる
 
@@ -17,7 +17,7 @@
 - **アンインストールしない。** 未送信の記録、登録、定義XMLが消える。
 - 記録を停止してから更新する。
 - 「アプリがインストールされていません」「パッケージが競合」（`INSTALL_FAILED_UPDATE_INCOMPATIBLE`）は署名が違う APK。入れ直そうとして既存アプリを消さず、APK の入手元と証明書を確認する。`INSTALL_FAILED_VERSION_DOWNGRADE` は古い版を入れようとしている。
-- 不具合時に古い版へ戻す場合も上書きはできない。修正版を新しい versionCode で出す。
+- 不具合時に古い版へ戻す場合も上書きはできない。修正版を新しい versionCode で出す。RC から前の RC へ、正式版から RC へも戻せない。
 
 ## 3. 旧アプリからの初回移行
 
@@ -41,24 +41,40 @@
 
 `app/build.gradle.kts` の 2 つの値だけを変える。
 
-- `productVersion`: `X.Y.Z`。タグ `vX.Y.Z`、APK 名と一致する。
-- `productVersionCode`: 端末に渡した APK ごとに必ず増やす（初版は 100）。同じ版の候補を差し替えるときも増やす。
+- `productVersion`: RC は `X.Y.Z-rc.N`（N は 1 から）、正式版は `X.Y.Z`。タグ `v…`、APK 名と一致する。
+- `productVersionCode`: 端末に渡した APK ごとに必ず増やす（最初の RC は 100）。RC と正式版で通し番号にし、版が変わっても戻さない。
+
+例（RC の回数は決めない。正式版は最後の RC より大きい値にする）:
+
+| 配布 | productVersion | productVersionCode | リリースノート |
+| --- | --- | --- | --- |
+| 最初の RC | `0.1.0-rc.1` | 100 | `notes/v0.1.0-rc.1.md` |
+| 次の RC | `0.1.0-rc.2` | 101 | `notes/v0.1.0-rc.2.md` |
+| 正式版 | `0.1.0` | 最後の RC + 1 | `notes/v0.1.0.md` |
+
+**版を上げるとき**（S8・S10 などの変更を次の RC に入れるとき、RC から正式版へ進むとき）は、入れたい変更をすべて main に統合してから、上の 2 つの値とリリースノートだけを変える PR を出して main に統合し、§5 を行う。
+
+- まだタグを付けていない版なら、変更を追加しても版は上げなくてよい。
+- **タグを付けた RC は使い直さない。** 失敗・差し替えのときも、RC 番号と versionCode の両方を上げて次の RC を出す。例外は、下書きができる前に workflow が止まり、main を変えずに直せた場合（設定漏れ、通信エラーなど）で、同じタグのまま再実行してよい。
+- release workflow は、他のリリースタグすべてより versionCode が大きくないと止まる。消したタグの versionCode は確認できないので、RC のタグは消さない。
 
 ## 5. リリース手順（オーナー）
 
 初回だけ、先に [signing-key.md](signing-key.md) のバックアップと下の「初回設定」を済ませる。
 
 1. 対象の変更が main に統合され、main の `android` workflow が成功していることを確認する。`daily-emulator-smoke` の Summary で「Release in-place update」が NOT RUN でなく、FAIL 0 件であることも見る（エミュレーターが起動しないと、試験なしでも緑になる）。
-2. `docs/release/notes/vX.Y.Z.md` を main に用意する。
+2. §4 のとおり版と `docs/release/notes/vX.Y.Z.md` が main にあることを確認する。
 3. main のそのコミットにタグを付ける: `git tag vX.Y.Z <sha> && git push origin vX.Y.Z`。
 4. Actions > **release** > Run workflow（branch: main、tag: `vX.Y.Z`）。
 5. `build` の成功後、`sign` が承認待ちになる。`build` の SHA・版・versionCode と、そのコミットの `release.yml`・`scripts/release/` がレビュー済みの内容であることを確認して承認する。
-6. Releases に**下書き**ができる。APK・`.sha256`・facts を確認し、実機受入に使う。
-7. 受入に合格したら、同じ下書きを Publish する。別の APK に差し替えない。
-   - **Publish 前のやり直し:** 下書きとタグの両方を消し（`git push origin :vX.Y.Z`）、`productVersionCode` を上げた変更を main に統合して、手順 3 からやり直す。古いタグのまま再実行しない（同じ versionCode の別 APK ができる）。
+6. Releases に**下書き**ができる（RC は Pre-release 付き、正式版は通常の Release）。APK・`.sha256`・facts を確認し、実機受入に使う。
+7. RC は、GitHub にログインして下書きから APK を取得し、そのまま端末に入れて試せる。Publish は任意で、するときは「Set as a pre-release」が ON のままであることを確認する。
+8. 正式版は、受入に合格したら同じ下書きを Publish する。別の APK に差し替えない。
+   - **RC のやり直し:** タグは残し、§4 のとおり次の RC 番号と versionCode で出す。不要な下書きは消してよい。
+   - **正式版の Publish 前のやり直し:** 下書きとタグの両方を消し（`git push origin :vX.Y.Z`）、`productVersionCode` を上げた変更を main に統合して、手順 1 からやり直す。古いタグのまま再実行しない（同じ versionCode の別 APK ができる）。
    - **Publish 後:** タグも APK も変えない。次の版を出す。
 
-workflow は次のどれかで止まる: main 以外からの起動、main に無いタグ、main の CI 未成功、main の保護不足、版とタグの不一致、`android-release` の保護不足、証明書の不一致、同じタグの Release が既にある。
+workflow は次のどれかで止まる: main 以外からの起動、main に無いタグ、main の CI 未成功、main の保護不足、版とタグの不一致、versionCode が増えていない、`android-release` の保護不足、証明書の不一致、同じタグの Release が既にある。
 
 ### 初回設定（1回だけ）
 
