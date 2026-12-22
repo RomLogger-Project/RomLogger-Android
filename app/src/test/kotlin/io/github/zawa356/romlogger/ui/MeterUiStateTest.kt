@@ -10,6 +10,7 @@ import io.github.zawa356.romlogger.core.config.display.Freshness
 import io.github.zawa356.romlogger.core.model.ChannelKind
 import io.github.zawa356.romlogger.core.model.ParamValue
 import io.github.zawa356.romlogger.core.model.Provenance
+import io.github.zawa356.romlogger.core.remote.MeasurementChip
 import io.github.zawa356.romlogger.core.spool.SpoolStats
 import io.github.zawa356.romlogger.core.sync.SyncPhase
 import io.github.zawa356.romlogger.core.sync.SyncStatus
@@ -70,6 +71,22 @@ class MeterUiStateTest {
         assertEquals("standard", holder.uiState.first().presetId)
     }
 
+    /** The app wires these inputs as polled flows, which run only while they are collected. */
+    @Test fun holderKeepsThePolledInputsRunning() = runTest {
+        val holder = MeterStateHolder(
+            backgroundScope, MutableStateFlow(MeterUiStateBuilder.emptySnapshot()), MutableStateFlow(preset),
+            spoolStats = pollingStateFlow(backgroundScope, 20) { SpoolStats(12, 1000, 3, 0, 0, null) },
+            measurement = pollingStateFlow(backgroundScope, 20) { listOf(MeasurementChip("表示変更を保留中（停車後に反映）", false)) },
+            profileName = pollingStateFlow(backgroundScope, 20) { "標準" },
+            runStartedAtMs = pollingStateFlow(backgroundScope, 20) { 1L },
+            periodMs = 20,
+        )
+        val s = holder.uiState.first { it.measurement.isNotEmpty() && it.sync.pendingRecords != null && it.profileName != null }
+        assertEquals("表示変更を保留中（停車後に反映）", s.measurement.single().text)
+        assertEquals(12L, s.sync.pendingRecords)
+        assertEquals("標準", s.profileName)
+    }
+
     @Test fun cautionsAndLastAckAgeAreShown() {
         val s = MeterUiStateBuilder.build(
             MeterUiStateBuilder.emptySnapshot(), null, SyncStatus(SyncPhase.IDLE, lastAckAtMs = 4_000), preset,
@@ -119,4 +136,23 @@ class SettingsFormTest {
         assertNull(SettingsForm.tokenError("dummy-token-for-tests"))
     }
 
+
+    @Test fun s6ElapsedOnlyWhileLoggingAndMissingReasons() {
+        val preset = BuiltInDisplayPresets.resolve("standard")
+        val snap = MeterUiStateBuilder.emptySnapshot().copy(
+            loggerState = LoggerState.LOGGING, runId = "r",
+            sources = mapOf(ChannelKind.ECU to SourceState(SourceStatus.ERROR), ChannelKind.GNSS to SourceState(SourceStatus.CONNECTING)),
+        )
+        val s = MeterUiStateBuilder.build(snap, null, null, preset, null, emptyList(), 10_000, profileName = "Standard", runStartedAtMs = 4_000)
+        assertEquals(6_000L, s.runElapsedMs)
+        assertEquals("Standard", s.profileName)
+        assertNull(s.vehicle)
+        val stopped = MeterUiStateBuilder.build(snap.copy(loggerState = LoggerState.STOPPED), null, null, preset, null, emptyList(), 10_000, runStartedAtMs = 4_000)
+        assertNull(stopped.runElapsedMs)
+        val rpm = s.widgets.first { it.parameterId == "ecu.engine_speed" }
+        assertEquals("欠測: ECUエラー", missingReason(rpm, s.sources, s.loggerState))
+        assertEquals("01:05", elapsedText(65_000))
+        assertEquals("1:00:01", elapsedText(3_601_000))
+        assertNull(channelOf("agent.x"))
+    }
 }

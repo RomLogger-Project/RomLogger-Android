@@ -5,9 +5,25 @@ RomLogger のAndroid車載クライアント用リポジトリ。車両の読み
 - Server: [RomRaiderServer](https://github.com/zawa356/RomRaiderServer)
 - Windows Agent: [RomRaider_agent](https://github.com/zawa356/RomRaider_agent)
 
+## インストールと更新
+
+正式版 `RomLogger-vX.Y.Z.apk` は GitHub Releases から配布する（初版 v0.1.0 は準備中で、まだ公開していない）。先に試験用の RC（`v0.1.0-rc.N`、同じ ID・署名で正式版へ上書き更新できる）を出す。導入・更新・旧アプリからの移行は [docs/release/README.md](docs/release/README.md)。更新は必ず上書きで行い、アンインストールしない（未送信の記録が消える）。
+
 ## 現在の状態
 
-初版の要件を合意済み（2026-12-20）。Sprint 1（夜間）で模擬入力によるクラウド統合とCI debug APKを作成（統合ブランチ `sprint/s1-android-overnight`、[進行台帳](docs/progress/S1.md)）。実機試験は未実施。
+| build | applicationId | 用途 |
+| --- | --- | --- |
+| release | `io.github.zawa356.romlogger` | 正式版。読み取り専用の ECU 経路、固定の製品鍵で署名 |
+| daily | `….daily` | S6 の日常利用候補。正式版の受入完了まで維持 |
+| fieldTest | `….fieldtest` | S4-B の初回停車試験用。同上 |
+| debug | `….debug` | 開発用。実車の経路なし |
+
+- Sprint 1〜6: main 統合済み（Server 結合、端末ペアリング、遠隔計測変更、実車試験 APK #63、日常利用候補 #65）。台帳 [S4-B](docs/progress/S4B-preflight.md)・[S6](docs/progress/S6.md)。
+- Sprint 7（正式 release・固定署名・配布準備、#67）: main 統合済み。台帳 [S7](docs/progress/S7.md)。
+- Sprint 9（RC の配布と上書き更新、#71）: 台帳 [S9](docs/progress/S9.md)。
+- Sprint 10（X10 での常用性・遠隔変更許可の保存、#70）: 台帳 [S10](docs/progress/S10.md)、X10 確認手順 [s10-x10-acceptance.md](docs/testing/s10-x10-acceptance.md)。
+- Sprint 13-E（遠隔変更の失敗からの復帰、結果の保持・再送）: 台帳 [S13-E](docs/progress/S13-E.md)。
+- 実車・X10 での受入は未実施。オーナーの明示指示と立会いが前提。
 
 ## 開発資料
 
@@ -16,5 +32,7 @@ RomLogger のAndroid車載クライアント用リポジトリ。車両の読み
 - [基本設計](docs/architecture.md) — 実装境界・契約・安全要件
 - [ロードマップ](docs/roadmap.md) — 工程と受入
 - [開発指示書](docs/instructions/README.md) — 個別作業の正本
+- [インストール・更新・リリース](docs/release/README.md)、[署名鍵](docs/release/signing-key.md)
+- [トラブルの記録](docs/troubleshooting/2026-12-22_rc1-vehicle-check.md) — rc.1 の実車確認で起きた症状・原因・調べ方
 
 公開リポジトリ。実車の識別情報、位置履歴、認証秘密、非公開ログは格納しない。ライセンスを決定するまで、外部OSSのソース取り込み・再配布を行わない。

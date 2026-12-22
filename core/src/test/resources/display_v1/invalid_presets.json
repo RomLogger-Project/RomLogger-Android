@@ -1,0 +1,577 @@
+[
+  {
+    "case": "unknown_schema_version",
+    "device_reason": "display_preset_invalid",
+    "preset": {
+      "schemaVersion": 2,
+      "presetId": "custom",
+      "version": 1,
+      "name": "過給圧の確認",
+      "widgets": [
+        {
+          "parameterId": "ecu.boost",
+          "label": "BOOST",
+          "unit": "kPa",
+          "style": "DIGITAL",
+          "min": -100,
+          "max": 150,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "ecu.engine_speed",
+          "label": "RPM",
+          "unit": "rpm",
+          "style": "DIGITAL",
+          "min": 0,
+          "max": 8000,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "gnss.speed",
+          "label": "GNSS速度",
+          "unit": "km/h",
+          "style": "DIGITAL",
+          "min": 0,
+          "max": 260,
+          "decimals": 0,
+          "staleAfterMs": 3000,
+          "scale": 3.6
+        }
+      ]
+    }
+  },
+  {
+    "case": "empty_widgets",
+    "device_reason": "display_preset_invalid",
+    "preset": {
+      "schemaVersion": 1,
+      "presetId": "custom",
+      "version": 1,
+      "name": "過給圧の確認",
+      "widgets": []
+    }
+  },
+  {
+    "case": "too_many_widgets",
+    "device_reason": "display_preset_invalid",
+    "preset": {
+      "schemaVersion": 1,
+      "presetId": "custom",
+      "version": 1,
+      "name": "過給圧の確認",
+      "widgets": [
+        {
+          "parameterId": "ecu.synthetic_0",
+          "label": "BOOST",
+          "unit": "kPa",
+          "style": "DIGITAL",
+          "min": -100,
+          "max": 150,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "ecu.synthetic_1",
+          "label": "BOOST",
+          "unit": "kPa",
+          "style": "DIGITAL",
+          "min": -100,
+          "max": 150,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "ecu.synthetic_2",
+          "label": "BOOST",
+          "unit": "kPa",
+          "style": "DIGITAL",
+          "min": -100,
+          "max": 150,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "ecu.synthetic_3",
+          "label": "BOOST",
+          "unit": "kPa",
+          "style": "DIGITAL",
+          "min": -100,
+          "max": 150,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "ecu.synthetic_4",
+          "label": "BOOST",
+          "unit": "kPa",
+          "style": "DIGITAL",
+          "min": -100,
+          "max": 150,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "ecu.synthetic_5",
+          "label": "BOOST",
+          "unit": "kPa",
+          "style": "DIGITAL",
+          "min": -100,
+          "max": 150,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "ecu.synthetic_6",
+          "label": "BOOST",
+          "unit": "kPa",
+          "style": "DIGITAL",
+          "min": -100,
+          "max": 150,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "ecu.synthetic_7",
+          "label": "BOOST",
+          "unit": "kPa",
+          "style": "DIGITAL",
+          "min": -100,
+          "max": 150,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "ecu.synthetic_8",
+          "label": "BOOST",
+          "unit": "kPa",
+          "style": "DIGITAL",
+          "min": -100,
+          "max": 150,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "ecu.synthetic_9",
+          "label": "BOOST",
+          "unit": "kPa",
+          "style": "DIGITAL",
+          "min": -100,
+          "max": 150,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "ecu.synthetic_10",
+          "label": "BOOST",
+          "unit": "kPa",
+          "style": "DIGITAL",
+          "min": -100,
+          "max": 150,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "ecu.synthetic_11",
+          "label": "BOOST",
+          "unit": "kPa",
+          "style": "DIGITAL",
+          "min": -100,
+          "max": 150,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "ecu.synthetic_12",
+          "label": "BOOST",
+          "unit": "kPa",
+          "style": "DIGITAL",
+          "min": -100,
+          "max": 150,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        }
+      ]
+    }
+  },
+  {
+    "case": "duplicate_parameter",
+    "device_reason": "display_preset_invalid",
+    "preset": {
+      "schemaVersion": 1,
+      "presetId": "custom",
+      "version": 1,
+      "name": "過給圧の確認",
+      "widgets": [
+        {
+          "parameterId": "ecu.boost",
+          "label": "BOOST",
+          "unit": "kPa",
+          "style": "DIGITAL",
+          "min": -100,
+          "max": 150,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "ecu.boost",
+          "label": "BOOST",
+          "unit": "kPa",
+          "style": "DIGITAL",
+          "min": -100,
+          "max": 150,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        }
+      ]
+    }
+  },
+  {
+    "case": "unknown_style",
+    "device_reason": "display_preset_invalid",
+    "preset": {
+      "schemaVersion": 1,
+      "presetId": "custom",
+      "version": 1,
+      "name": "過給圧の確認",
+      "widgets": [
+        {
+          "parameterId": "ecu.boost",
+          "label": "BOOST",
+          "unit": "kPa",
+          "style": "WEBVIEW",
+          "min": -100,
+          "max": 150,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "ecu.engine_speed",
+          "label": "RPM",
+          "unit": "rpm",
+          "style": "DIGITAL",
+          "min": 0,
+          "max": 8000,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "gnss.speed",
+          "label": "GNSS速度",
+          "unit": "km/h",
+          "style": "DIGITAL",
+          "min": 0,
+          "max": 260,
+          "decimals": 0,
+          "staleAfterMs": 3000,
+          "scale": 3.6
+        }
+      ]
+    }
+  },
+  {
+    "case": "min_not_below_max",
+    "device_reason": "display_preset_invalid",
+    "preset": {
+      "schemaVersion": 1,
+      "presetId": "custom",
+      "version": 1,
+      "name": "過給圧の確認",
+      "widgets": [
+        {
+          "parameterId": "ecu.boost",
+          "label": "BOOST",
+          "unit": "kPa",
+          "style": "DIGITAL",
+          "min": 150,
+          "max": 150,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "ecu.engine_speed",
+          "label": "RPM",
+          "unit": "rpm",
+          "style": "DIGITAL",
+          "min": 0,
+          "max": 8000,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "gnss.speed",
+          "label": "GNSS速度",
+          "unit": "km/h",
+          "style": "DIGITAL",
+          "min": 0,
+          "max": 260,
+          "decimals": 0,
+          "staleAfterMs": 3000,
+          "scale": 3.6
+        }
+      ]
+    }
+  },
+  {
+    "case": "warn_low_not_below_warn_high",
+    "device_reason": "display_preset_invalid",
+    "preset": {
+      "schemaVersion": 1,
+      "presetId": "custom",
+      "version": 1,
+      "name": "過給圧の確認",
+      "widgets": [
+        {
+          "parameterId": "ecu.boost",
+          "label": "BOOST",
+          "unit": "kPa",
+          "style": "DIGITAL",
+          "min": -100,
+          "max": 150,
+          "decimals": 0,
+          "staleAfterMs": 2000,
+          "warnLow": 130
+        },
+        {
+          "parameterId": "ecu.engine_speed",
+          "label": "RPM",
+          "unit": "rpm",
+          "style": "DIGITAL",
+          "min": 0,
+          "max": 8000,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "gnss.speed",
+          "label": "GNSS速度",
+          "unit": "km/h",
+          "style": "DIGITAL",
+          "min": 0,
+          "max": 260,
+          "decimals": 0,
+          "staleAfterMs": 3000,
+          "scale": 3.6
+        }
+      ]
+    }
+  },
+  {
+    "case": "decimals_out_of_range",
+    "device_reason": "display_preset_invalid",
+    "preset": {
+      "schemaVersion": 1,
+      "presetId": "custom",
+      "version": 1,
+      "name": "過給圧の確認",
+      "widgets": [
+        {
+          "parameterId": "ecu.boost",
+          "label": "BOOST",
+          "unit": "kPa",
+          "style": "DIGITAL",
+          "min": -100,
+          "max": 150,
+          "decimals": 5,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "ecu.engine_speed",
+          "label": "RPM",
+          "unit": "rpm",
+          "style": "DIGITAL",
+          "min": 0,
+          "max": 8000,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "gnss.speed",
+          "label": "GNSS速度",
+          "unit": "km/h",
+          "style": "DIGITAL",
+          "min": 0,
+          "max": 260,
+          "decimals": 0,
+          "staleAfterMs": 3000,
+          "scale": 3.6
+        }
+      ]
+    }
+  },
+  {
+    "case": "zero_scale",
+    "device_reason": "display_preset_invalid",
+    "preset": {
+      "schemaVersion": 1,
+      "presetId": "custom",
+      "version": 1,
+      "name": "過給圧の確認",
+      "widgets": [
+        {
+          "parameterId": "ecu.boost",
+          "label": "BOOST",
+          "unit": "kPa",
+          "style": "DIGITAL",
+          "min": -100,
+          "max": 150,
+          "decimals": 0,
+          "staleAfterMs": 2000,
+          "scale": 0
+        },
+        {
+          "parameterId": "ecu.engine_speed",
+          "label": "RPM",
+          "unit": "rpm",
+          "style": "DIGITAL",
+          "min": 0,
+          "max": 8000,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "gnss.speed",
+          "label": "GNSS速度",
+          "unit": "km/h",
+          "style": "DIGITAL",
+          "min": 0,
+          "max": 260,
+          "decimals": 0,
+          "staleAfterMs": 3000,
+          "scale": 3.6
+        }
+      ]
+    }
+  },
+  {
+    "case": "unknown_key_url",
+    "device_reason": "display_preset_invalid",
+    "preset": {
+      "schemaVersion": 1,
+      "presetId": "custom",
+      "version": 1,
+      "name": "過給圧の確認",
+      "widgets": [
+        {
+          "parameterId": "ecu.boost",
+          "label": "BOOST",
+          "unit": "kPa",
+          "style": "DIGITAL",
+          "min": -100,
+          "max": 150,
+          "decimals": 0,
+          "staleAfterMs": 2000,
+          "imageUrl": "https://example.invalid/a.png"
+        },
+        {
+          "parameterId": "ecu.engine_speed",
+          "label": "RPM",
+          "unit": "rpm",
+          "style": "DIGITAL",
+          "min": 0,
+          "max": 8000,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "gnss.speed",
+          "label": "GNSS速度",
+          "unit": "km/h",
+          "style": "DIGITAL",
+          "min": 0,
+          "max": 260,
+          "decimals": 0,
+          "staleAfterMs": 3000,
+          "scale": 3.6
+        }
+      ]
+    }
+  },
+  {
+    "case": "unknown_key_script",
+    "device_reason": "display_preset_invalid",
+    "preset": {
+      "schemaVersion": 1,
+      "presetId": "custom",
+      "version": 1,
+      "name": "過給圧の確認",
+      "widgets": [
+        {
+          "parameterId": "ecu.boost",
+          "label": "BOOST",
+          "unit": "kPa",
+          "style": "DIGITAL",
+          "min": -100,
+          "max": 150,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "ecu.engine_speed",
+          "label": "RPM",
+          "unit": "rpm",
+          "style": "DIGITAL",
+          "min": 0,
+          "max": 8000,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "gnss.speed",
+          "label": "GNSS速度",
+          "unit": "km/h",
+          "style": "DIGITAL",
+          "min": 0,
+          "max": 260,
+          "decimals": 0,
+          "staleAfterMs": 3000,
+          "scale": 3.6
+        }
+      ],
+      "script": "noop()"
+    }
+  },
+  {
+    "case": "missing_unit",
+    "device_reason": "display_preset_invalid",
+    "preset": {
+      "schemaVersion": 1,
+      "presetId": "custom",
+      "version": 1,
+      "name": "過給圧の確認",
+      "widgets": [
+        {
+          "parameterId": "ecu.boost",
+          "label": "BOOST",
+          "style": "DIGITAL",
+          "min": -100,
+          "max": 150,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "ecu.engine_speed",
+          "label": "RPM",
+          "unit": "rpm",
+          "style": "DIGITAL",
+          "min": 0,
+          "max": 8000,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "gnss.speed",
+          "label": "GNSS速度",
+          "unit": "km/h",
+          "style": "DIGITAL",
+          "min": 0,
+          "max": 260,
+          "decimals": 0,
+          "staleAfterMs": 3000,
+          "scale": 3.6
+        }
+      ]
+    }
+  }
+]

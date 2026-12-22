@@ -43,7 +43,39 @@ data class LocalRemoteState(
     val currentRunId: String? = null,
     /** Profile revision the logger is actually using right now (observed, not desired). */
     val observedProfileRevisionId: String? = null,
+    /** S5: primary + derived GNSS/IMU revisions in effect (for the #145 candidate report field). */
+    val observedProfileRevisionIds: List<String> = emptyList(),
 )
+
+/**
+ * Server contract extensions this Agent may use. ALL OFF by default = exactly the Server main
+ * dc82937 wire (old Servers forbid unknown request keys). [M3] = wire v1.3 confirmed in
+ * RomRaiderServer PR #147 (sprint/m3-remote-plan-integration bfd50a2, docs
+ * measurement_plan_v1.md §3-4); enabled in a build only when its Server runs v1.3.
+ */
+data class RemoteContractFeatures(
+    /**
+     * #146: claim always carries `applied_plan_revision_id` (UUID or explicit null);
+     * `current_plan_revision_id` is the approved scope from a reconcile re-sent before each claim.
+     */
+    val appliedPlanRevisionInClaim: Boolean = false,
+    /**
+     * #145: apply reports carry `observed_profile_revision_ids` (registered revisions that carry
+     * the applied observations, one per sensor_kind). Also allows plans without ECU parameters.
+     */
+    val multiObservedRevisions: Boolean = false,
+    /**
+     * NOT in the confirmed #144 contract (the Server resolves `unknown` by operator CLI and does
+     * not tell the device). Kept only as an inert fixture hook; always false in [M3].
+     */
+    val serverResolvedUnknown: Boolean = false,
+) {
+    companion object {
+        val LEGACY = RemoteContractFeatures()
+        /** Wire v1.3 (Server PR #147). */
+        val M3 = RemoteContractFeatures(appliedPlanRevisionInClaim = true, multiObservedRevisions = true)
+    }
+}
 
 sealed class GateDecision {
     object Allow : GateDecision()
@@ -111,9 +143,17 @@ interface CommandHandler {
 /** Result of [RemoteCommandProcessor.pollOnce]. */
 sealed class PollOutcome {
     data class NotConfigured(val reason: String) : PollOutcome()
-    data class ReconcileFailed(val reason: String) : PollOutcome()
-    data class ClaimFailed(val reason: String) : PollOutcome()
+    data class ReconcileFailed(val reason: String, val retryAfterSec: Long? = null) : PollOutcome()
+    data class ClaimFailed(val reason: String, val retryAfterSec: Long? = null) : PollOutcome()
     object NoCommand : PollOutcome()
+    /**
+     * S5: earlier reports are still undelivered; no new lease is taken until they are.
+     * [failed] = a delivery error (back off; [retryAfterSec] when the Server sent one), false =
+     * waiting for the profile registration (no backoff).
+     */
+    data class ReportsPending(val failed: Boolean, val retryAfterSec: Long?) : PollOutcome()
+    /** S5: apply enabled and the reconcile answer is not `aligned`: no claim (retried with backoff). */
+    data class NotAligned(val status: String) : PollOutcome()
     /** Redelivered command already in the journal: not executed again, last report re-sent. */
     data class Duplicate(val commandId: String, val state: CommandState) : PollOutcome()
     data class Processed(val commandId: String, val state: CommandState, val reason: String?) : PollOutcome()
@@ -123,5 +163,5 @@ sealed class PollOutcome {
 sealed class ReconcileOutcome {
     data class NotConfigured(val reason: String) : ReconcileOutcome()
     data class Ok(val clientStateRevision: String, val status: String, val reason: String?) : ReconcileOutcome()
-    data class Failed(val reason: String) : ReconcileOutcome()
+    data class Failed(val reason: String, val retryAfterSec: Long? = null) : ReconcileOutcome()
 }

@@ -1,5 +1,6 @@
 package io.github.zawa356.romlogger.core.definitions
 
+import io.github.zawa356.romlogger.core.definitions.DefinedParameterKind
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -78,10 +79,110 @@ class LoggerDefinitionParserTest {
         assertFailsWith<DefinitionParseException> { parse(bomb) }
     }
 
-    @Test fun rejectsAnyDoctypeIncludingLowercaseAndParameterEntities() {
-        assertFailsWith<DefinitionParseException> { parse("<!DOCTYPE logger><logger><protocols><protocol id=\"P\"/></protocols></logger>") }
+    @Test fun acceptsOnlyTheSimpleRomRaiderDoctype() {
+        val body = "<logger version=\"370\"><protocols><protocol id=\"SSM\"><parameters><parameter id=\"P8\" name=\"Engine Speed\">" +
+            "<address length=\"2\">0x00000E</address><conversions><conversion units=\"rpm\" expr=\"x/4\"/></conversions></parameter>" +
+            "</parameters></protocol></protocols></logger>"
+        // RomRaider logger definitions start like this; the DTD is never read.
+        val d = parse("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE logger SYSTEM \"logger.dtd\">\n$body")
+        assertEquals("P8", d.parameters.single().id)
+        assertNotNull(parse("<!DOCTYPE logger>$body"))
+        assertFailsWith<DefinitionParseException>("other root") { parse("<!DOCTYPE x SYSTEM \"logger.dtd\">$body") }
+        assertFailsWith<DefinitionParseException>("two doctypes") { parse("<!DOCTYPE logger><!DOCTYPE logger>$body") }
         assertFailsWith<DefinitionParseException> { parse("<?xml version=\"1.0\"?><!doctype logger SYSTEM \"http://example.invalid/x.dtd\"><logger/>") }
         assertFailsWith<DefinitionParseException> { parse("<!DOCTYPE x [<!ENTITY % p SYSTEM \"http://example.invalid/p\"> %p;]><logger/>") }
+        assertFailsWith<DefinitionParseException>("entity without doctype") { parse("<logger><!ENTITY a \"b\"></logger>") }
+    }
+
+    /** Structure of the DTD inside real RomRaider definitions (v370); the content is synthetic. */
+    private val realShapeSubset = """
+        <!ELEMENT address ( #PCDATA ) >
+        <!ATTLIST address length CDATA #IMPLIED >
+        <!ATTLIST address bit ( 0 | 1 | 2 ) #IMPLIED >
+
+        <!ELEMENT ref EMPTY >
+        <!ATTLIST ref parameter IDREF #IMPLIED >
+        <!ELEMENT conversion ( replace* ) >
+        <!ATTLIST conversion format ( 0 | 0.0 | 0.00) #REQUIRED >
+        <!ELEMENT parameter ( ( address+, conversions?) | (depends, conversions?) ) >
+        <!ATTLIST parameter id ID #REQUIRED
+                            name CDATA #REQUIRED >
+        <!ELEMENT logger ( protocols ) >
+        """
+
+    private fun withDoctype(doctype: String) = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!--synthetic header-->\n$doctype\n" +
+        "<logger version=\"370\"><protocols><protocol id=\"SSM\"><parameters><parameter id=\"P8\" name=\"Engine Speed\">" +
+        "<address length=\"2\">0x00000E</address><conversions><conversion units=\"rpm\" expr=\"x/4\"/></conversions></parameter>" +
+        "</parameters></protocol></protocols></logger>"
+
+    @Test fun acceptsAnInternalSubsetOfPlainElementAndAttlistDeclarations() {
+        for (doctype in listOf("<!DOCTYPE logger [$realShapeSubset]>", "<!DOCTYPE logger[]>", "<!DOCTYPE logger [ ] >",
+            "<!DOCTYPE logger [${realShapeSubset.replace("\n", "\r\n")}]>")) {
+            val xml = withDoctype(doctype)
+            val d = parse(xml)
+            assertEquals("370", d.version, doctype)
+            assertEquals("P8", d.parameters.single().id)
+            assertEquals(LoggerDefinitionParser.sha256Hex(xml.toByteArray()), d.fingerprint, "fingerprint is over the original bytes")
+        }
+    }
+
+    @Test fun acceptsALargeInternalSubset() {
+        val many = "<!ELEMENT a ( b | c ) >\n".repeat(50_000)
+        assertEquals("P8", parse(withDoctype("<!DOCTYPE logger [$many]>")).parameters.single().id)
+        val long = "<!ELEMENT a ( b${" | c".repeat(200_000)} ) >"
+        assertEquals("P8", parse(withDoctype("<!DOCTYPE logger [$long]>")).parameters.single().id)
+    }
+
+    @Test fun rejectsEverythingElseInAnInternalSubset() {
+        val ok = "<!ELEMENT logger ANY>"
+        val bad = mapOf(
+            "general entity" to "<!DOCTYPE logger [$ok<!ENTITY a \"b\">]>",
+            "external entity" to "<!DOCTYPE logger [$ok<!ENTITY a SYSTEM \"file:///etc/passwd\">]>",
+            "parameter entity" to "<!DOCTYPE logger [<!ENTITY % p SYSTEM \"http://example.invalid/p\">%p;]>",
+            "parameter reference" to "<!DOCTYPE logger [$ok%p;]>",
+            "parameter reference in a declaration" to "<!DOCTYPE logger [<!ELEMENT logger %p;>]>",
+            "notation" to "<!DOCTYPE logger [$ok<!NOTATION n SYSTEM \"x\">]>",
+            "notation attribute" to "<!DOCTYPE logger [<!ATTLIST logger a NOTATION (n) #IMPLIED>]>",
+            "entity attribute" to "<!DOCTYPE logger [<!ATTLIST logger a ENTITY #IMPLIED>]>",
+            "entities attribute" to "<!DOCTYPE logger [<!ATTLIST logger a ENTITIES #IMPLIED>]>",
+            "processing instruction" to "<!DOCTYPE logger [$ok<?x y?>]>",
+            "comment" to "<!DOCTYPE logger [$ok<!-- c -->]>",
+            "default value" to "<!DOCTYPE logger [<!ATTLIST logger version CDATA \"9\">]>",
+            "default value, single quotes" to "<!DOCTYPE logger [<!ATTLIST logger version CDATA '9'>]>",
+            "fixed value" to "<!DOCTYPE logger [<!ATTLIST logger version CDATA #FIXED \"9\">]>",
+            "conditional section" to "<!DOCTYPE logger [<![INCLUDE[$ok]]>]>",
+            "text" to "<!DOCTYPE logger [$ok x]>",
+            "other declaration name" to "<!DOCTYPE logger [<!ELEMENTX logger ANY>]>",
+            "nested doctype" to "<!DOCTYPE logger [$ok<!DOCTYPE logger>]>",
+            "second doctype" to "<!DOCTYPE logger [$ok]><!DOCTYPE logger>",
+            "other root" to "<!DOCTYPE x [$ok]>",
+            "external DTD and internal subset" to "<!DOCTYPE logger SYSTEM \"logger.dtd\" [$ok]>",
+            "unclosed declaration" to "<!DOCTYPE logger [<!ELEMENT logger ANY",
+            "unclosed subset" to "<!DOCTYPE logger [$ok",
+            "no closing bracket" to "<!DOCTYPE logger [$ok]",
+        )
+        for ((what, doctype) in bad) {
+            // The rejection must come from the byte-level check: Android's parser may ignore the hardening features.
+            val e = assertFailsWith<DefinitionParseException>(what) { parse(withDoctype(doctype)) }
+            assertTrue("DOCTYPE is not allowed" in e.message!! || "ENTITY declarations" in e.message!!, "$what: ${e.message}")
+        }
+    }
+
+    @Test fun realWorldShapesLongEcuIdListsLongDescAndBadEntriesAreTolerated() {
+        val ids = (1..3000).joinToString(",") { "%010X".format(it) }
+        val xml = """<logger><protocols><protocol id="SSM"><parameters>
+            <parameter id="P8" name="Engine Speed" desc="${"d".repeat(2000)}"><address length="2">0x00000E</address>
+              <conversions><conversion units="rpm" expr="x/4" format="0"/></conversions></parameter>
+            <parameter id="PBAD" name="broken"><address>nothex</address><conversions><conversion units="u" expr="x"/></conversions></parameter>
+            </parameters><ecuparams>
+            <ecuparam id="E1" name="Long list"><ecu id="$ids"><address>0x020000</address></ecu>
+              <conversions><conversion units="u" expr="x"/></conversions></ecuparam>
+            </ecuparams></protocol></protocols></logger>"""
+        val d = parse(xml)
+        assertEquals(listOf("P8"), d.parametersOf("SSM").filter { it.kind == DefinedParameterKind.STANDARD }.map { it.id })
+        assertEquals(1, d.skippedParameters, "only PBAD is skipped")
+        assertEquals(3000, d.find("SSM", "E1")!!.ecuAddresses.size)
+        assertEquals(512, d.find("SSM", "P8")!!.description!!.length, "long desc truncated, not rejected")
     }
 
     @Test fun rejectsXInclude() {
@@ -97,6 +198,9 @@ class LoggerDefinitionParserTest {
         val utf16 = "\uFEFF<logger/>".toByteArray(Charsets.UTF_16)
         assertFailsWith<DefinitionParseException> { LoggerDefinitionParser().parse(utf16.inputStream()) }
         assertFailsWith<DefinitionParseException> { parse("<?xml version=\"1.0\" encoding=\"UTF-7\"?><logger/>") }
+        // UTF-16 without BOM starts with '<' 0x00: refused (the ASCII DOCTYPE/ENTITY scan cannot see it).
+        val noBom = "<logger/>".toByteArray(Charsets.UTF_16LE)
+        assertFailsWith<DefinitionParseException> { LoggerDefinitionParser().parse(noBom.inputStream()) }
     }
 
     @Test fun enforcesSizeAndCountLimits() {
@@ -110,26 +214,35 @@ class LoggerDefinitionParserTest {
         assertNotNull(LoggerDefinitionParser(DefinitionLimits(maxParameters = 5)).parse(fixture.inputStream()))
     }
 
-    @Test fun rejectsMalformedContent() {
+    @Test fun rejectsMalformedStructureAndSkipsUnreadableEntries() {
         val p = "<parameter id=\"A\" name=\"a\">%s<conversions><conversion units=\"u\" expr=\"x\"/></conversions></parameter>"
         fun doc(vararg params: String) = "<logger><protocols><protocol id=\"P\"><parameters>${params.joinToString("")}</parameters></protocol></protocols></logger>"
         assertFailsWith<DefinitionParseException> { parse("<notlogger/>") }
         assertFailsWith<DefinitionParseException> { parse("<logger><protocols/></logger>") }
         assertFailsWith<DefinitionParseException> { parse("<logger><unclosed></logger>") }
         assertFailsWith<DefinitionParseException> { parse("garbage") }
-        assertFailsWith<DefinitionParseException>("bad address") { parse(doc(p.format("<address>123</address>"))) }
-        assertFailsWith<DefinitionParseException>("address range") { parse(doc(p.format("<address>0x1FFFFFFFF</address>"))) }
-        assertFailsWith<DefinitionParseException>("bad length") { parse(doc(p.format("<address length=\"99\">0x01</address>"))) }
-        assertFailsWith<DefinitionParseException>("no address") { parse(doc(p.format(""))) }
-        assertFailsWith<DefinitionParseException>("duplicate") { parse(doc(p.format("<address>0x01</address>"), p.format("<address>0x02</address>"))) }
-        assertFailsWith<DefinitionParseException>("no conversion") {
-            parse(doc("<parameter id=\"A\" name=\"a\"><address>0x01</address></parameter>"))
+        // One unreadable entry is skipped and counted; it is never half-read.
+        for ((what, entry) in listOf(
+            "bad address" to p.format("<address>123</address>"),
+            "address range" to p.format("<address>0x1FFFFFFFF</address>"),
+            "bad length" to p.format("<address length=\"99\">0x01</address>"),
+            "no address" to p.format(""),
+            "no conversion" to "<parameter id=\"A\" name=\"a\"><address>0x01</address></parameter>",
+            "missing name" to "<parameter id=\"A\"><address>0x01</address><conversions><conversion units=\"u\" expr=\"x\"/></conversions></parameter>",
+        )) {
+            val d = parse(doc(entry))
+            assertTrue(d.parameters.isEmpty(), what)
+            assertEquals(1, d.skippedParameters, what)
         }
-        assertFailsWith<DefinitionParseException>("missing name") {
-            parse(doc("<parameter id=\"A\"><address>0x01</address><conversions><conversion units=\"u\" expr=\"x\"/></conversions></parameter>"))
-        }
-        assertFailsWith<DefinitionParseException>("ecuparam without ecu") {
-            parse("<logger><protocols><protocol id=\"P\"><ecuparams><ecuparam id=\"E\" name=\"e\"><conversions><conversion units=\"u\" expr=\"x\"/></conversions></ecuparam></ecuparams></protocol></protocols></logger>")
-        }
+        // A duplicate ID is ambiguous: neither entry is used (never silently the first one).
+        val dup = parse(doc(p.format("<address>0x01</address>"), p.format("<address>0x02</address>")))
+        assertTrue(dup.parameters.isEmpty())
+        assertEquals(2, dup.skippedParameters)
+        // A broken first entry does not shadow a valid second entry with the same ID.
+        val fixed = parse(doc(p.format("<address>nothex</address>"), p.format("<address>0x02</address>")))
+        assertEquals(0x02L, fixed.parameters.single().addresses.single().address)
+        assertEquals(1, fixed.skippedParameters)
+        val e = parse("<logger><protocols><protocol id=\"P\"><ecuparams><ecuparam id=\"E\" name=\"e\"><conversions><conversion units=\"u\" expr=\"x\"/></conversions></ecuparam></ecuparams></protocol></protocols></logger>")
+        assertEquals(1, e.skippedParameters, "ecuparam without ecu")
     }
 }

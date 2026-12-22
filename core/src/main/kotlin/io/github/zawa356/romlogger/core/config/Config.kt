@@ -7,6 +7,8 @@ data class AppSettings(
     /** Server-issued UUIDs; null until provisioned. */
     val deviceId: String? = null,
     val vehicleId: String? = null,
+    /** Vehicle name returned by pairing enrollment (display only; null for manual setup). */
+    val vehicleDisplayName: String? = null,
     val ackedRetentionDays: Int = 7,
     val maxAckedBytes: Long = 512L * 1024 * 1024,
     val minFreeBytesWarning: Long = 200L * 1024 * 1024,
@@ -73,8 +75,15 @@ class BoundToken(val token: String, val origin: String?) {
     override fun toString(): String = "BoundToken(origin=$origin)"
 }
 
+/**
+ * A settings/token write did not reach persistent storage (e.g. SharedPreferences.commit()
+ * returned false). Thrown by the persistent stores; callers must not report success.
+ */
+class StorageWriteException(message: String) : IllegalStateException(message)
+
 /** Settings persistence (T06 implements with SharedPreferences). Changes apply to future data only. */
 interface SettingsRepository {
     val settings: kotlinx.coroutines.flow.StateFlow<AppSettings>
+    /** Throws [StorageWriteException] when the value could not be persisted; [settings] then keeps the old value. */
     fun update(transform: (AppSettings) -> AppSettings)
 }

@@ -9,10 +9,16 @@ import kotlinx.coroutines.flow.asStateFlow
  * Device-local runtime preferences (not part of AppSettings: they are never sent to or
  * changed by the Server, and they do not affect what is acquired).
  */
-class RuntimePrefs(context: Context) {
+class RuntimePrefs(
+    context: Context,
+    /** S6: the daily candidate passes false (auto-start only after the owner turns it on). */
+    private val defaultUsbAutoStart: Boolean = DEFAULT_USB_AUTO_START,
+    /** S6: the daily candidate passes false (GNSS is sent only after explicit permission). */
+    private val defaultGnssUpload: Boolean = DEFAULT_GNSS_UPLOAD,
+) {
     private val prefs = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
-    private val _usbAutoStart = MutableStateFlow(prefs.getBoolean(KEY_USB_AUTO_START, DEFAULT_USB_AUTO_START))
+    private val _usbAutoStart = MutableStateFlow(prefs.getBoolean(KEY_USB_AUTO_START, defaultUsbAutoStart))
 
     /** Start measuring when the ECU adapter is attached and USB permission is granted. */
     val usbAutoStart: StateFlow<Boolean> = _usbAutoStart.asStateFlow()
@@ -24,7 +30,7 @@ class RuntimePrefs(context: Context) {
 
     private val _gnssUpload = MutableStateFlow(
         // Missing or wrong type: the decided default (ON).
-        runCatching { prefs.getBoolean(KEY_GNSS_UPLOAD, DEFAULT_GNSS_UPLOAD) }.getOrDefault(DEFAULT_GNSS_UPLOAD),
+        runCatching { prefs.getBoolean(KEY_GNSS_UPLOAD, defaultGnssUpload) }.getOrDefault(defaultGnssUpload),
     )
 
     /** S3-D(1) Send GNSS observations to the Server. Local recording is not affected. */
@@ -35,8 +41,30 @@ class RuntimePrefs(context: Context) {
      * Returns false if it was not written. Called through GnssUploadGate only.
      */
     fun commitGnssUpload(enabled: Boolean): Boolean {
-        val ok = prefs.edit().putBoolean(KEY_GNSS_UPLOAD, enabled).commit()
+        // Issue #31(1): a failed OFF would read as ON after a restart; retry before reporting it.
+        val ok = commitWithRetry { prefs.edit().putBoolean(KEY_GNSS_UPLOAD, enabled).commit() }
         _gnssUpload.value = enabled
+        return ok
+    }
+
+    // Missing or wrong type: OFF. A new key on purpose: an earlier per-run test session never turns it on.
+    private val _remoteChangesAllowed = MutableStateFlow(
+        runCatching { prefs.getBoolean(KEY_REMOTE_CHANGES_ALLOWED, false) }.getOrDefault(false),
+    )
+
+    /** S10: the owner allows remote measurement changes (product builds; see VariantPolicy). */
+    val remoteChangesAllowed: StateFlow<Boolean> = _remoteChangesAllowed.asStateFlow()
+
+    /**
+     * Durable write; device UI only. OFF takes effect at once even when it could not be stored;
+     * ON only when stored. Returns false if it was not written.
+     */
+    fun setRemoteChangesAllowed(allowed: Boolean): Boolean {
+        if (!allowed) _remoteChangesAllowed.value = false
+        val ok = commitWithRetry { prefs.edit().putBoolean(KEY_REMOTE_CHANGES_ALLOWED, allowed).commit() }
+        if (allowed && ok) _remoteChangesAllowed.value = true
+        // A failed commit keeps ON in the in-memory map; a later write of another key would store it.
+        if (allowed && !ok) runCatching { prefs.edit().putBoolean(KEY_REMOTE_CHANGES_ALLOWED, false).apply() }
         return ok
     }
 
@@ -54,11 +82,23 @@ class RuntimePrefs(context: Context) {
         set(value) { prefs.edit().putBoolean(KEY_USB_STARTED_RUN, value).apply() }
 
     companion object {
+        /** Attempts for a durable write before it is reported as failed (Issue #31). */
+        const val COMMIT_ATTEMPTS = 3
+
+        /** Pure retry loop (unit-tested): true as soon as one write reports success. */
+        internal fun commitWithRetry(attempts: Int = COMMIT_ATTEMPTS, write: () -> Boolean): Boolean {
+            repeat(attempts.coerceAtLeast(1)) {
+                if (runCatching(write).getOrDefault(false)) return true
+            }
+            return false
+        }
+
         const val FILE = "runtime_prefs"
         private const val KEY_USB_AUTO_START = "usb_auto_start"
         private const val KEY_PERMISSIONS_ASKED = "permissions_asked"
         private const val KEY_USB_STARTED_RUN = "usb_started_run"
         private const val KEY_GNSS_UPLOAD = "gnss_upload_enabled"
+        private const val KEY_REMOTE_CHANGES_ALLOWED = "remote_measurement_changes_allowed"
         /** User decision (S3 instructions §1): GNSS upload is ON by default. */
         const val DEFAULT_GNSS_UPLOAD = true
         /** Provisional default (user decision pending): attach = intent to log. */

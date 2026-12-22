@@ -8,4 +8,7 @@ package io.github.zawa356.romlogger.core.vehicle
 interface VehicleTransport : AutoCloseable {
     fun write(bytes: ByteArray, timeoutMs: Int): Int
     fun read(buffer: ByteArray, timeoutMs: Int): Int
+
+    /** Counters for diagnosis (no ECU data), or null when this transport has none. */
+    fun linkFacts(): EcuLinkFacts? = null
 }

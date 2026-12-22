@@ -9,7 +9,7 @@ import io.github.zawa356.romlogger.core.model.StandardParameters
 import io.github.zawa356.romlogger.core.util.isUuid
 
 /**
- * Turns a (draft) Server measurement plan into a local [MeasurementProfile] and checks it
+ * Turns an approved Server measurement plan (wire v1.2 lease payload) into a local [MeasurementProfile] and checks it
  * can actually be applied here, before anything changes.
  *
  * ECU parameters are checked against [catalog] (required, so the caller decides which
@@ -38,7 +38,7 @@ class MeasurementPlanTranslator(
         data class Rejected(val code: String, val detail: String) : Result()
     }
 
-    fun translate(plan: DraftMeasurementPlan): Result {
+    fun translate(plan: MeasurementPlan): Result {
         fun reject(code: String, detail: String) = Result.Rejected(code, detail)
 
         if (plan.schema !in SUPPORTED_SCHEMAS) return reject(UNSUPPORTED_SCHEMA, plan.schema.take(64))
@@ -105,7 +105,7 @@ class MeasurementPlanTranslator(
     }
 
     companion object {
-        /** Draft schema name of RomRaiderServer #84 (service.py PAYLOAD_SCHEMA @861884d); not in Server main. */
+        /** RomRaiderServer main b2c46fc `product_v1/measurement/service.py` PAYLOAD_SCHEMA. */
         val SUPPORTED_SCHEMAS = setOf("romlogger.measurement_plan.v1")
 
         const val DEFAULT_ECU_HZ = 5.0

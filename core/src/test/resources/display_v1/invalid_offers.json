@@ -1,0 +1,43 @@
+[
+  {
+    "case": "other_device",
+    "change": {
+      "device_id": "00000000-0000-4000-8000-00000000d002"
+    },
+    "expected": {
+      "state": "rejected",
+      "result_reason": "wrong_target"
+    }
+  },
+  {
+    "case": "other_vehicle",
+    "change": {
+      "vehicle_id": "00000000-0000-4000-8000-00000000c002"
+    },
+    "expected": {
+      "state": "rejected",
+      "result_reason": "wrong_target"
+    }
+  },
+  {
+    "case": "expired",
+    "change": {
+      "expires_at": "2026-12-21T00:00:00+00:00",
+      "issued_at": "2026-12-20T23:00:00+00:00"
+    },
+    "expected": {
+      "state": "expired",
+      "result_reason": "expired"
+    }
+  },
+  {
+    "case": "linked_plan_not_applied",
+    "change": {
+      "after_plan_revision_id": "00000000-0000-4000-8000-00000000a009"
+    },
+    "expected": {
+      "state": "rejected",
+      "result_reason": "linked_plan_not_applied"
+    }
+  }
+]

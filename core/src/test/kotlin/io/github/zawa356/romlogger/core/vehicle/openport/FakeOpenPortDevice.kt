@@ -35,6 +35,8 @@ class FakeOpenPortDevice(
     var loopback = false
     /** Send the ECU answer before the `aro` of the transmit. */
     var dataBeforeAro = false
+    /** With [loopback]: split the echo into two records and send the `aro` between them. */
+    var aroInsideEcho = false
     /** Split each ECU answer into records of this many bytes. */
     var dataRecordChunk = 512
     /** Wrap ECU answers in START/END timestamp records. */
@@ -52,6 +54,20 @@ class FakeOpenPortDevice(
      * adapter on firmware 1.15.4340 seen in the Lab (`arr 16 283`, `aro`).
      */
     var omitSeq = false
+    /** Success reply to `ats` (null = like an unknown command: no reply at all). */
+    var atsReply: ((seq: Int?) -> String)? = { if (it == null) "aro" else "aro $it" }
+    /** False: `ats` is answered but has no effect. */
+    var appliesSettings = true
+    /** Accepted `ats` values by J2534 parameter id; cleared when the channel closes. */
+    val timing = mutableMapOf<Int, Int>()
+    /**
+     * The ECU ignores a request whose transmission takes longer than this (null = any is answered). On the
+     * vehicle a 16-byte read was answered after 34 and 64 ms of sending, never after 110 ms (X270, 2026-12-22).
+     */
+    var ecuGivesUpAfterMs: Double? = null
+
+    private fun transmitMs(bytes: Int) = bytes * (10_000.0 / 4_800 + (timing[12]?.let { it * 0.5 } ?: 5.0))
+
     /** bulkOut calls made after [unplug]. */
     var writesAfterUnplug = 0
         private set
@@ -106,10 +122,10 @@ class FakeOpenPortDevice(
     /** Handles one line; returns how many payload bytes after it were consumed. */
     private fun handle(line: String, bytes: ByteArray, payloadAt: Int): Int {
         val tokens = line.split(' ')
-        val seq = tokens.last().toIntOrNull()
         val head = tokens.first()
+        val seq = if (head.startsWith("ats") && tokens.size == 3) null else tokens.last().toIntOrNull()
         errorFor?.let { (prefix, code) ->
-            if (line.startsWith(prefix)) { errorFor = null; reply("are $code ${seq ?: ""}".trim()); return payloadLen(head, tokens) }
+            if (line.startsWith(prefix)) { errorFor = null; reply("are $code ${seq ?: ""}".trim(), numbered = seq != null); return payloadLen(head, tokens) }
         }
         when {
             head == "ati" -> reply("ari $firmware")
@@ -133,7 +149,12 @@ class FakeOpenPortDevice(
                 reply("arf${head.substring(3)} 0 $seq")
                 return 2 * n
             }
-            head.startsWith("atc") -> { openChannels.remove(head.substring(3).toInt()); reply("aro $seq") }
+            head.startsWith("ats") -> {
+                val r = atsReply ?: return 0
+                if (appliesSettings) timing[tokens[1].toInt()] = tokens[2].toInt()
+                reply(r(seq), numbered = false)
+            }
+            head.startsWith("atc") -> { timing.clear(); openChannels.remove(head.substring(3).toInt()); reply("aro $seq") }
             head.startsWith("att") -> {
                 val len = tokens[1].toInt()
                 val payload = bytes.copyOfRange(payloadAt, payloadAt + len)
@@ -153,16 +174,25 @@ class FakeOpenPortDevice(
 
     private fun transmit(ch: Int, payload: ByteArray, seq: Int?) {
         if (ch !in openChannels) { reply("are 2 $seq"); return }
-        val answer = ecu?.let { e ->
+        val tooSlow = ecuGivesUpAfterMs?.let { transmitMs(payload.size) > it } == true
+        val answer = ecu?.takeUnless { tooSlow }?.let { e ->
             e.write(payload, 100)
             val buf = ByteArray(1024)
             val n = e.read(buf, 1)
             if (n > 0) buf.copyOf(n) else null
         }
-        if (!dataBeforeAro) reply("aro $seq")
+        val aroInEcho = loopback && aroInsideEcho
+        if (!dataBeforeAro && !aroInEcho) reply("aro $seq")
         if (loopback) {
             record(ch, 0xA0, ts())
-            record(ch, 0x20, payload)
+            if (aroInEcho) {
+                val half = payload.size / 2
+                record(ch, 0x20, payload.copyOf(half))
+                reply("aro $seq")
+                record(ch, 0x20, payload.copyOfRange(half, payload.size))
+            } else {
+                record(ch, 0x20, payload)
+            }
             record(ch, 0x60, ts())
         }
         if (answer != null && filterInstalled) {
@@ -170,7 +200,7 @@ class FakeOpenPortDevice(
             answer.toList().chunked(dataRecordChunk).forEach { record(ch, 0x00, it.toByteArray()) }
             if (startEndMarkers) record(ch, 0x40, ts())
         }
-        if (dataBeforeAro) reply("aro $seq")
+        if (dataBeforeAro && !aroInEcho) reply("aro $seq")
     }
 
     private fun ts() = byteArrayOf(0x22, 0x33, 0x44, 0x55)
@@ -179,8 +209,8 @@ class FakeOpenPortDevice(
         emit(byteArrayOf('a'.code.toByte(), 'r'.code.toByte(), ('0'.code + ch).toByte(), (1 + body.size).toByte(), status.toByte()) + body)
     }
 
-    private fun reply(raw: String) {
-        val text = if (omitSeq && !raw.startsWith("ari")) raw.substringBeforeLast(' ') else raw
+    private fun reply(raw: String, numbered: Boolean = true) {
+        val text = if (omitSeq && numbered && !raw.startsWith("ari")) raw.substringBeforeLast(' ') else raw
         val verb = text.substring(2, 3)
         if (dropNextReplyFor.peek() == verb) { dropNextReplyFor.poll(); return }
         if (lateNextReplyFor.peek() == verb) { lateNextReplyFor.poll(); heldReplies.add(text); return }

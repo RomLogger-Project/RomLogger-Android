@@ -54,6 +54,8 @@ class SyncEngine(
     private val requireTokenBinding: Boolean = true,
     /** S3-D(1) device-local GNSS upload switch; default always ON. */
     private val gnssGate: GnssUploadGate = GnssUploadGate(true, spool),
+    /** S13: profiles to register without waiting for observations (named by unsent results); input = registration key. */
+    private val requiredProfiles: (String) -> List<String> = { emptyList() },
 ) : SyncRunner {
 
     /** Test/compat constructor: a fixed [api] and an unbound token. App wiring uses the primary one. */
@@ -82,6 +84,7 @@ class SyncEngine(
     private var consecutiveFailures = 0
     private var nextAttemptAtMs: Long? = null
     private var lastAckAtMs: Long? = null
+    private var ackedBatch = false
 
     /** Fingerprint (token+settings) under which auth failed / server was incompatible. */
     private var blockedFingerprint: String? = null
@@ -114,7 +117,11 @@ class SyncEngine(
         return Step.Stop(SyncCycleResult.PROGRESS)
     }
 
+    @Volatile override var lastBatchFull = false
+        private set
+
     override fun runOnce(): SyncCycleResult {
+        lastBatchFull = false
         val now = clock.nowMs()
         val ctx = context() ?: run {
             publish(SyncPhase.NOT_CONFIGURED, "server URL, token, device or vehicle not configured")
@@ -181,6 +188,8 @@ class SyncEngine(
         val revisions = buildList {
             addAll(spool.unregisteredProfileRevisionsWithPending(ctx.deviceId, ctx.vehicleId, ctx.registrationKey))
             forceRegister.forEach { id -> spool.profileRevision(id)?.let { add(it) } }
+            requiredProfiles(ctx.registrationKey).filterNot { spool.isProfileRegistered(it, ctx.registrationKey) }
+                .forEach { id -> spool.profileRevision(id)?.let { add(it) } }
         }.distinctBy { it.profileRevisionId }.filter { it.profileRevisionId !in refusedProfiles }
 
         var progress = false
@@ -247,9 +256,10 @@ class SyncEngine(
         val mapped = ArrayList<Pair<StoredRecord, WireRecord>>()
         val invalid = ArrayList<Pair<StoredRecord, String>>()
         val gnssAllowed = gnssGate.allowsGnss()
+        var gnssSkipped = false
         for (r in candidates.take(batchLimit)) {
             if (r.runId != runId) continue
-            if (!gnssAllowed && isGnssObservation(r)) continue // upload OFF: stays local (spool withholds it)
+            if (!gnssAllowed && isGnssObservation(r)) { gnssSkipped = true; continue } // upload OFF: stays local (spool withholds it)
             when (val m = WireMapper.toWire(r)) {
                 is WireMapper.Mapping.Mapped -> mapped += r to m.record
                 is WireMapper.Mapping.NotSendable -> Unit // never leaves the device
@@ -262,13 +272,18 @@ class SyncEngine(
             }
         }
         if (mapped.isEmpty()) {
+            // #31(2): a GNSS-only batch while an OFF is not yet applied must not hold back IMU/ECU.
+            if (invalid.isEmpty() && gnssSkipped && gnssGate.applyRequestedOff()) return Step.Continue(true)
             return if (invalid.isNotEmpty()) Step.Continue(true) else Step.Stop(idle(SyncCycleResult.NOTHING_TO_DO))
         }
 
         val fitted = fitToBudget(ctx, runId, mapped)
         if (!current(ctx)) return scopeChanged()
         // A GNSS upload OFF waits on this permit, so it never lands between the check and the send.
-        return gnssGate.withSendPermit { allowed -> postChecked(ctx, runId, fitted, fromBisect, allowed) }
+        ackedBatch = false
+        val step = gnssGate.withSendPermit { allowed -> postChecked(ctx, runId, fitted, fromBisect, allowed) }
+        lastBatchFull = ackedBatch && !fromBisect && candidates.size >= batchLimit
+        return step
     }
 
     private fun isGnssObservation(r: StoredRecord) = r.kind == RecordKind.OBSERVATION && r.channel == ChannelKind.GNSS
@@ -314,6 +329,7 @@ class SyncEngine(
                     val at = clock.nowMs()
                     spool.markAcked(sent.map { it.recordId }, at)
                     lastAckAtMs = at
+                    ackedBatch = true
                     unknownProfileStreak = 0
                     Step.Continue(true)
                 } else {
@@ -365,6 +381,10 @@ class SyncEngine(
         sent: List<StoredRecord>,
         fromBisect: Boolean,
     ): Step {
+        // #59 P2 (S5): a response is only acted on (quarantine, bisection, backoff) while the
+        // scope this cycle pinned is still live; after a settings/assignment change it says
+        // nothing about the records under the new scope.
+        if (!current(ctx)) return scopeChanged()
         val code = code(res)
         when (res.httpStatus) {
             413 -> {
@@ -425,6 +445,22 @@ class SyncEngine(
                         spool.quarantine(named, "server 409 $code", clock.nowMs())
                         return Step.Continue(true)
                     }
+                }
+                if (code in PERMANENT_409) {
+                    // #36: a conflict the Server will repeat forever for these records. Isolate them
+                    // (kept locally, never deleted) instead of backing off, which would also stall
+                    // every other run. RUN_CONFLICT concerns the whole run, so the batch is isolated
+                    // as is; other codes concern a segment/profile, so bisect down to the records.
+                    if (code == "RUN_CONFLICT" || sent.size == 1) {
+                        spool.quarantine(sent.map { it.recordId }, "server 409 $code; kept locally", clock.nowMs())
+                        _status.value = _status.value.copy(lastError = "server 409 $code; ${sent.size} records isolated locally")
+                        return Step.Continue(true, keepError = true)
+                    }
+                    val half = sent.size / 2
+                    bisectQueue.addFirst(sent.subList(half, sent.size))
+                    bisectQueue.addFirst(sent.subList(0, half))
+                    _status.value = _status.value.copy(lastError = "409 $code; isolating conflicting records")
+                    return Step.Continue(true, keepError = true)
                 }
                 if (fromBisect) bisectQueue.addFirst(sent)
                 return Step.Stop(fail("server 409 $code; data kept", res.retryAfterSec, phase = SyncPhase.ERROR))
@@ -557,5 +593,14 @@ class SyncEngine(
 
     private companion object {
         const val PLACEHOLDER_ID = "00000000-0000-4000-8000-000000000000"
+
+        /**
+         * Server b2c46fc `store.ingest_batch` 409 codes that never resolve by retrying the same
+         * records (wire v1 §2.3: keep the originals, do not overwrite). RECORD_ID/SEQUENCE
+         * conflicts normally name the record and are handled above; without a name they are
+         * bisected like the others. Unknown 409 codes keep the conservative backoff.
+         */
+        val PERMANENT_409 = setOf("RUN_CONFLICT", "PROFILE_SCOPE", "SEGMENT_CONFLICT", "SEGMENT_PROFILE_CONFLICT",
+            "RECORD_ID_CONFLICT", "SEQUENCE_CONFLICT")
     }
 }
