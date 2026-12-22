@@ -167,9 +167,10 @@ check no_resend "$n" "$(snapshots)" "snapshots after an app restart"
 if [ ! -e "$STATE/server/product_v1/logger_definition.py" ]; then
   record server_definition NOT_RUN "this Server has no definition delivery"
 else
-  # Self-made: the bundled demo definition with a comment, so that it is another file than the bundled one.
-  { cat "$HERE/../../../core/src/main/resources/io/github/zawa356/romlogger/core/vehicle/product/synthetic_product_definition.xml"
-    echo "<!-- registered on the Server -->"; } > "$WORK/registered.xml"
+  # Self-made: the bundled demo definition in the shape of the distributed files (BOM, inline DTD) and with
+  # the encoding alias and non-ASCII text the Server accepts, read here by Android's own XML parser.
+  { printf '\357\273\277<?xml version="1.0" encoding="UTF8"?>\n<!DOCTYPE logger [\n<!ELEMENT logger ANY>\n]>\n<!-- Serverに登録した合成データ -->\n'
+    tail -n +2 "$HERE/../../../core/src/main/resources/io/github/zawa356/romlogger/core/vehicle/product/synthetic_product_definition.xml"; } > "$WORK/registered.xml"
   SHA=$(sha256sum "$WORK/registered.xml" | cut -d' ' -f1)
   tap_text exact "設定" 15 && set_debug_mode false || abort server_definition "debug mode not switched off"
   slow_find prefix "定義: 未読込" >/dev/null || abort server_definition "the demo definition is still in use without debug mode"
