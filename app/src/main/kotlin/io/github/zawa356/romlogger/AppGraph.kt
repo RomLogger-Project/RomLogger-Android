@@ -200,6 +200,11 @@ class AppGraph(context: Context) {
         gnssUploadCommits.execute { runCatching { gnssUploadGate.commit(enabled) } }
     }
 
+    /** S8: read-only state of the connection details and last-run screen. */
+    val diagnostics: io.github.zawa356.romlogger.diagnostics.DiagnosticsSource by lazy {
+        io.github.zawa356.romlogger.diagnostics.DiagnosticsSource(this)
+    }
+
     val session: MeasurementSession by lazy {
         SessionManager(spool, SystemClock, UuidGenerator, { settings.settings.value })
     }

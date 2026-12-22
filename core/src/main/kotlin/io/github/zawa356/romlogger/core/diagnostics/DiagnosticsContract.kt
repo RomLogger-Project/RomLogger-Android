@@ -138,6 +138,15 @@ data class ChannelSummary(
     val neverRan: Tri,
 )
 
+/** How far the ECU link of one run got. */
+enum class EcuReach {
+    /** Never answered the init: adapter, power or K-line. */
+    NOT_CONNECTED,
+    /** Answered the init, but no value was stored. */
+    CONNECTED_NO_VALUE,
+    VALUES_STORED,
+}
+
 /** The latest finished run, rebuilt from the database (survives a restart). Counts belong to this run only. */
 data class RunSummary(
     /** Internal key; never shown in full, never shared. */
@@ -156,6 +165,10 @@ data class RunSummary(
     val sync: RunSyncCounts,
     /** Part of the run was deleted locally after the Server acknowledged it. */
     val partlyPurged: Boolean,
+    /** Null = the run had no ECU source, or unknown. */
+    val ecuReach: EcuReach? = null,
+    /** Classified ECU failures of the run in the order they first appeared (distinct). */
+    val ecuIssues: List<DiagIssue> = emptyList(),
 )
 
 /** Result of looking for the last run. */

@@ -58,6 +58,14 @@ else record vehicle_ui FAIL "ECU接続 chip missing on the daily meter"; fi
 if find_node prefix "開始前に必要" >/dev/null; then record blockers_shown PASS "start blockers shown next to start (no definition / adapter)"
 else record blockers_shown FAIL "start blockers not shown before setup"; fi
 
+# S8: the details screen, one tap from the status strip. Shows state only; it must never start a run.
+open_diag() { tap_text prefix "接続診断・記録結果 ›" 10 && wait_for exact "現在の接続状況$1" 10 >/dev/null && sleep 2 && dump_ui; }
+close_diag() { tap_text prefix "← メーター" 10; wait_meter 15; }
+diag_has() { # diag_has <step> <mode> <text> <detail>
+  if find_node "$2" "$3" >/dev/null; then record "$1" PASS "$4"; else record "$1" FAIL "$4: not shown; screen texts: $(texts)"; fi
+}
+texts() { grep -o 'text="[^"]*"' "$OUT/ui-last.xml" | sed 's/^text=//' | grep -v '""' | tr '\n' ' ' | cut -c1-1500; }
+
 # 1. Real-vehicle mode (default) without definition/adapter: start must be refused, never fall back to synthetic.
 tap_text exact "記録開始" 10 || true
 sleep 6
@@ -70,11 +78,20 @@ else
 fi
 screenshot daily-openport-refused
 
+if open_diag ""; then
+  diag_has diag_failed_usb exact "OpenPortが接続されていません" "no adapter: USB stage failed with its reason"
+  diag_has diag_failed_action prefix "次の操作: " "next step shown"
+  diag_has diag_failed_ecu exact "未実施" "later stages stay 未実施"
+  diag_has diag_no_run exact "まだありません" "no last run yet"
+  screenshot daily-diag-failed
+  if service_running; then record diag_passive FAIL "a service runs after opening the details"; else record diag_passive PASS "opening the details started nothing"; fi
+else record diag_failed_usb FAIL "details screen not opened"; fi
+close_diag
+
 # 2. Settings: synthetic SSM source + bundled synthetic definition.
 tap_text exact "設定" 10 || record open_settings FAIL "設定 not found"
 if pos=$(find_in_settings exact "合成SSM（試験用・合成データ）"); then adb shell input tap $pos; sleep 1; record mode_synthetic PASS "合成SSM selected"
 else record mode_synthetic FAIL "合成SSM option not found"; fi
-texts() { grep -o 'text="[^"]*"' "$OUT/ui-last.xml" | sed 's/^text=//' | grep -v '""' | tr '\n' ' ' | cut -c1-1500; }
 pos=$(find_in_settings exact "合成デモ定義を読込（合成）") || pos=
 if [ -n "$pos" ]; then adb shell input tap $pos; record load_synthetic PASS "synthetic definition requested"
 else record load_synthetic FAIL "合成デモ定義 button not found; screen texts: $(texts)"; fi
@@ -108,6 +125,12 @@ n_meas=$(grep -o 'text="実測"' "$OUT/ui-last.xml" | wc -l)
 if [ "$n_syn" -ge 1 ] && [ "$n_meas" -eq 0 ]; then record values_synthetic PASS "values labelled 合成 ($n_syn), none labelled 実測"
 else record values_synthetic FAIL "合成 labels=$n_syn 実測 labels=$n_meas (synthetic run must never show 実測)"; fi
 screenshot daily-meter-logging-synthetic
+if open_diag "（合成データ）"; then
+  diag_has diag_recording exact "記録中です（端末内に保存しています）" "recording confirmed from stored records, nothing blocking"
+  diag_has diag_recording_no_result prefix "記録中です。停止すると" "no result of an earlier run while recording"
+  screenshot daily-diag-recording
+else record diag_recording FAIL "details screen not opened while recording"; fi
+close_diag
 adb shell settings put system user_rotation 0 >/dev/null 2>&1 || true
 
 # 4. Stop.
@@ -115,6 +138,41 @@ if tap_text exact "記録停止" 10 && wait_for exact "記録開始" 20 >/dev/nu
 sleep 3
 if service_running; then record service_stopped FAIL "MeasurementService still running"; else record service_stopped PASS "service stopped"; fi
 screenshot daily-stopped
+# 5. S8: result after the stop, share preview (never sent), and the same result after a process restart.
+ecu_count() { python3 - "$OUT/ui-last.xml" <<'PY'
+import re, sys, xml.etree.ElementTree as ET
+t = [n.get("text") or "" for n in ET.parse(sys.argv[1]).getroot().iter("node")]
+i = next((i for i, x in enumerate(t) if x.startswith("ECUの記録")), None)
+print(next((x for x in t[i + 1:i + 4] if re.fullmatch(r"[1-9][0-9]*件", x)), "") if i is not None else "")
+PY
+}
+if open_diag "（合成データ）"; then
+  sleep 2; dump_ui
+  diag_has diag_result_end exact "正常に停止" "last run: normal stop"
+  diag_has diag_result_synthetic exact "ECUの記録（合成）" "ECU count labelled 合成"
+  n1=$(ecu_count)
+  if [ -n "$n1" ]; then record diag_result_count PASS "ECU records: $n1"; else record diag_result_count FAIL "no ECU count; $(texts)"; fi
+  screenshot daily-diag-result
+  tap_text exact "診断テキストを確認" 10 && wait_for exact "共有する内容の確認" 10 >/dev/null
+  dump_ui; screenshot daily-diag-share-preview
+  # Everything on this screen is synthetic; the real allow-list check is DiagnosticsShareTextTest.
+  if grep -q "RomLogger 診断メモ" "$OUT/ui-last.xml" && ! grep -oE 'text="RomLogger 診断メモ[^"]*"' "$OUT/ui-last.xml" | grep -qE '://|[0-9a-f]{8}-[0-9a-f]{4}|[0-9]{8,}|20[0-9]{2}[-/]'; then
+    record diag_share_preview PASS "preview shown, no ID, URL or absolute time"
+  else record diag_share_preview FAIL "preview missing or contains an identifier"; fi
+  tap_text exact "共有先を選ぶ" 10; sleep 4
+  if sh_adb dumpsys activity activities | grep -qiE "ChooserActivity|ResolverActivity|intentresolver"; then record diag_share_sheet PASS "Android share sheet opened by the explicit tap"
+  else record diag_share_sheet FAIL "share sheet not opened"; fi
+  screenshot daily-diag-share-sheet
+  adb shell input keyevent KEYCODE_BACK; sleep 2
+else record diag_result_end FAIL "details screen not opened after the stop"; fi
+adb shell am force-stop "$PKG"; sleep 2
+if launch 40 && open_diag "（合成データ）"; then
+  sleep 2; dump_ui; n2=$(ecu_count)
+  if [ -n "$n2" ] && [ "$n1" = "$n2" ]; then record diag_result_restart PASS "same result after a process restart ($n2)"
+  else record diag_result_restart FAIL "before=$n1 after=$n2"; fi
+  diag_has diag_no_carry_over exact "準備完了。記録を開始できます" "connection stages start fresh after the restart"
+  screenshot daily-diag-after-restart
+else record diag_result_restart FAIL "details screen not opened after the restart"; fi
 c=$(crash_count)
 if [ "${c:-0}" -eq 0 ]; then record no_crash PASS "no crash"; else record no_crash FAIL "$c crash(es)"; adb logcat -d -b crash > "$OUT/crash.log" 2>/dev/null; fi
 adb logcat -d 2>/dev/null | grep -E "RomLogger|MeasurementService|AndroidRuntime" | tail -300 > "$OUT/logcat-tail.txt" || true

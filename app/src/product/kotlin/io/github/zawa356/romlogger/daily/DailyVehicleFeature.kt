@@ -409,6 +409,12 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                 if (issue == null) issue = DiagIssue.ADAPTER_IDENTIFY_FAILED // identified, but closing it failed
                 "識別に失敗しました（${e.javaClass.simpleName}）"
             }
+            if (openPort()?.deviceName != dev.deviceName) {
+                // S8 (#66): detached during the check; its result must not replace the detach.
+                _ui.update { it.copy(busy = false) }
+                clearAdapter("アダプターが外されました")
+                return
+            }
             checkedAdapter = AdapterResult(dev.deviceName, issue)
             _ui.update { it.copy(busy = false, adapterLine = line, adapterOk = ok) }
             refreshUi()

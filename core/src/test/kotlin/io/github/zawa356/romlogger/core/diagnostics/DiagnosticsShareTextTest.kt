@@ -21,17 +21,19 @@ class DiagnosticsShareTextTest {
 
     private fun assertAllowed(text: String) {
         val lines = text.lines()
-        assertTrue(lines.size <= 25, "${lines.size} lines")
+        assertTrue(lines.size <= 28, "${lines.size} lines")
         val status = "(未実施|対象外|待機|完了|失敗)(（(${DiagIssue.entries.joinToString("|") { it.name }})）)?"
         val stage = "(USB検出|USB許可|アダプター|定義|ECU初回応答|記録|同期): $status"
         val ch = "(ECU|GNSS|IMU)(・(ECU|GNSS|IMU))*"
         val n = "([0-9]+件|不明)"
+        val err = "(${DiagIssue.entries.joinToString("|") { Regex.escape(DiagnosticsText.issueText(it)) }})"
         val allowed = listOf(
             "RomLogger 診断メモ", "アプリ版: (不明|[0-9.]+(-[a-z]+)*)（-?[0-9]+）", "現在の入力: (合成|実測)", "最初に確認する段階: (なし|$stage)",
             "\\[接続の段階\\]", "\\[直近の記録\\]", stage, "直近の記録: (まだありません|不明（読み取れませんでした）)",
             "記録時間: (不明|([0-9]+時間)?([0-9]+分)?[0-9]+秒(（最後の記録まで）)?)",
             "終わり方: (正常に停止|端末への保存に失敗して終了|途中で中断（停止の記録なし）|不明（停止の記録が端末に残っていません）)",
             "(ECU|GNSS|IMU)の記録（(合成|実測|合成/実測不明)）: $n(（一度も取得できず）|（端末に残っていない記録があります）)?", "記録件数: 不明",
+            "ECUの到達段階: (値を記録|応答あり、値の記録なし|応答なし|不明)", "ECUのエラー: $err(、$err)*",
             "欠測: (あり|なし|不明)", "切断: (不明|なし|あり（$ch）(、${ch}は不明)?|${ch}は不明、ほかはなし)", "取りこぼし: (なし|不明|あり（([0-9]+件|件数不明)）)",
             "この記録の同期: 送信済み $n／未送信 $n／端末内のみ $n(（GNSS送信OFFなどで送らない記録）)?／隔離 $n",
             "端末全体の未送信（全記録の合計）: $n", "※位置、日時、車両や端末の識別子、接続先、計測値は含みません。",
@@ -88,6 +90,8 @@ class DiagnosticsShareTextTest {
         assertAllowed(DiagnosticsShareText.build(app, connection(), LastRun.Unavailable, 3))
         for (end in RunEnd.entries) for (a in Tri.entries) for (b in Tri.entries) for (n in listOf(null, 0L, 12L)) for (p in Provenance.entries + null)
             assertAllowed(DiagnosticsShareText.build(app, connection(), LastRun.Found(summary(end, a, b, n, p)), n))
+        for (reach in EcuReach.entries) assertAllowed(DiagnosticsShareText.build(app, connection(), LastRun.Found(
+            summary(RunEnd.STOPPED, Tri.NO, Tri.NO, 0, null).copy(ecuReach = reach, ecuIssues = DiagIssue.entries)), 0))
     }
 
     private fun summary(end: RunEnd, a: Tri, b: Tri, n: Long?, p: Provenance?) = RunSummary(

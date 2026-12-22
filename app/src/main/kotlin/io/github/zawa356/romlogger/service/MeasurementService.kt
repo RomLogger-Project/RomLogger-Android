@@ -18,6 +18,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import io.github.zawa356.romlogger.MainActivity
 import io.github.zawa356.romlogger.RomLoggerApplication
+import io.github.zawa356.romlogger.core.acquisition.LoggerState
 import io.github.zawa356.romlogger.core.vehicle.daily.RunStartTrigger
 import io.github.zawa356.romlogger.vehicle.VehicleStartRefused
 import io.github.zawa356.romlogger.sync.SyncCoordinator
@@ -29,6 +30,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -96,6 +98,7 @@ class MeasurementService : Service() {
                 attempt.ensureActive()                // stop meanwhile: nothing started, authorization revoked below
                 g.session.start(rev, sources)
                 startSyncLoop()
+                endRunOnWriteFailure(attempt.generation)
             }
 
             override fun cancelled(attempt: io.github.zawa356.romlogger.core.acquisition.RunSequencer.Attempt) {
@@ -111,7 +114,7 @@ class MeasurementService : Service() {
                     else -> Log.e(TAG, "session start failed: ${error.javaClass.simpleName}")
                 }
                 runCatching { graph.vehicle?.onRunEnded(attempt.generation) }
-                leaveForegroundLater()
+                leaveForegroundLater(attempt.generation)
             }
         }
         when (seq.requestStart(callbacks) { attempt ->
@@ -119,7 +122,7 @@ class MeasurementService : Service() {
             notifyStartRefused(m)
             runCatching { graph.vehicle?.onStartRefused(m) }
             runCatching { graph.vehicle?.onRunEnded(attempt.generation) }
-            leaveForegroundLater()
+            leaveForegroundLater(attempt.generation)
         }) {
             is io.github.zawa356.romlogger.core.acquisition.RunSequencer.StartDecision.Accepted -> Unit
             // Already starting/recording (keeps running) or still stopping (the stop releases the service).
@@ -127,8 +130,33 @@ class MeasurementService : Service() {
         }
     }
 
-    private fun leaveForegroundLater() {
-        scope.launch(Dispatchers.Main) { leaveForegroundAndStop() }
+    /** S8 (#66): skipped when a newer start was accepted meanwhile; that run keeps the service. */
+    private fun leaveForegroundLater(generation: Long) {
+        scope.launch(Dispatchers.Main) {
+            if (graph.runSequencer.currentGeneration == generation) leaveForegroundAndStop()
+        }
+    }
+
+    /**
+     * S8 (#66): a storage write failure ends the session by itself (ERROR). End the run here as well;
+     * otherwise the sequencer stays RUNNING and every later start or adapter check is refused. The
+     * session keeps showing ERROR and the reason until the next start.
+     */
+    private fun endRunOnWriteFailure(generation: Long) {
+        scope.launch {
+            val end = graph.session.snapshot.first { it.loggerState != LoggerState.STARTING && it.loggerState != LoggerState.LOGGING }
+            if (end.loggerState != LoggerState.ERROR || graph.runSequencer.currentGeneration != generation) return@launch
+            Log.w(TAG, "recording ended by a storage failure")
+            endRun()
+        }
+    }
+
+    /** Queues the end of the current run. False when nothing was starting or recording. */
+    private fun endRun(): Boolean = graph.runSequencer.requestStop { generation, _ ->
+        syncJob?.cancel()
+        endSession(generation)
+        requestSyncAfterStop()
+        leaveForegroundLater(generation)
     }
 
     private fun startSyncLoop() {
@@ -152,13 +180,7 @@ class MeasurementService : Service() {
 
     private fun stopMeasurement() {
         syncJob?.cancel()
-        val requested = graph.runSequencer.requestStop { generation, _ ->
-            syncJob?.cancel()
-            endSession(generation)
-            requestSyncAfterStop()
-            leaveForegroundLater()
-        }
-        if (!requested) {
+        if (!endRun()) {
             // Nothing starting or recording (or a stop already queued, which releases the service itself).
             if (graph.runSequencer.currentPhase == io.github.zawa356.romlogger.core.acquisition.RunSequencer.Phase.IDLE) {
                 requestSyncAfterStop()

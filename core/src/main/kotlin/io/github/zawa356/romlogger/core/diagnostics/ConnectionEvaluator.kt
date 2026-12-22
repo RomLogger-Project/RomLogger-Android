@@ -28,15 +28,16 @@ object ConnectionEvaluator {
     }
 
     /**
-     * An ECU stage that is NOT_RUN only waits for the recording to start, so it is not reported as
-     * the blocker: RECORDING then carries the reason (ready, refused, safety, storage). Otherwise
-     * a refused start or a storage failure would always be hidden behind it.
+     * First stage that is stuck (failed or waiting); a stage that was merely not tried yet (adapter
+     * check, ready to start) is named only when nothing is stuck, so it never hides the reason of a
+     * refused start. ECU NOT_RUN only waits for the recording to start and is never the answer.
      */
-    private fun firstBlocked(stages: List<DiagStage>): DiagStage? =
-        stages.firstOrNull {
-            it.id != DiagStageId.SYNC && it.status != DiagStatus.OK && it.status != DiagStatus.NOT_APPLICABLE &&
-                !(it.id == DiagStageId.ECU_FIRST_RESPONSE && it.status == DiagStatus.NOT_RUN)
-        } ?: stages.firstOrNull { it.id == DiagStageId.SYNC && it.status == DiagStatus.FAILED }
+    private fun firstBlocked(stages: List<DiagStage>): DiagStage? {
+        val local = stages.filter { it.id != DiagStageId.SYNC }
+        return local.firstOrNull { it.status == DiagStatus.FAILED || it.status == DiagStatus.WAITING }
+            ?: local.firstOrNull { it.status == DiagStatus.NOT_RUN && it.id != DiagStageId.ECU_FIRST_RESPONSE }
+            ?: stages.firstOrNull { it.id == DiagStageId.SYNC && it.status == DiagStatus.FAILED }
+    }
 
     private fun running(i: DiagnosticsInput): Boolean =
         !i.writeFailed && (i.loggerState == LoggerState.STARTING || i.loggerState == LoggerState.LOGGING)

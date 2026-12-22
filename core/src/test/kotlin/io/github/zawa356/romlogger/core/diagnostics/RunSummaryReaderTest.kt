@@ -407,6 +407,29 @@ class RunSummaryReaderTest {
         assertEquals(Tri.NO, c.disconnected)
     }
 
+    @Test fun ecuProgressAndClassifiedErrorsOfTheRun() {
+        val db = Db()
+        fun run(vararg states: SourceState, values: Int = 0): RunSummary {
+            val ecu = FakeSource(ChannelKind.ECU, onStart = SourceStatus.CONNECTING)
+            db.session.start(rev(allParams), bind(ecu))
+            db.awaitState(ChannelKind.ECU, SourceStatus.CONNECTING)
+            for (s in states) { ecu.state.value = s; db.awaitState(ChannelKind.ECU, s.status) }
+            if (values > 0) ecu.emit(now.get(), values)
+            now.addAndGet(1_000)
+            db.session.stop()
+            return db.last()
+        }
+        val silent = run(SourceState(SourceStatus.ERROR, "ECU init failed (TIMEOUT: x)"), SourceState(SourceStatus.CONNECTING),
+            SourceState(SourceStatus.ERROR, "vehicle link refused for safety: reconnect limit reached (3 in a row)"))
+        assertEquals(EcuReach.NOT_CONNECTED, silent.ecuReach)
+        assertEquals(listOf(DiagIssue.ECU_INIT_FAILED, DiagIssue.ECU_LINK_REFUSED), silent.ecuIssues)
+        assertEquals(listOf(DiagIssue.ADAPTER_OPEN_FAILED), run(SourceState(SourceStatus.UNAVAILABLE, "x")).ecuIssues)
+        assertEquals(EcuReach.CONNECTED_NO_VALUE, run(SourceState(SourceStatus.RUNNING)).ecuReach)
+        val ok = run(SourceState(SourceStatus.RUNNING), values = 2)
+        assertEquals(EcuReach.VALUES_STORED, ok.ecuReach)
+        assertEquals(emptyList(), ok.ecuIssues) // nothing carried over from the earlier runs
+    }
+
     @Test fun queueDropsAreCounted() {
         val entered = CountDownLatch(1); val release = CountDownLatch(1)
         val db = Db(config = SessionConfig(queueCapacity = 2, batchMaxRecords = 1)) { real ->

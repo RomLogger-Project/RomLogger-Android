@@ -99,7 +99,12 @@ class ConnectionEvaluatorTest {
         i.vehicle { copy(usbPermission = UsbPermissionFact.DENIED) }
             .check(DiagStageId.USB_PERMISSION, DiagStatus.FAILED, DiagIssue.USB_PERMISSION_DENIED)
         i = i.vehicle { copy(usbPermission = UsbPermissionFact.GRANTED) }
-        assertEquals(DiagStage(DiagStageId.ADAPTER, DiagStatus.NOT_RUN, DiagIssue.ADAPTER_NOT_CHECKED), i.blocked())
+        // An adapter that was not checked yet never hides something that really failed.
+        i.check(DiagStageId.ADAPTER, DiagStatus.NOT_RUN, DiagIssue.ADAPTER_NOT_CHECKED)
+        assertEquals(DiagIssue.DEFINITION_MISSING, i.blockedIssue())
+        val prepared = i.vehicle { copy(definition = DefinitionFact.OWNER, safetyAcknowledged = true) }
+        assertEquals(DiagIssue.ADAPTER_NOT_CHECKED, prepared.blockedIssue())
+        assertEquals(DiagIssue.START_REFUSED, prepared.vehicle { copy(startRefused = true) }.blockedIssue())
         i.vehicle { copy(adapterIssue = DiagIssue.ADAPTER_CHECKING) }
             .check(DiagStageId.ADAPTER, DiagStatus.WAITING, DiagIssue.ADAPTER_CHECKING)
         i.vehicle { copy(adapterIssue = DiagIssue.ADAPTER_VOLTAGE_OUT_OF_RANGE) }

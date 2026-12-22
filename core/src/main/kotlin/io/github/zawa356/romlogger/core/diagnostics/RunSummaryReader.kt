@@ -142,18 +142,35 @@ class RunSummaryReader(private val driver: SqlDriver) {
         // Without a stored end the last record counts, unless later ones may have been deleted.
         val endMs = run.endedAtMs ?: last?.capturedAtMs?.takeIf { closing != null || !purged }
 
+        val channels = channels(run.runId, head, groups, stateEvents, countsKnown, complete, lost == 0L)
+        val ecuHistory = stateEvents.filter { it.data?.channel() == ChannelKind.ECU }
         val (droppedAny, droppedCount) = drops(run.runId, groups, stop, complete)
         return RunSummary(
             runId = run.runId,
             end = end,
             durationMs = endMs?.let { it - run.startedAtMs }?.takeIf { it >= 0 },
-            channels = channels(run.runId, head, groups, stateEvents, countsKnown, complete, lost == 0L),
+            channels = channels,
             valuesMissing = yesNo(groups.any { it.eventType == EventTypes.VALUES_MISSING }, complete),
             dropped = droppedAny,
             droppedCount = droppedCount,
             sync = RunSyncCounts(pending, acked, quarantined, localOnly),
             partlyPurged = purged,
+            ecuReach = if (channels.none { it.channel == ChannelKind.ECU }) null else when {
+                groups.any { it.kind == RecordKind.OBSERVATION.name && it.channel == ChannelKind.ECU } -> EcuReach.VALUES_STORED
+                !complete -> null
+                ecuHistory.any { it.status() == SourceStatus.RUNNING } -> EcuReach.CONNECTED_NO_VALUE
+                else -> EcuReach.NOT_CONNECTED
+            },
+            ecuIssues = ecuHistory.take(MAX_EVENTS).mapNotNull(::ecuFailure).distinct(),
         )
+    }
+
+    /** Only the classification leaves this class, never the stored detail text. */
+    private fun ecuFailure(e: EventRow): DiagIssue? = when (val s = e.status()) {
+        SourceStatus.ERROR -> ecuIssueOf(s, e.data?.text("detail"))
+        // SsmEcuSource reports UNAVAILABLE only when the adapter could not be opened.
+        SourceStatus.UNAVAILABLE -> DiagIssue.ADAPTER_OPEN_FAILED
+        else -> null
     }
 
     /** `logging_stop` carries the total of the run, so it answers even when the gap records themselves were purged. */

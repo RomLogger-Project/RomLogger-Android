@@ -25,6 +25,13 @@ object RunSummaryText {
             RunEnd.UNKNOWN -> "$UNKNOWN（停止の記録が端末に残っていません）"
         })
         if (s.channels.isEmpty()) add("記録件数" to UNKNOWN)
+        if (s.channels.any { it.channel == ChannelKind.ECU }) add("ECUの到達段階" to when (s.ecuReach) {
+            EcuReach.VALUES_STORED -> "値を記録"
+            EcuReach.CONNECTED_NO_VALUE -> "応答あり、値の記録なし"
+            EcuReach.NOT_CONNECTED -> "応答なし"
+            null -> UNKNOWN
+        })
+        if (s.ecuIssues.isNotEmpty()) add("ECUのエラー" to s.ecuIssues.joinToString("、") { DiagnosticsText.issueText(it) })
         s.channels.forEach { add("${channel(it.channel)}の記録（${provenance(it.provenance)}）" to observations(it, s.partlyPurged)) }
         add("欠測" to tri(s.valuesMissing))
         add("切断" to disconnected(s.channels))
