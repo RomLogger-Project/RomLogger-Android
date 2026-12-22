@@ -19,3 +19,5 @@
 Sprint 1残課題・P0/P1を確認後、実機でSDK/USB/センサー/CarPlay共存、停車時OpenPort通信、テスト用Server接続、電源断・再送・遠隔変更・更新を確認する。正式署名とGitHub Releases公開は別途承認。スプリント数は実機結果により決定し、P2/P3で完成を遅らせない。
 
 現況（2026-12-21）: Sprint 2・3 は main 統合済み。Sprint 4-A（実機操作なしの先行開発、[S4 台帳](progress/S4.md)）は統合 Draft PR でレビュー中。Sprint 4-B（BP5/X10 の実車受入、[手順](testing/s4-field-acceptance.md)）はオーナーの指示待ち。
+
+定義XMLの自動取り込み（2026-12-22 追加、[台帳](progress/definition-delivery.md)）: Serverに登録した定義XMLを車載機が取り込む。Android側は Draft PR #85 で実装済み。残りは本物のServerとの結合試験、Beam Pro での確認、X10 での確認の順。Server側（PR #164）が先に main・本番へ入る必要があり、Android側のマージ順は #83 → #84 → #85。未対応のServerにつないでも従来のファイル選択で動く。

@@ -1,7 +1,7 @@
 # 定義XMLを Server から自動で取り込む
 
 - 依頼：2026-12-22。車載機で XML を選ぶ手間をなくす。登録は PC のブラウザで1回、車載機はペアリング後に自動で取り込む。
-- 契約の正本：RomRaiderServer `docs/interfaces/logger_definition_delivery_v1.md`、版 1.0（[PR #164](https://github.com/zawa356/RomRaiderServer/pull/164) の `6929252`、未マージ）。
+- 契約の正本：RomRaiderServer `docs/interfaces/logger_definition_delivery_v1.md`、版 1.0（[PR #164](https://github.com/zawa356/RomRaiderServer/pull/164) の `83e7d92`、未マージ）。
 - 前提：PR #83（DOCTYPE 付き XML の読み込み）→ #84（APK 一本化）の後に入れる。
 
 ## 動き

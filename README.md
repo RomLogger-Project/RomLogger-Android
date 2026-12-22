@@ -22,6 +22,7 @@ RomLogger のAndroid車載クライアント用リポジトリ。車両の読み
 - Sprint 9（RC の配布と上書き更新、#71）: 台帳 [S9](docs/progress/S9.md)。
 - Sprint 10（X10 での常用性・遠隔変更許可の保存、#70）: 台帳 [S10](docs/progress/S10.md)、X10 確認手順 [s10-x10-acceptance.md](docs/testing/s10-x10-acceptance.md)。
 - Sprint 13-E（遠隔変更の失敗からの復帰、結果の保持・再送）: 台帳 [S13-E](docs/progress/S13-E.md)。
+- 定義XMLの自動取り込み（Serverに1回登録、車載機はペアリング後に自動取得）: Draft PR #85、台帳 [definition-delivery](docs/progress/definition-delivery.md)。
 - 実車・X10 での受入は未実施。オーナーの明示指示と立会いが前提。
 
 ## 開発資料

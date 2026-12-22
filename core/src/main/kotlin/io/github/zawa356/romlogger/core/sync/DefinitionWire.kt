@@ -4,7 +4,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /*
- * Logger definition delivery v1 (RomRaiderServer 6929252,
+ * Logger definition delivery v1 (RomRaiderServer 83e7d92,
  * docs/interfaces/logger_definition_delivery_v1.md §2).
  * Independent of commands, reconcile and display delivery; needs no remote-change permission.
  */
