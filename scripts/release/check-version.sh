@@ -21,9 +21,13 @@ is_version_tag "$tag" || die "tag must be vX.Y.Z or vX.Y.Z-rc.N (got: $tag)"
 tags=$(git tag --list 'v*')
 grep -qxF "$tag" <<< "$tags" || die "tag $tag not in this checkout (tags not fetched?)"
 while read -r t; do
-  is_version_tag "$t" && [ "$t" != "$tag" ] || continue
+  is_version_tag "$t" || continue
   old=$(git show "refs/tags/$t:app/build.gradle.kts" | sed -n 's/^val productVersionCode = \([0-9][0-9]*\)$/\1/p')
   [[ "$old" =~ ^[0-9]+$ ]] || die "cannot read productVersionCode of $t"
+  if [ "$t" = "$tag" ]; then # also proves that the next release will be able to read this one
+    [ "$code" = "$old" ] || die "versionCode $code of the APK differs from productVersionCode $old of $t"
+    continue
+  fi
   [ "$code" -gt "$old" ] || die "versionCode $code of $tag must be greater than $old of $t"
 done <<< "$tags"
 

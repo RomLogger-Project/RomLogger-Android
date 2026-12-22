@@ -42,9 +42,13 @@ git tag -d v0.1.0-rc.2 > /dev/null
 expect ok prerelease=true "$CHECK" v0.1.0-rc.10 0.1.0-rc.10 101
 version 0.1.0 101
 expect fail "must be greater than 101 of v0.1.0-rc.10" "$CHECK" v0.1.0 0.1.0 101
+expect fail "differs from productVersionCode 101" "$CHECK" v0.1.0 0.1.0 102
+git tag -d v0.1.0 > /dev/null; version 0.1.0 "102 // comment"
+expect fail "cannot read productVersionCode of v0.1.0" "$CHECK" v0.1.0 0.1.0 102
+git tag -d v0.1.0 > /dev/null; version 0.1.0 102
 expect ok prerelease=false "$CHECK" v0.1.0 0.1.0 102
-git tag -a v0.0.9 -m old HEAD~1 # annotated tags count too
-expect fail "must be greater than 101 of v0.0.9" "$CHECK" v0.1.0 0.1.0 101
+git tag -a v0.0.9 -m old HEAD # annotated tags count too
+expect fail "must be greater than 102 of v0.0.9" "$CHECK" v0.1.0 0.1.0 102
 for bad in v0.1 0.1.0 v0.1.0-rc v0.1.0-rc.0 v0.1.0-rc.01 v0.1.0-rc.1.2 v0.1.0-RC.1 v0.1.0-beta.1 v0.1.0-updatetest1 v01.1.0 $'v0.1.0\nv0.1.1'; do
   expect fail "tag must be" "$CHECK" "$bad" "${bad#v}" 200
 done

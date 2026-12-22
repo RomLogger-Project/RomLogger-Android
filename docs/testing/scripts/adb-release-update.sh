@@ -203,7 +203,7 @@ update_to() {
 }
 # Every preference the old version had must still be there with the same value.
 changed_prefs() {
-  python3 - "$1" "$2" <<'PY'
+  python3 - "$1" "$2" <<'PY' || echo "comparison failed"
 import pathlib, sys, xml.etree.ElementTree as ET
 def load(d):
     out = {}
