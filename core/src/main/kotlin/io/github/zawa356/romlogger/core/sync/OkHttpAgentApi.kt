@@ -13,6 +13,7 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okio.Buffer
 import okio.BufferedSink
 import java.io.IOException
 import java.time.ZonedDateTime
@@ -87,11 +88,40 @@ class OkHttpAgentApi(
             WireJson.keepNulls.encodeToString(WireDisplayReportRequest.serializer(), req),
             WireStatusResult.serializer())
 
+    override fun checkDefinition(req: WireDefinitionCheckRequest): ApiResult<WireDefinitionCheckResponse> =
+        call("POST", listOf("logger-definition", "check"),
+            WireJson.keepNulls.encodeToString(WireDefinitionCheckRequest.serializer(), req),
+            WireDefinitionCheckResponse.serializer())
+
+    /** gzip is negotiated and undone by OkHttp; [sizeBytes] is the size after that. */
+    override fun downloadDefinition(sha256: String, sizeBytes: Long, aborted: () -> Boolean): ApiResult<ByteArray> =
+        exchange("GET", listOf("logger-definition", sha256, "content"), null, "application/xml",
+            client.newBuilder().callTimeout(DOWNLOAD_TIMEOUT_MIN, TimeUnit.MINUTES).build()) { resp ->
+            if (resp.code !in 200..299) return@exchange httpError(resp)
+            val source = resp.body?.source() ?: return@exchange ApiResult.NetworkError("HTTP ${resp.code}: response body missing")
+            val out = Buffer()
+            while (true) {
+                if (aborted()) return@exchange ApiResult.NetworkError("download aborted")
+                if (source.read(out, DOWNLOAD_CHUNK_BYTES) == -1L) break
+                if (out.size > sizeBytes) return@exchange ApiResult.NetworkError("response body larger than announced")
+            }
+            ApiResult.Ok(resp.code, out.readByteArray())
+        }
+
     private fun <T> call(
         method: String,
         segments: List<String>,
         json: String,
         serializer: KSerializer<T>,
+    ): ApiResult<T> = exchange(method, segments, SentOnce(json.toRequestBody(JSON_MEDIA)), "application/json", client) { handle(it, serializer) }
+
+    private fun <T> exchange(
+        method: String,
+        segments: List<String>,
+        body: RequestBody?,
+        accept: String,
+        http: OkHttpClient,
+        handle: (Response) -> ApiResult<T>,
     ): ApiResult<T> {
         val base = when (val v = validateBaseUrl(baseUrlProvider())) {
             is UrlCheck.Ok -> v.url
@@ -108,12 +138,12 @@ class OkHttpAgentApi(
         val request = Request.Builder()
             .url(url)
             .header("Authorization", "Bearer $token")
-            .header("Accept", "application/json")
-            .method(method, SentOnce(json.toRequestBody(JSON_MEDIA)))
+            .header("Accept", accept)
+            .method(method, body)
             .build()
 
         return try {
-            client.newCall(request).execute().use { resp -> handle(resp, serializer) }
+            http.newCall(request).execute().use(handle)
         } catch (e: IOException) {
             ApiResult.NetworkError("I/O failure: ${e.javaClass.simpleName}")
         } catch (e: IllegalStateException) {
@@ -123,8 +153,8 @@ class OkHttpAgentApi(
 
     private fun <T> handle(resp: Response, serializer: KSerializer<T>): ApiResult<T> {
         val code = resp.code
-        val text = readCapped(resp)
         if (code in 200..299) {
+            val text = readCapped(resp)
             if (text == null) return ApiResult.NetworkError("HTTP $code: response body missing or too large")
             return try {
                 ApiResult.Ok(code, WireJson.response.decodeFromString(serializer, text))
@@ -132,14 +162,18 @@ class OkHttpAgentApi(
                 ApiResult.NetworkError("HTTP $code: unparseable response body")
             }
         }
-        val error = text?.let {
+        return httpError(resp)
+    }
+
+    private fun httpError(resp: Response): ApiResult.HttpError {
+        val error = readCapped(resp)?.let {
             try {
                 WireJson.response.decodeFromString(WireErrorResponse.serializer(), it)
             } catch (e: Exception) {
                 null
             }
         }
-        return ApiResult.HttpError(code, error, parseRetryAfter(resp.header("Retry-After"), nowMs()))
+        return ApiResult.HttpError(resp.code, error, parseRetryAfter(resp.header("Retry-After"), nowMs()))
     }
 
     private fun readCapped(resp: Response): String? {
@@ -172,6 +206,9 @@ class OkHttpAgentApi(
             AgentApiFactory { scope -> OkHttpAgentApi({ scope.baseUrl }, { scope.token }, client) }
 
         const val DEFAULT_MAX_RESPONSE_BYTES: Long = 256L * 1024
+        /** A definition is a few MiB: longer than any JSON call on a slow mobile link. */
+        private const val DOWNLOAD_TIMEOUT_MIN = 5L
+        private const val DOWNLOAD_CHUNK_BYTES = 64L * 1024
         /** One-shot: OkHttp never transmits it a second time; the caller decides about resending. */
         private class SentOnce(private val body: RequestBody) : RequestBody() {
             override fun contentType() = body.contentType()

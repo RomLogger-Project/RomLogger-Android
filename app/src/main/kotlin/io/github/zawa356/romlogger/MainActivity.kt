@@ -243,6 +243,7 @@ class MainActivity : ComponentActivity() {
                             runCatching { definitionPicker.launch(arrayOf("text/xml", "application/xml", "*/*")) }
                                 .onFailure { android.widget.Toast.makeText(this, "ファイル選択を開けませんでした", android.widget.Toast.LENGTH_SHORT).show() }
                         },
+                        onFetchServerDefinition = { vehicleAction("fetchServerDefinition") { v.fetchServerDefinition() } },
                         onLoadSyntheticDefinition = { vehicleAction("loadSyntheticDefinition") { v.loadSyntheticDefinition() } },
                         onCheckAdapter = { vehicleAction("checkAdapter") { v.checkAdapter() } },
                         onAcknowledgeSafety = { vehicleAction("setSafetyAcknowledged") { v.setSafetyAcknowledged(true) } },

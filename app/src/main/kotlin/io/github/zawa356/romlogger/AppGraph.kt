@@ -236,7 +236,7 @@ class AppGraph(context: Context) {
         ExecutorTicker(Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "mock-sources").apply { isDaemon = true } }, SystemClock)
     }
 
-    private val apiFactory: AgentApiFactory by lazy { OkHttpAgentApi.factory() }
+    val apiFactory: AgentApiFactory by lazy { OkHttpAgentApi.factory() }
 
     /** For status and remote commands: refuses bodies for another device/vehicle than the live scope. */
     private val api: AgentApi by lazy { LiveScopedAgentApi(::connectionScope, apiFactory) }
@@ -483,6 +483,7 @@ class AppGraph(context: Context) {
                 val st = settings.settings.value
                 spool.purgeAcked(st.ackedRetentionDays * 86_400_000L, st.maxAckedBytes)
             },
+            definitionSync = { vehicle?.syncServerDefinition() ?: false },
             capabilitySync = { capabilitySync.runOnce() })
     }
 

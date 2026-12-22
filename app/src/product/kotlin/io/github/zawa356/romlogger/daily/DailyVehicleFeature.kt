@@ -6,6 +6,7 @@ import android.hardware.usb.UsbManager
 import android.net.Uri
 import android.provider.OpenableColumns
 import io.github.zawa356.romlogger.AppGraph
+import io.github.zawa356.romlogger.BuildConfig
 import io.github.zawa356.romlogger.core.acquisition.AcquisitionRequest
 import io.github.zawa356.romlogger.core.acquisition.AcquisitionSource
 import io.github.zawa356.romlogger.core.acquisition.ObservationSink
@@ -17,6 +18,7 @@ import io.github.zawa356.romlogger.core.capability.CapabilityView
 import io.github.zawa356.romlogger.core.capability.CapabilityViews
 import io.github.zawa356.romlogger.core.capability.EcuCapabilityObserver
 import io.github.zawa356.romlogger.core.config.profile.ProfileLimits
+import io.github.zawa356.romlogger.core.definitions.LoggerDefinitionParser
 import io.github.zawa356.romlogger.core.definitions.ParameterCatalog
 import io.github.zawa356.romlogger.core.diagnostics.DefinitionFact
 import io.github.zawa356.romlogger.core.diagnostics.DiagIssue
@@ -55,6 +57,9 @@ import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortSession
 import io.github.zawa356.romlogger.core.vehicle.product.CatalogItemKind
 import io.github.zawa356.romlogger.core.vehicle.product.ImportResult
 import io.github.zawa356.romlogger.core.vehicle.product.ProductCatalog
+import io.github.zawa356.romlogger.core.vehicle.product.ServerDefinitionHost
+import io.github.zawa356.romlogger.core.vehicle.product.ServerDefinitionSync
+import io.github.zawa356.romlogger.core.vehicle.product.SyntheticProductDefinition
 import io.github.zawa356.romlogger.core.vehicle.product.UnsupportedReason
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmInitResponse
 import io.github.zawa356.romlogger.usb.AndroidUsbBulkIo
@@ -199,8 +204,17 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         }
     }
 
+    private val serverDefinition by lazy {
+        ServerDefinitionSync(graph.sqlDriver, graph::connectionScope, graph.apiFactory, object : ServerDefinitionHost {
+            override fun idle() = !graph.runSequencer.runActive
+            override fun activeFingerprint() = storedCatalog()?.summary?.fingerprint
+            override fun import(fileLabel: String, bytes: ByteArray) = importFromServer(fileLabel, bytes)
+        }, BuildConfig.VERSION_NAME, SystemClock)
+    }
+
     init {
         scope.launch { refreshUi() }
+        scope.launch { serverDefinition.status.collect { st -> _ui.update { it.copy(serverDefinition = st) } } }
     }
 
     // ---- VehicleFeature -------------------------------------------------------------------
@@ -388,6 +402,31 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         }
     }
 
+    override fun fetchServerDefinition() {
+        if (graph.runSequencer.runActive) { message(RUN_LOCKED_DEFINITION); return }
+        scope.launch { runCatching { serverDefinition.runOnce(force = true) } }
+    }
+
+    override fun syncServerDefinition(): Boolean = serverDefinition.runOnce()
+
+    private fun importFromServer(label: String, bytes: ByteArray): ImportResult? {
+        if (!graph.runSequencer.tryBeginMaintenance()) return null
+        try {
+            // The bundled demo definition is no definition of a car, wherever it comes from.
+            if (LoggerDefinitionParser.sha256Hex(bytes) == SyntheticProductDefinition.fingerprint()) {
+                return ImportResult.Rejected("アプリ同梱の合成デモ定義です")
+            }
+            val result = store.import(label, bytes)
+            if (result is ImportResult.Imported) {
+                onDefinitionReplaced("Serverの定義XMLを取り込みました")
+                refreshUi()
+            }
+            return result
+        } finally {
+            graph.runSequencer.endMaintenance()
+        }
+    }
+
     override fun loadSyntheticDefinition() {
         if (!_ui.value.debugMode) return
         if (!graph.runSequencer.tryBeginMaintenance()) { message(RUN_LOCKED_DEFINITION); return }
@@ -396,7 +435,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
             try {
                 val bytes = DailyCatalogBridge.syntheticDefinitionBytes()
                 afterImport(if (bytes == null) ImportResult.Rejected("このビルドには合成定義が同梱されていません")
-                    else store.import(io.github.zawa356.romlogger.core.vehicle.product.SyntheticProductDefinition.FILE_LABEL, bytes, synthetic = true))
+                    else store.import(SyntheticProductDefinition.FILE_LABEL, bytes, synthetic = true))
             } finally {
                 graph.runSequencer.endMaintenance()
             }
@@ -730,13 +769,18 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     private fun afterImport(result: ImportResult) {
         when (result) {
             is ImportResult.Imported -> {
-                runtimeSupport.clear()
-                _ui.update { it.copy(busy = false, definitionError = null, message = "定義ファイルを読み込みました") }
-                graph.requestSync() // S11: the Server learns the new items without a run
+                _ui.update { it.copy(busy = false) }
+                onDefinitionReplaced("定義ファイルを読み込みました")
             }
             is ImportResult.Rejected -> _ui.update { it.copy(busy = false, definitionError = result.reason + "（以前の定義はそのまま）") }
         }
         refreshUi()
+    }
+
+    private fun onDefinitionReplaced(message: String) {
+        runtimeSupport.clear()
+        _ui.update { it.copy(definitionError = null, message = message) }
+        graph.requestSync() // S11: the Server learns the new items without a run
     }
 
     private fun onRebound(binding: io.github.zawa356.romlogger.core.vehicle.SsmDefinitionBinding) {

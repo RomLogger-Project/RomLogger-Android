@@ -83,7 +83,11 @@ interface ProductCatalog {
 sealed interface ImportResult {
     data class Imported(val catalog: ProductCatalog) : ImportResult
     /** [reason] user-facing Japanese text (size, syntax, DOCTYPE/external entity, no SSM items...). */
-    data class Rejected(val reason: String) : ImportResult
+    data class Rejected(
+        val reason: String,
+        /** The definition is fine, but could not be stored (e.g. storage full): worth trying again. */
+        val storageFailed: Boolean = false,
+    ) : ImportResult
 }
 
 /** Persists and restores the active catalog (S6-B implements: DefinitionCatalogStore). */

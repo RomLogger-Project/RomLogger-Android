@@ -21,6 +21,8 @@ import io.github.zawa356.romlogger.core.remote.MeasurementChip
 import io.github.zawa356.romlogger.core.spool.SpoolStats
 import io.github.zawa356.romlogger.core.sync.SyncPhase
 import io.github.zawa356.romlogger.core.sync.SyncStatus
+import io.github.zawa356.romlogger.core.vehicle.product.ServerDefinitionState
+import io.github.zawa356.romlogger.core.vehicle.product.ServerDefinitionStatus
 import io.github.zawa356.romlogger.vehicle.DefinitionUi
 import io.github.zawa356.romlogger.vehicle.ParamSupportUi
 import io.github.zawa356.romlogger.vehicle.VehicleFeature
@@ -47,6 +49,7 @@ private class FakeVehicleFeature(initial: VehicleUi) : VehicleFeature {
     override fun definitionFingerprint(): String? = null
     override fun ecuBindings(ecuIds: List<String>, targetHz: Double, remoteSwitch: Boolean): List<SourceBinding> = emptyList()
     override fun importDefinition(uri: Uri) { calls += "import" }
+    override fun fetchServerDefinition() { calls += "fetch" }
     override fun loadSyntheticDefinition() { calls += "synthetic" }
     override fun checkAdapter() { calls += "adapter" }
     override fun setSafetyAcknowledged(acknowledged: Boolean) { calls += "ack:$acknowledged" }
@@ -57,6 +60,7 @@ private class FakeVehicleFeature(initial: VehicleUi) : VehicleFeature {
 
     fun callbacks(onPick: () -> Unit) = VehicleCallbacks(
         onPickDefinition = onPick,
+        onFetchServerDefinition = ::fetchServerDefinition,
         onLoadSyntheticDefinition = ::loadSyntheticDefinition,
         onCheckAdapter = ::checkAdapter,
         onAcknowledgeSafety = { setSafetyAcknowledged(true) },
@@ -184,6 +188,21 @@ class ProductUiComposeTest {
         compose.onNodeWithText("デバッグモード").assertDoesNotExist() // only in the developer settings
         compose.onNodeWithText("▶ 詳細設定（開発者向け）").performScrollTo().performClick()
         compose.onNodeWithText("デバッグモード").assertExists()
+    }
+
+    @Test fun serverDefinitionShowsItsStateAndCanBeFetched() {
+        val fake = FakeVehicleFeature(VehicleUi(serverDefinition = ServerDefinitionStatus(ServerDefinitionState.REFUSED, "形式の理由")))
+        settings(fake.ui.value, fake.callbacks {})
+        compose.onNodeWithText("Serverの定義XMLは使えません: 形式の理由").assertExists()
+        compose.onNodeWithText("Serverから取り込む").performScrollTo().performClick()
+        assertEquals(listOf("fetch"), fake.calls)
+    }
+
+    @Test fun withoutPairingOnlyTheManualChoiceIsOffered() {
+        settings(VehicleUi(serverDefinition = ServerDefinitionStatus(ServerDefinitionState.NOT_PAIRED)))
+        compose.onNodeWithText("ペアリングすると、Serverに登録した定義XMLを自動で取り込みます").assertExists()
+        compose.onNodeWithText("Serverから取り込む").assertDoesNotExist()
+        compose.onNodeWithText("定義XMLを選択").assertExists()
     }
 
     @Test fun acknowledgedSafetyHidesTheCardAndLoggingLocksTheSource() {

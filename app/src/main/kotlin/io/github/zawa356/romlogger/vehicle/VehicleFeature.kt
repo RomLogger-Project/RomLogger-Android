@@ -3,6 +3,7 @@ package io.github.zawa356.romlogger.vehicle
 import android.net.Uri
 import io.github.zawa356.romlogger.core.acquisition.SourceBinding
 import io.github.zawa356.romlogger.core.definitions.ParameterCatalog
+import io.github.zawa356.romlogger.core.vehicle.product.ServerDefinitionStatus
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -37,6 +38,12 @@ interface VehicleFeature {
 
     /** Owner picked a RomRaider/RomLogger logger definition XML (SAF). Validated, then stored privately. */
     fun importDefinition(uri: Uri)
+
+    /** Owner asks for the definition registered on the Server now, also in place of one picked on the device. */
+    fun fetchServerDefinition() {}
+
+    /** One step of the automatic take-over from the Server (sync cycle, blocks on the network). True = waiting to try again. */
+    fun syncServerDefinition(): Boolean = false
 
     /** Loads the bundled self-made SYNTHETIC definition (demo/CI); always labelled synthetic. */
     fun loadSyntheticDefinition()
@@ -156,6 +163,8 @@ data class VehicleUi(
     val definition: DefinitionUi? = null,
     /** Last import failure (old catalog kept). */
     val definitionError: String? = null,
+    /** The definition registered on the Server: how far this device is with taking it. */
+    val serverDefinition: ServerDefinitionStatus = ServerDefinitionStatus(),
     val safetyAcknowledged: Boolean = false,
     val params: List<VehicleParamUi> = emptyList(),
     /** ECU link during a run: "停止中" / "接続中" / "読取中" / "再接続 1/3" / error text. */

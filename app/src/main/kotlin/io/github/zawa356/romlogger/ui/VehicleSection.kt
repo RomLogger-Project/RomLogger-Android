@@ -26,6 +26,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.zawa356.romlogger.core.vehicle.product.ServerDefinitionState
+import io.github.zawa356.romlogger.core.vehicle.product.ServerDefinitionStatus
 import io.github.zawa356.romlogger.vehicle.DefinitionUi
 import io.github.zawa356.romlogger.vehicle.ParamSupportUi
 import io.github.zawa356.romlogger.vehicle.VehicleParamUi
@@ -42,6 +44,7 @@ import java.util.Locale
  */
 data class VehicleCallbacks(
     val onPickDefinition: () -> Unit = {},
+    val onFetchServerDefinition: () -> Unit = {},
     val onLoadSyntheticDefinition: () -> Unit = {},
     val onCheckAdapter: () -> Unit = {},
     val onAcknowledgeSafety: () -> Unit = {},
@@ -78,6 +81,24 @@ internal fun sourceModeLabel(m: VehicleSourceMode): String = when (m) {
 internal fun definitionSummary(d: DefinitionUi): String =
     "版 ${d.version ?: "不明"} / 指紋 ${d.fingerprintShort} / 読取可能 ${d.mappedParameters}/${d.totalParameters}項目" +
         (if (d.skippedEntries > 0) " / 読み飛ばし ${d.skippedEntries}件" else "")
+
+/** What the owner can do about the definition registered on the Server. */
+internal fun serverDefinitionText(s: ServerDefinitionStatus): String = when (s.state) {
+    ServerDefinitionState.UNCHECKED -> "Serverの定義XML: 未確認"
+    ServerDefinitionState.NOT_PAIRED -> "ペアリングすると、Serverに登録した定義XMLを自動で取り込みます"
+    ServerDefinitionState.CHECKING -> "Serverの定義XML: 確認中…"
+    ServerDefinitionState.DOWNLOADING -> "Serverの定義XML: 取り込み中…"
+    ServerDefinitionState.NOT_REGISTERED -> "Serverに定義XMLが登録されていません（PCのブラウザから登録できます）"
+    ServerDefinitionState.UP_TO_DATE -> "Serverに登録された定義XMLを使用中"
+    ServerDefinitionState.LOCAL_CHOICE_KEPT -> "この端末で選んだ定義XMLを使用中（Serverのものに戻すには「Serverから取り込む」）"
+    ServerDefinitionState.REFUSED -> "Serverの定義XMLは使えません: ${s.detail ?: "形式が不正です"}"
+    ServerDefinitionState.UNSUPPORTED_BY_SERVER -> "このServerは定義XMLの配信に対応していません（「定義XMLを選択」を使ってください）"
+    ServerDefinitionState.NOT_AUTHORIZED -> "Serverに接続を拒否されました。ペアリングをやり直してください"
+    ServerDefinitionState.RETRYING -> "Serverの定義XMLを取り込めませんでした。あとで自動的に再試行します" + (s.detail?.let { "（$it）" } ?: "")
+}
+
+private val SERVER_DEFINITION_PROBLEMS = setOf(ServerDefinitionState.NOT_REGISTERED, ServerDefinitionState.REFUSED,
+    ServerDefinitionState.UNSUPPORTED_BY_SERVER, ServerDefinitionState.NOT_AUTHORIZED, ServerDefinitionState.RETRYING)
 
 private fun dateText(ms: Long): String = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT).format(Date(ms))
 
@@ -148,8 +169,14 @@ fun VehicleSection(ui: VehicleUi, logging: Boolean, callbacks: VehicleCallbacks,
             Text("読込: ${dateText(d.importedAtMs)}", color = MeterColors.Dim, fontSize = 13.sp)
         }
         ui.definitionError?.let { Text("定義の読込に失敗しました（前の定義を使い続けます）: $it", color = MeterColors.Warn) }
+        val server = ui.serverDefinition
+        Text(serverDefinitionText(server), color = if (server.state in SERVER_DEFINITION_PROBLEMS) MeterColors.Caution else MeterColors.Dim, fontSize = 14.sp)
+        if (server.state != ServerDefinitionState.NOT_PAIRED) {
+            val working = server.state == ServerDefinitionState.CHECKING || server.state == ServerDefinitionState.DOWNLOADING
+            Button(onClick = callbacks.onFetchServerDefinition, enabled = idle && !working) { Text("Serverから取り込む") }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(onClick = callbacks.onPickDefinition, enabled = idle) { Text("定義XMLを選択") }
+            OutlinedButton(onClick = callbacks.onPickDefinition, enabled = idle) { Text("定義XMLを選択") }
             if (ui.debugMode) OutlinedButton(onClick = callbacks.onLoadSyntheticDefinition, enabled = idle) { Text("合成デモ定義を読込（合成）") }
         }
         Text("選択した定義XMLは検証してから端末内に保存します。" +

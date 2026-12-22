@@ -65,7 +65,7 @@ class DefinitionCatalogStore(
         } catch (e: Exception) {
             // The metadata still points at the old XML; remove only the new, uncommitted XML.
             if (fp != oldFp) runCatching { files.delete(xmlName) }
-            return ImportResult.Rejected("定義の保存に失敗しました（旧定義を維持）: ${e.javaClass.simpleName}")
+            return ImportResult.Rejected("定義の保存に失敗しました（旧定義を維持）: ${e.javaClass.simpleName}", storageFailed = true)
         }
         current = catalog
         restoreProblem = null

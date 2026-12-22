@@ -20,6 +20,13 @@ interface AgentApi {
         ApiResult.NotConfigured("display_delivery_not_supported")
     fun reportDisplay(req: WireDisplayReportRequest): ApiResult<WireStatusResult> =
         ApiResult.NotConfigured("display_delivery_not_supported")
+
+    // Logger definition delivery v1: the definition XML the owner registered on the Server.
+    fun checkDefinition(req: WireDefinitionCheckRequest): ApiResult<WireDefinitionCheckResponse> =
+        ApiResult.NotConfigured("definition_delivery_not_supported")
+    /** Raw bytes of version [sha256]; more than [sizeBytes] or [aborted] ends the transfer as a NetworkError. */
+    fun downloadDefinition(sha256: String, sizeBytes: Long, aborted: () -> Boolean): ApiResult<ByteArray> =
+        ApiResult.NotConfigured("definition_delivery_not_supported")
 }
 
 sealed class ApiResult<out T> {
