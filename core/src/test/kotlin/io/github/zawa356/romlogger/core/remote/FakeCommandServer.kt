@@ -56,6 +56,8 @@ class FakeCommandServer(var planRevisionId: String? = null) : AgentApi {
     override fun postBatch(req: WireBatchRequest): ApiResult<WireBatchResponse> = error("unused")
     override fun postStatus(req: WireStatusRequest): ApiResult<WireStatusResult> = error("unused")
 
+    override fun putCapabilitySnapshot(snapshotId: String, req: io.github.zawa356.romlogger.core.sync.WireCapabilitySnapshotRequest): ApiResult<WireStatusResult> = error("unused")
+
     override fun reconcile(req: WireReconcileRequest): ApiResult<WireReconcileResponse> {
         if (failReconcile) return ApiResult.NetworkError("down")
         val prior = reconcileByRevision[req.clientStateRevision]

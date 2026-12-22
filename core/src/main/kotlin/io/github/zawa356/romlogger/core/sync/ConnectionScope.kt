@@ -99,4 +99,6 @@ class LiveScopedAgentApi(
     override fun claim(req: WireClaimRequest) = call(req.deviceId, req.vehicleId) { it.claim(req) }
     override fun report(req: WireReportRequest) = call(req.deviceId, req.vehicleId) { it.report(req) }
     override fun reconcile(req: WireReconcileRequest) = call(req.deviceId, req.vehicleId) { it.reconcile(req) }
+    override fun putCapabilitySnapshot(snapshotId: String, req: WireCapabilitySnapshotRequest) =
+        call(req.deviceId, req.vehicleId) { it.putCapabilitySnapshot(snapshotId, req) }
 }

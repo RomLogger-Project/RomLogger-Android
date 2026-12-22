@@ -1,5 +1,6 @@
 package io.github.zawa356.romlogger.sync
 
+import io.github.zawa356.romlogger.core.capability.CapabilitySyncResult
 import io.github.zawa356.romlogger.core.remote.RemotePollScheduler
 import io.github.zawa356.romlogger.core.sync.SyncCycleResult
 import io.github.zawa356.romlogger.core.sync.SyncRunner
@@ -30,6 +31,8 @@ class BackgroundCycle(
      */
     private val remoteFast: () -> Boolean = { false },
     private val remoteScheduler: RemotePollScheduler = RemotePollScheduler(slowMs = remoteIntervalMs),
+    /** S11: sends the capability snapshot when it changed; owns its backoff. Last, so it delays nothing else of the cycle. */
+    private val capabilitySync: () -> CapabilitySyncResult = { CapabilitySyncResult.NOTHING },
 ) : SyncRunner {
     override val status: StateFlow<SyncStatus> get() = telemetry.status
 
@@ -51,7 +54,10 @@ class BackgroundCycle(
             lastPurgeMs = now
             runCatching { purgeAcked() }
         }
-        return result
+        val capability = runCatching(capabilitySync).getOrDefault(CapabilitySyncResult.NOTHING)
+        // Nothing else is left but the snapshot could not be delivered: let the one-time worker retry.
+        return if (result == SyncCycleResult.NOTHING_TO_DO && capability == CapabilitySyncResult.RETRY_LATER) SyncCycleResult.BACKING_OFF
+        else result
     }
 
     private fun remoteStep(fast: Boolean) {

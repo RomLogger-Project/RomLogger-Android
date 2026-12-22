@@ -72,6 +72,11 @@ class OkHttpAgentApi(
             WireJson.keepNulls.encodeToString(WireReconcileRequest.serializer(), req),
             WireReconcileResponse.serializer())
 
+    override fun putCapabilitySnapshot(snapshotId: String, req: WireCapabilitySnapshotRequest): ApiResult<WireStatusResult> =
+        call("PUT", listOf("capability-snapshots", snapshotId),
+            WireJson.batch.encodeToString(WireCapabilitySnapshotRequest.serializer(), req),
+            WireStatusResult.serializer())
+
     private fun <T> call(
         method: String,
         segments: List<String>,
