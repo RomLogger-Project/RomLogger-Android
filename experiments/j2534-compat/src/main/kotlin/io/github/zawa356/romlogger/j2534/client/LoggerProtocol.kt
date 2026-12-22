@@ -5,6 +5,7 @@ import io.github.zawa356.romlogger.j2534.api.J2534Filter
 import io.github.zawa356.romlogger.j2534.api.J2534Protocol
 import io.github.zawa356.romlogger.j2534.api.J2534TxFlags
 import io.github.zawa356.romlogger.j2534.api.PassThruMsg
+import io.github.zawa356.romlogger.j2534.api.J2534Config
 import io.github.zawa356.romlogger.j2534.api.SConfig
 
 /** What a protocol says about one received payload with respect to the pending request. */
@@ -72,6 +73,16 @@ class SsmIso9141Protocol @JvmOverloads constructor(baudRate: Int = 4800) :
     LoggerProtocol("SSM2/ISO9141", J2534Protocol.ISO9141, J2534ConnectFlags.ISO9141_NO_CHECKSUM, baudRate) {
 
     override val filterType = J2534Filter.PASS_FILTER
+
+    /**
+     * K-Line timing as RomRaider and the product (rc.2) set it: P1_MAX = 1, P3_MIN = 1,
+     * P4_MIN = 0 (0.5 ms units). P4_MIN = 0 is required: with the adapter default (5 ms
+     * between bytes) the ECU answered the short init but no 0xA8 read on the car
+     * (X270 USBPcap 2026-12-22). A backend that cannot apply these fails the set-up.
+     */
+    override fun config(): Array<SConfig> = arrayOf(
+        SConfig(J2534Config.P1_MAX, 1), SConfig(J2534Config.P3_MIN, 1), SConfig(J2534Config.P4_MIN, 0),
+    )
 
     // One byte, mask 0: pass everything (the K-Line carries only this conversation).
     override fun filterMask() = PassThruMsg(protocolId, data = byteArrayOf(0))

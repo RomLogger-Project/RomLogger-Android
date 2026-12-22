@@ -111,3 +111,18 @@ K-Line と CAN はプロトコル層（物理・フレーミング・フロー�
 | Ubuntu Lab（OpenJDK 21） | `:core:test` 311 / `:j2534-compat:test` 288 PASS、ハーネス単体 15 PASS。エミュレーターは KVM なしで NOT RUN（台帳 §8） |
 | XREAL Beam Pro 実機 API 34（ART）、`607edad` | ハーネス synthetic 14/14 PASS、OpenPort 互換機の列挙 FOUND。adapter モードは当初 STOPPED（カーネル cdc_acm が付いており force なしの claim が失敗）。ハーネスを強制 claim に修正後、**アダプターPASS**（互換機 fw 1.17.4877、車両未接続、K-Line 経路の識別・pin16 304 mV・開閉・解放。車両向けフレーム 0 件。台帳 §9） |
 | 実車、CAN の実アダプター | **NOT RUN** |
+
+### 6.4 実車の通信記録の反映（2026-12-22、出典: X270 USBPcap 2026-12-22）
+
+`prior-art.md` §8 の実測を受けた変更。実車・実アダプターでの当方コードの試験は行っていない（合成のみ）。
+
+| 項目 | 変更前 | 変更後 |
+| --- | --- | --- |
+| 仮想 K-Line の SET_CONFIG P4_MIN | 受理するだけで未モデル化。送信時間はバイト数だけで決まり、設定なしでも 0xA8 が通っていた（**実車の失敗を見逃した**） | 既定 5 ms をモデル化。設定なしだと 6 バイトの init は通り、16 バイトの 0xA8 は無応答（`VirtualKLineTimingTest`、合成PASS）。ECU 側のしきい値は**仮定**（未測定）。P1_MAX / P3_MIN は未モデル化のまま |
+| `client/SsmIso9141Protocol` | SET_CONFIG なし | P1_MAX=1、P3_MIN=1、P4_MIN=0 を設定（RomRaider・製品 rc.2 と同じ値） |
+| OpenPort backend の受信 | 32 バイト分割・エコー・時刻レコード・`aro` の割り込みは未試験 | 実車と同じレコード並びの合成データで試験（合成PASS）。エコー（20）と時刻レコードは ECU データとして渡らない |
+| USB の瞬断 | 抜けた後の扱いのみ | 「古い接続は戻らず、開き直すと成功」を試験（合成PASS） |
+| OpenPort backend の SET_CONFIG P1_MAX / P3_MIN / P4_MIN | ERR_NOT_SUPPORTED で拒否（§2 の表、RomRaider over OpenPort は不可） | **未変更（保留）**。製品側が設定を送る PR #83 が main に入った後、製品が送る値（1、1、0）と一致する要求だけ成功にし、他の値は拒否、製品側の設定が失敗したら成功を返さない形に直す |
+
+§2 の「GET_CONFIG / SET_CONFIG」行の「仮想: すべて受理（タイミングは保存のみ）」は、P4_MIN についてはこの節の内容に読み替える。
+
