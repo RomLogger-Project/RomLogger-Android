@@ -493,7 +493,7 @@ class RemoteConfigTest {
         // (all reports were delivered above; re-queue scenario with a never-registered profile)
         val rev = uuid()
         n.journal.insert(uuid(), RemoteActions.APPLY_MEASUREMENT_PLAN, uuid(), "{}", CommandState.APPLIED_UNVERIFIED,
-            null, rev, rfc3339(now), UuidGenerator::newId)
+            null, rev, rfc3339(now), UuidGenerator::newId, scope = n.journal.get(l.commandId)!!.scope)
         server.unregisteredProfiles += rev
         repeat(RemoteCommandProcessor.MAX_PROFILE_WAIT_ATTEMPTS + 2) { n.p.pollOnce() }
         assertTrue(n.journal.pendingReports().isEmpty(), "bounded: no endless retry")

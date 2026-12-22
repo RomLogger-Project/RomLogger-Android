@@ -4,6 +4,7 @@ import io.github.zawa356.romlogger.core.acquisition.LoggerState
 import io.github.zawa356.romlogger.core.acquisition.MeasurementSession
 import io.github.zawa356.romlogger.core.acquisition.SourceBinding
 import io.github.zawa356.romlogger.core.config.profile.MeasurementProfile
+import io.github.zawa356.romlogger.core.model.ChannelKind
 import io.github.zawa356.romlogger.core.model.ProfileRevision
 import io.github.zawa356.romlogger.core.spool.Spool
 
@@ -33,6 +34,30 @@ class SessionProfileSwitcher(
         // A binding that cannot be built (e.g. the field vehicle session cannot read the requested
         // parameters) refuses the switch; the current profile keeps recording unchanged.
         val sources = try { bindings(profile, revision) } catch (e: RuntimeException) { return false }
+        return switchNow(revision, sources, expectedRunId)
+    }
+
+    override fun activeConfiguration(): ActiveConfiguration? {
+        val rev = activeRevision() ?: return null
+        val req = session.activeRequests()
+        val ecu = req[ChannelKind.ECU] ?: return null
+        val gnss = req[ChannelKind.GNSS]
+        val imu = req[ChannelKind.IMU]
+        return ActiveConfiguration(MeasurementProfile(
+            profileId = rev.profileId, version = rev.profileVersion, name = rev.profileId,
+            ecuParameters = ecu.parameterIds, ecuTargetHz = ecu.targetHz,
+            gnssEnabled = gnss != null, gnssHz = gnss?.targetHz ?: 1.0,
+            imuEnabled = imu != null, imuHz = imu?.targetHz ?: 1.0), rev)
+    }
+
+    override fun restore(previous: ActiveConfiguration, expectedRunId: String,
+                         bindings: (ActiveConfiguration) -> List<SourceBinding>): Boolean {
+        if (session.snapshot.value.loggerState != LoggerState.LOGGING) return false
+        val sources = try { bindings(previous) } catch (e: RuntimeException) { return false }
+        return switchNow(previous.revision, sources, expectedRunId)
+    }
+
+    private fun switchNow(revision: ProfileRevision, sources: List<SourceBinding>, expectedRunId: String?): Boolean {
         session.switchProfile(revision, sources, expectedRunId)
         val snap = session.snapshot.value
         return snap.loggerState == LoggerState.LOGGING && snap.profileRevisionId == revision.profileRevisionId

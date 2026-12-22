@@ -31,6 +31,8 @@ class CommandJournal(private val db: SqlDriver, private val clock: Clock) {
         val resultReason: String?,
         val createdAtMs: Long,
         val updatedAtMs: Long,
+        /** S13: Server origin + device + vehicle the command came from; its results go only there. */
+        val scope: String? = null,
     )
 
     enum class Delivery { PENDING, SENT, UNDELIVERABLE }
@@ -48,6 +50,8 @@ class CommandJournal(private val db: SqlDriver, private val clock: Clock) {
         val lastError: String?,
         /** S5 (#145 candidate): all observed revisions, null when not recorded. */
         val observedProfileRevisionIds: List<String>? = null,
+        /** S13: answers "profile not registered yet" only (delivery failures count in [attempts]). */
+        val profileWaits: Long = 0,
     )
 
     /** Last reconcile body for the current client_state_revision. */
@@ -90,6 +94,13 @@ class CommandJournal(private val db: SqlDriver, private val clock: Clock) {
         if ("observed_profile_revision_ids" !in cols) {
             db.execute("ALTER TABLE remote_reports ADD COLUMN observed_profile_revision_ids TEXT")
         }
+        // S13 additive migration: where a command came from (see [bindScope]) and registration waits.
+        if ("profile_waits" !in cols) {
+            db.execute("ALTER TABLE remote_reports ADD COLUMN profile_waits INTEGER NOT NULL DEFAULT 0")
+        }
+        if ("scope" !in db.query("PRAGMA table_info(remote_commands)", emptyList()) { it.string("name") }) {
+            db.execute("ALTER TABLE remote_commands ADD COLUMN scope TEXT")
+        }
     }
 
     // ---- commands ----
@@ -106,6 +117,29 @@ class CommandJournal(private val db: SqlDriver, private val clock: Clock) {
     fun openEntries(): List<Entry> =
         db.query("SELECT * FROM remote_commands WHERE terminal=0 AND locally_closed=0 ORDER BY created_at, command_id",
             emptyList(), ::entry)
+
+    /** As [openEntries], only commands of [scope] (another assignment's Server does not know the others). */
+    fun openEntries(scope: String): List<Entry> = openEntries().filter { it.scope == scope }
+
+    /**
+     * S13: the Server origin + device + vehicle in use now. The first call after the update adopts the
+     * existing rows (they were recorded under the settings still in place). A different scope keeps every
+     * command and unsent report (sent again only when their own scope is back) and forgets what was
+     * learned from the previous Server, so the new assignment starts clean. The AI suspension stays.
+     */
+    fun bindScope(scope: String) {
+        val known = meta(K_SCOPE)
+        if (known == scope) return
+        db.transaction {
+            if (known == null) {
+                db.update("UPDATE remote_commands SET scope=? WHERE scope IS NULL", listOf(scope))
+            } else {
+                listOf(K_LAST_COMMAND, K_PLAN, K_APPLIED_PLAN, K_REC_STATUS, K_REC_REV, K_REC_FP, K_REC_BODY, K_REC_ACK)
+                    .forEach { setMeta(it, null) }
+            }
+            setMeta(K_SCOPE, scope)
+        }
+    }
 
     /**
      * Journals a newly claimed command together with its first local state (received,
@@ -124,14 +158,15 @@ class CommandJournal(private val db: SqlDriver, private val clock: Clock) {
         newReportId: () -> String,
         queueReport: Boolean = true,
         observedProfileRevisionIds: List<String>? = null,
+        scope: String? = null,
     ): Boolean = db.transaction {
         val now = clock.nowMs()
         val inserted = db.update(
             """INSERT OR IGNORE INTO remote_commands
-               (command_id,action,plan_revision_id,lease_json,state,terminal,locally_closed,result_reason,created_at,updated_at)
-               VALUES (?,?,?,?,?,?,0,?,?,?)""",
+               (command_id,action,plan_revision_id,lease_json,state,terminal,locally_closed,result_reason,created_at,updated_at,scope)
+               VALUES (?,?,?,?,?,?,0,?,?,?,?)""",
             listOf(commandId, action, planRevisionId, leaseJson, initialState.wire,
-                if (initialState.terminal) 1L else 0L, reason, now, now)) == 1
+                if (initialState.terminal) 1L else 0L, reason, now, now, scope)) == 1
         if (inserted && queueReport) {
             queue(newReportId(), commandId, initialState, reason, observedProfileRevisionId, reportedAt, observedProfileRevisionIds)
         }
@@ -185,6 +220,11 @@ class CommandJournal(private val db: SqlDriver, private val clock: Clock) {
     fun pendingReports(): List<Report> =
         db.query("SELECT * FROM remote_reports WHERE delivery=? ORDER BY seq", listOf(Delivery.PENDING.name), ::report)
 
+    /** S13: unsent reports of commands received under [scope], in order. */
+    fun pendingReports(scope: String): List<Report> =
+        db.query("""SELECT r.* FROM remote_reports r JOIN remote_commands c ON c.command_id=r.command_id
+            WHERE r.delivery=? AND c.scope=? ORDER BY r.seq""", listOf(Delivery.PENDING.name, scope), ::report)
+
     fun reports(commandId: String): List<Report> =
         db.query("SELECT * FROM remote_reports WHERE command_id=? ORDER BY seq", listOf(commandId), ::report)
 
@@ -202,6 +242,12 @@ class CommandJournal(private val db: SqlDriver, private val clock: Clock) {
 
     fun recordReportFailure(reportId: String, error: String) {
         db.update("UPDATE remote_reports SET attempts=attempts+1, last_error=? WHERE report_id=?",
+            listOf(error.take(512), reportId))
+    }
+
+    /** S13: the Server answered, but does not know the observed profile yet. */
+    fun recordProfileWait(reportId: String, error: String) {
+        db.update("UPDATE remote_reports SET profile_waits=profile_waits+1, last_error=? WHERE report_id=?",
             listOf(error.take(512), reportId))
     }
 
@@ -276,6 +322,7 @@ class CommandJournal(private val db: SqlDriver, private val clock: Clock) {
             resultReason = r.stringOrNull("result_reason"),
             createdAtMs = r.long("created_at"),
             updatedAtMs = r.long("updated_at"),
+            scope = r.stringOrNull("scope"),
         )
     }
 
@@ -291,6 +338,7 @@ class CommandJournal(private val db: SqlDriver, private val clock: Clock) {
         attempts = r.long("attempts"),
         lastError = r.stringOrNull("last_error"),
         observedProfileRevisionIds = r.stringOrNull("observed_profile_revision_ids")?.split(',')?.filter { it.isNotEmpty() },
+        profileWaits = r.long("profile_waits"),
     )
 
     companion object {
@@ -298,6 +346,7 @@ class CommandJournal(private val db: SqlDriver, private val clock: Clock) {
         private const val K_LAST_COMMAND = "last_command_id"
         private const val K_PLAN = "current_plan_revision_id"
         private const val K_APPLIED_PLAN = "applied_plan_revision_id"
+        private const val K_SCOPE = "scope"
         private const val K_REC_STATUS = "reconcile_status"
         private const val K_REC_REV = "reconcile_revision"
         private const val K_REC_FP = "reconcile_fingerprint"

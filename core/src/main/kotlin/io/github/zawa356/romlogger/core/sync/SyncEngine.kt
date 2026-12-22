@@ -54,6 +54,8 @@ class SyncEngine(
     private val requireTokenBinding: Boolean = true,
     /** S3-D(1) device-local GNSS upload switch; default always ON. */
     private val gnssGate: GnssUploadGate = GnssUploadGate(true, spool),
+    /** S13: profiles to register without waiting for observations (named by unsent results); input = registration key. */
+    private val requiredProfiles: (String) -> List<String> = { emptyList() },
 ) : SyncRunner {
 
     /** Test/compat constructor: a fixed [api] and an unbound token. App wiring uses the primary one. */
@@ -181,6 +183,8 @@ class SyncEngine(
         val revisions = buildList {
             addAll(spool.unregisteredProfileRevisionsWithPending(ctx.deviceId, ctx.vehicleId, ctx.registrationKey))
             forceRegister.forEach { id -> spool.profileRevision(id)?.let { add(it) } }
+            requiredProfiles(ctx.registrationKey).filterNot { spool.isProfileRegistered(it, ctx.registrationKey) }
+                .forEach { id -> spool.profileRevision(id)?.let { add(it) } }
         }.distinctBy { it.profileRevisionId }.filter { it.profileRevisionId !in refusedProfiles }
 
         var progress = false

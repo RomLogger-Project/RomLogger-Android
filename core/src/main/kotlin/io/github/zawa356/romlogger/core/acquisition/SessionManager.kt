@@ -98,7 +98,8 @@ class SessionManager(
 
     private sealed class Item {
         class Obs(val o: RawObservation) : Item()
-        class Ev(val type: String, val provenance: Provenance, val atMs: Long, val data: JsonObject) : Item()
+        class Ev(val type: String, val provenance: Provenance, val atMs: Long, val data: JsonObject,
+            val kind: RecordKind = RecordKind.EVENT) : Item()
         class Ctl(val action: () -> Unit) : Item() { val done = CompletableFuture<Unit>() }
     }
 
@@ -142,7 +143,7 @@ class SessionManager(
     private val suppressedMissing = HashMap<ChannelKind, Long>()
     private var lastHzRefreshNanos = 0L
 
-    /** "run|revision" keys with at least one persisted ECU value (written by the writer thread after append). */
+    /** "run|revision" keys with at least one ECU value persisted in the current segment (written by the writer thread after append). */
     private val persistedEcu = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private val writer = Thread({ writerLoop() }, "romlogger-session-writer").apply { isDaemon = true; start() }
@@ -252,6 +253,18 @@ class SessionManager(
 
     override fun ecuValuePersisted(runId: String, profileRevisionId: String): Boolean =
         "$runId|$profileRevisionId" in persistedEcu
+
+    override fun activeRequests(): Map<ChannelKind, AcquisitionRequest> =
+        synchronized(sourcesLock) { bindings.associate { it.source.channel to it.request } }
+
+    override fun recordEvent(expectedRunId: String, kind: RecordKind, type: String, data: JsonObject): Unit =
+        synchronized(controlLock) {
+            // Same lock as start/stop: the event cannot land in another run.
+            val s = _snapshot.value
+            if (s.loggerState == LoggerState.LOGGING && s.runId == expectedRunId) {
+                queue.offer(Item.Ev(type, sessionProvenance, clock.nowMs(), data, kind))
+            }
+        }
 
     /** Stops logging and the writer thread. */
     override fun close() {
@@ -413,7 +426,7 @@ class SessionManager(
             }
             is Item.Ev -> {
                 if (runId == null || failed) return
-                addRecord(eventRecord(RecordKind.EVENT, item.type, item.provenance, item.atMs, item.data))
+                addRecord(eventRecord(item.kind, item.type, item.provenance, item.atMs, item.data))
             }
             is Item.Ctl -> {
                 try {
@@ -437,6 +450,8 @@ class SessionManager(
         segmentId = seg
         revisionId = revision.profileRevisionId
         segmentStartedAtMs = now
+        // S13: a revision may come back (fallback); only values of its new segment count from here.
+        persistedEcu -= "$run|${revision.profileRevisionId}"
         bufferEvent(EventTypes.SEGMENT_START, sessionProvenance, now) {
             put("segment_id", seg)
             put("profile_revision_id", revision.profileRevisionId)

@@ -40,8 +40,11 @@ import io.github.zawa356.romlogger.core.vehicle.daily.DailySafetyAcknowledgement
 import io.github.zawa356.romlogger.core.vehicle.daily.DailyVehicleAccess
 import io.github.zawa356.romlogger.core.vehicle.daily.DailyVehicleLimits
 import io.github.zawa356.romlogger.core.vehicle.daily.DailyVehicleTransportFactory
+import io.github.zawa356.romlogger.core.vehicle.daily.EcuLinkQualityMeter
 import io.github.zawa356.romlogger.core.vehicle.daily.EcuLinkReadiness
 import io.github.zawa356.romlogger.core.vehicle.daily.EcuReadinessReasons
+import io.github.zawa356.romlogger.core.vehicle.daily.SwitchEvidence
+import io.github.zawa356.romlogger.core.vehicle.daily.SwitchRestoreRule
 import io.github.zawa356.romlogger.core.vehicle.daily.SwitchTicket
 import io.github.zawa356.romlogger.core.vehicle.field.FieldVehicleLimits
 import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortSession
@@ -139,10 +142,12 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     @Volatile private var ecuKey: String? = null
 
     private inner class Link(val ssm: SsmEcuSource, val factory: DailyVehicleTransportFactory?, val auth: DailyRunAuthorization?,
-        val adapterOpen: AdapterOpenResult) {
+        val adapterOpen: AdapterOpenResult, targetHz: Double) {
         @Volatile var stopped = false
         /** Review P1-1: first ECU value of this link (after open, init and post-init rebind/capacity). */
         val readiness = EcuLinkReadiness()
+        /** S13: measured rate and failed reads, compared across a remote switch. */
+        val meter = EcuLinkQualityMeter(targetHz)
 
         /** S10: automatic run whose source will still retry by itself in state [st]. */
         fun keepsWaiting(st: SourceState): Boolean =
@@ -157,6 +162,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         fun stopping() {
             val healthy = ssm.state.value.status == SourceStatus.RUNNING
             stopped = true
+            meter.stop()
             synchronized(linkLock) {
                 val t = pendingTicket
                 pendingTicket = null
@@ -169,7 +175,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         override fun start(request: AcquisitionRequest, sink: ObservationSink) {
             link.started()
             // The session records first; readiness/support then see the observation.
-            link.ssm.start(request) { o -> sink.onObservation(o); link.readiness.onObservation(o); runCatching { tap(o) } }
+            link.ssm.start(request) { o -> sink.onObservation(o); link.meter.onObservation(o); link.readiness.onObservation(o); runCatching { tap(o) } }
         }
 
         override fun stop() {
@@ -188,8 +194,20 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
 
     override fun definitionFingerprint(): String? = activeCatalog()?.summary?.fingerprint
 
+    /** S13: links of the last remote switch: read before it, opened by it, opened to go back. */
+    @Volatile private var beforeSwitch: Link? = null
+    @Volatile private var switched: Link? = null
+    @Volatile private var restored: Link? = null
+
+    override fun ecuBindings(ecuIds: List<String>, targetHz: Double, remoteSwitch: Boolean): List<SourceBinding> =
+        bindEcu(ecuIds, targetHz, remoteSwitch, restore = false)
+
+    override fun restoreBindings(ecuIds: List<String>, targetHz: Double): List<SourceBinding> =
+        bindEcu(ecuIds, targetHz, remoteSwitch = true, restore = true)
+
+    /** [restore] (with [remoteSwitch]): the stopped link of a failed switch is replaced by the previous items. */
     @Synchronized
-    override fun ecuBindings(ecuIds: List<String>, targetHz: Double, remoteSwitch: Boolean): List<SourceBinding> {
+    private fun bindEcu(ecuIds: List<String>, targetHz: Double, remoteSwitch: Boolean, restore: Boolean): List<SourceBinding> {
         val mode = _ui.value.mode
         val cat = activeCatalog() ?: refuse("定義ファイルが読み込まれていません（設定 > 定義ファイル）")
         if (mode == VehicleSourceMode.OPENPORT && cat.summary.synthetic) {
@@ -223,10 +241,10 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         var openPortFactory: DailyVehicleTransportFactory? = null
         if (remoteSwitch) {
             val link = current
-            if (link == null || link.stopped || linkRunId == null || graph.session.snapshot.value.runId != linkRunId) {
+            if (link == null || link.stopped != restore || linkRunId == null || graph.session.snapshot.value.runId != linkRunId) {
                 refuse("記録中の ECU 読取がないため遠隔変更できません")
             }
-            if (link.ssm.state.value.status != SourceStatus.RUNNING) refuse("ECU を読み取れていないため遠隔変更できません")
+            if (!restore && link.ssm.state.value.status != SourceStatus.RUNNING) refuse("ECU を読み取れていないため遠隔変更できません")
             auth = link.auth
         }
         when (mode) {
@@ -242,7 +260,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                     runAuthToken = auth?.runToken
                     runAuthGeneration = graph.runSequencer.currentGeneration
                 } else {
-                    ticket = auth?.grantSwitch() ?: refuse("車両読取の認可が終了しています")
+                    ticket = (if (restore) auth?.grantRestore() else auth?.grantSwitch()) ?: refuse("車両読取の認可が終了しています")
                 }
                 val a = auth!!
                 val name = dev.deviceName
@@ -288,7 +306,9 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                 b.addresses
             },
             reconnectDelay = openPortFactory?.takeIf { auth?.automatic == true }?.let { f -> f::nextReconnectDelayMs })
-        val link = Link(ssm, openPortFactory, auth, adapterOpen)
+        val link = Link(ssm, openPortFactory, auth, adapterOpen, targetHz)
+        if (restore) restored = link
+        else { beforeSwitch = if (remoteSwitch) current else null; switched = link.takeIf { remoteSwitch }; restored = null }
         val tapped = LinkSource(link) { o -> onObservation(o) }
         val w = scope.launch {
             ssm.state.collect { st ->
@@ -318,7 +338,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         }
         synchronized(linkLock) {
             watches += w
-            if (ticket != null) pendingTicket = ticket
+            if (ticket != null && !restore) pendingTicket = ticket
         }
         _ui.update { it.copy(message = null, linkLine = "接続中") }
         return listOf(SourceBinding(tapped, AcquisitionRequest(ids, targetHz)))
@@ -495,6 +515,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
             // S8: the open of the ended run is the newest evidence about the adapter (null again after a detach).
             current?.adapterOpen?.last?.let { checkedAdapter = it }
             current = null; pendingTicket = null
+            beforeSwitch = null; switched = null; restored = null
         }
         linkRunId = null
         _ui.update { it.copy(linkLine = "停止中", message = it.message.takeIf { m -> m != RESUME_MESSAGE }) }
@@ -556,7 +577,28 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     }
 
     /** Review P1-1: the new link (started by the switch) must deliver an ECU value; else it is stopped. */
-    override fun awaitSwitchReady(timeoutMs: Long, aborted: () -> Boolean): String? {
+    override fun awaitSwitchReady(timeoutMs: Long, aborted: () -> Boolean): String? = awaitLink(timeoutMs, aborted, judgeQuality = true)
+
+    override fun awaitRestored(timeoutMs: Long, aborted: () -> Boolean): String? =
+        awaitLink(timeoutMs, aborted, judgeQuality = false).also { r ->
+            if (r == null) message("遠隔の計測変更で ECU を正常に読み取れなかったため、元の計測に戻しました")
+        }
+
+    /** S13: see [SwitchRestoreRule]. Passive: opens nothing. */
+    override fun restoreRefusal(failure: String): String? {
+        val link = current ?: return EcuReadinessReasons.NO_LINK
+        val synthetic = link.factory == null
+        val dev = openPort()
+        return SwitchRestoreRule.refusal(failure,
+            linkOpenConfirmed = synthetic || link.factory?.lastOpenOk == true,
+            adapterPresent = synthetic || (dev != null && usb?.hasPermission(dev) == true),
+            authorized = synthetic || link.auth?.isRevoked == false)
+    }
+
+    override fun switchEvidence(): kotlinx.serialization.json.JsonObject =
+        SwitchEvidence.json(beforeSwitch?.meter, switched?.meter, restored?.meter)
+
+    private fun awaitLink(timeoutMs: Long, aborted: () -> Boolean, judgeQuality: Boolean): String? {
         val link = current ?: return EcuReadinessReasons.NO_LINK
         // The switch is done: the session's current run/revision is the one the new link records into.
         val snap = graph.session.snapshot.value
@@ -564,13 +606,16 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         val rev = snap.profileRevisionId
         val r = link.readiness.await(link.ssm.state, timeoutMs, { aborted() || link.stopped },
             persisted = { run != null && rev != null && graph.session.ecuValuePersisted(run, rev) })
+            ?: if (judgeQuality) link.readiness.awaitQuality(link.ssm.state, beforeSwitch?.meter?.summary(), link.meter,
+                { aborted() || link.stopped }) else null
         if (r != null) {
             // Explicit safe state: the new ECU link stops (GNSS/IMU keep recording, nothing is deleted).
             link.stopped = true
+            link.meter.stop()
             runCatching { link.ssm.stop() }
             _ui.update {
                 it.copy(linkLine = "ECU 停止: 遠隔変更を確認できませんでした",
-                    message = "遠隔の計測変更で ECU を読み取れなかったため ECU の読取を停止しました（GNSS/IMU の記録は継続）。" +
+                    message = "遠隔の計測変更で ECU を正常に読み取れなかったため ECU の読取を停止しました（GNSS/IMU の記録は継続）。" +
                         "再開は記録を停止してから開始し直してください")
             }
         }

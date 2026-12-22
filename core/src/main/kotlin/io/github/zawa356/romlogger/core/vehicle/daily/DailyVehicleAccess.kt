@@ -121,6 +121,8 @@ class DailyRunAuthorization internal constructor(
     private var consecutive = 0
     private var total = 0
     private var standbyRetries = 0
+    /** S13: the link of a remote switch may be replaced once by the previous configuration. */
+    private var restoreLeft = false
     private var lastLinkOpenMs: Long? = null
     private var lastLinkDurationMs: Long = 0
     /** Firmware of the adapter seen at the run's first open; later opens must match it. */
@@ -182,6 +184,7 @@ class DailyRunAuthorization internal constructor(
         activeGeneration = generation
         consecutive = 0
         standbyRetries = 0
+        restoreLeft = !ticket.restore
         return null
     }
 
@@ -224,11 +227,23 @@ class DailyRunAuthorization internal constructor(
     @Synchronized
     fun grantSwitch(): SwitchTicket? = if (revoked || !initialUsed) null else SwitchTicket(this)
 
+    /**
+     * S13: one open to go back to the previous configuration after a remote switch really took the link
+     * over (only from a reading link) and then failed. Used up by the first call; a restored link never
+     * grants another one. The open itself checks adapter, firmware and pin 16 like every other.
+     */
+    @Synchronized
+    fun grantRestore(): SwitchTicket? {
+        if (revoked || !restoreLeft) return null
+        restoreLeft = false
+        return SwitchTicket(this, restore = true).also { it.confirmPreviousLinkHealthy() }
+    }
+
     override fun toString(): String = "DailyRunAuthorization(run=$runToken, trigger=$trigger)"
 }
 
 /** Single-use permission for the new link of one approved remote switch. */
-class SwitchTicket internal constructor(internal val owner: DailyRunAuthorization) {
+class SwitchTicket internal constructor(internal val owner: DailyRunAuthorization, internal val restore: Boolean = false) {
     private val used = AtomicBoolean(false)
     @Volatile private var active = false
     internal val isActive: Boolean get() = active
@@ -345,11 +360,20 @@ class DailyVehicleTransportFactory(
     @Volatile var lastFailedStep: String? = null
         private set
 
+    /** S13: the last open succeeded (adapter identified, pin 16 in range, K-line opened); false while one is in progress. */
+    @Volatile var lastOpenOk = false
+        private set
+
     /** S10: wait before the next open of an automatic run (see [SsmEcuSource]'s reconnectDelay). */
     fun nextReconnectDelayMs(): Long =
         if (adapterPresent()) authorization.nextReconnectDelayMs() else DailyVehicleLimits.ADAPTER_ABSENT_POLL_MS
 
     override fun open(): VehicleTransport {
+        lastOpenOk = false
+        return openLink().also { lastOpenOk = true }
+    }
+
+    private fun openLink(): VehicleTransport {
         if (opened.get() && authorization.automatic && !authorization.isRevoked && !adapterPresent()) {
             lastFailedStep = "usb_open"
             throw IOException("adapter not attached")

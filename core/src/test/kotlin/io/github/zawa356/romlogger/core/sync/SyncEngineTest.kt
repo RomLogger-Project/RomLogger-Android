@@ -513,4 +513,19 @@ class SyncEngineTest {
         assertTrue(bad.recordId !in f.server.sentRecordIds())
         assertTrue(allAcked(ok.map { it.recordId }))
     }
+
+    /** S13: a result may name a profile without any record to send (nothing was read after the switch). */
+    @Test fun registersTheProfileOfAnUnsentResultWithoutObservations() {
+        SyncTestFixture().use { fx ->
+            fx.newRun() // stores the profile, no observation
+            var asked: String? = null
+            val e = SyncEngine(fx.spool, AgentApiFactory { fx.api },
+                { ConnectionScopes.current(fx.settings, fx.tokens, requireTokenBinding = false) },
+                fx.clock, UuidGenerator, fx.config, requireTokenBinding = false,
+                requiredProfiles = { asked = it; listOf(fx.profile.profileRevisionId, uuid()) }) // the 2nd is unknown here
+            fx.drain(e)
+            assertTrue(fx.spool.isProfileRegistered(fx.profile.profileRevisionId, asked!!))
+            assertEquals(SyncCycleResult.NOTHING_TO_DO, e.runOnce(), "registered once")
+        }
+    }
 }

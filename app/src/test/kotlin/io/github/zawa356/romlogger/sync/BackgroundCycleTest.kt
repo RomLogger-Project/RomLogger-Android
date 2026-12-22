@@ -51,4 +51,18 @@ class BackgroundCycleTest {
         order.clear(); now += 2_000; c.runOnce()
         assertEquals(listOf("poll", "telemetry"), order)
     }
+
+    /** S13: with remote changes off, unsent results are still retried soon, and only while there are any. */
+    @Test fun unsentResultsKeepTheCycleRetryingAndPollFast() {
+        var pending = true; var poll = 0
+        val c = BackgroundCycle(telemetry, clock, statusReport = {}, remoteReconcile = { Unit }, remotePoll = { poll++; Unit },
+            remoteResultsPending = { pending })
+        assertEquals(SyncCycleResult.BACKING_OFF, c.runOnce())
+        now += 2_000
+        assertEquals(SyncCycleResult.BACKING_OFF, c.runOnce())
+        assertEquals(2, poll)
+        pending = false; now += 2_000
+        assertEquals(SyncCycleResult.NOTHING_TO_DO, c.runOnce())
+        assertEquals(2, poll)
+    }
 }

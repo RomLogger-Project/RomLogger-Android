@@ -29,6 +29,8 @@ class BackgroundCycle(
      * backlog cannot delay an approved plan; failures back off (RemotePollScheduler).
      */
     private val remoteFast: () -> Boolean = { false },
+    /** S13: unsent remote results exist; they are polled at the fast pace (with the same back-off). */
+    private val remoteResultsPending: () -> Boolean = { false },
     private val remoteScheduler: RemotePollScheduler = RemotePollScheduler(slowMs = remoteIntervalMs),
 ) : SyncRunner {
     override val status: StateFlow<SyncStatus> get() = telemetry.status
@@ -51,12 +53,15 @@ class BackgroundCycle(
             lastPurgeMs = now
             runCatching { purgeAcked() }
         }
-        return result
+        // S13: a one-time sync (after a stop, or when the network is back) retries while results are unsent.
+        return if (result == SyncCycleResult.NOTHING_TO_DO && resultsPending()) SyncCycleResult.BACKING_OFF else result
     }
+
+    private fun resultsPending() = runCatching(remoteResultsPending).getOrDefault(false)
 
     private fun remoteStep(fast: Boolean) {
         val now = clock.nowMs()
-        if (!remoteScheduler.due(now, fast)) return
+        if (!remoteScheduler.due(now, fast || resultsPending())) return
         val outcome = runCatching {
             if (!reconciled) { remoteReconcile(); reconciled = true }
             remotePoll()

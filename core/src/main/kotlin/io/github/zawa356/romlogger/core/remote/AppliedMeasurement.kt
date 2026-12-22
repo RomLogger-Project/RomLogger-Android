@@ -115,6 +115,8 @@ object MeasurementStatusText {
                 val reason = c.reason?.let { " ($it)".take(48) } ?: ""
                 // "previous settings kept" only when the failure happened before any switch.
                 val kept = if (c.state == CommandState.FAILED && c.reason in FAILED_BEFORE_SWITCH) "・旧設定を維持"
+                    else if (c.state == CommandState.FAILED && c.reason.orEmpty().endsWith(";" + ApplyMeasurementPlanHandler.RESTORED)) "・元の計測に復帰"
+                    else if (c.state == CommandState.FAILED && ";restore_" in c.reason.orEmpty()) "・元の計測に戻せずECU停止"
                     else if (c.state == CommandState.FAILED) "・計測状態を確認"
                     // Verified earlier (e.g. in a previous run) is not the configuration in effect now.
                     else if (c.state == CommandState.VERIFIED) "・現在は使用していません" else ""

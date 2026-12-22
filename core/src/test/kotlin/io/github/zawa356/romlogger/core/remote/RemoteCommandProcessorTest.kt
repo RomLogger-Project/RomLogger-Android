@@ -223,7 +223,7 @@ class RemoteCommandProcessorTest {
      * S8-C (#66): after a process restart the owner session is gone, so remote traffic is off. The
      * interrupted command must still stop looking like work in progress on the device, without sending.
      */
-    @Test fun restartWithRemoteTrafficOffMarksTheInterruptedCommandUnknownWithoutSending() {
+    @Test fun restartWithRemoteTrafficOffMarksTheInterruptedCommandUnknownAndSendsOnlyThatResult() {
         val crashing = start(suspendHandler = { _ ->
             object : CommandHandler {
                 override fun apply(lease: WireCommandLease): HandlerResult = throw Crash()
@@ -233,14 +233,13 @@ class RemoteCommandProcessorTest {
         val l = lease()
         server.queue.addLast(l)
         runCatching { crashing.p.pollOnce() }.also { assertIs<Crash>(it.exceptionOrNull()) }
-        val calls = server.calls
+        val before = server.claims.size to server.reconciles.size
         val after = start(remoteEnabled = false)
         assertIs<PollOutcome.NotConfigured>(after.p.pollOnce())
         assertEquals(CommandState.UNKNOWN, after.journal.get(l.commandId)!!.state)
-        assertEquals(calls, server.calls, "nothing is sent while remote traffic is off")
+        // S13: the result of the earlier command is still delivered, nothing new is asked for.
+        assertEquals(before, server.claims.size to server.reconciles.size)
         assertEquals(0, applyCount)
-        // Reported once the owner enables remote traffic again.
-        start().p.reconcile()
         assertEquals("unknown", server.statesFor(l.commandId).last())
     }
 

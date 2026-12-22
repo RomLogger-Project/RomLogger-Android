@@ -6,8 +6,14 @@ import io.github.zawa356.romlogger.core.acquisition.SourceBinding
 import io.github.zawa356.romlogger.core.config.profile.MeasurementProfile
 import io.github.zawa356.romlogger.core.config.profile.ProfileRevisionFactory
 import io.github.zawa356.romlogger.core.model.ChannelKind
+import io.github.zawa356.romlogger.core.model.EventTypes
 import io.github.zawa356.romlogger.core.model.ProfileRevision
+import io.github.zawa356.romlogger.core.model.RecordKind
 import io.github.zawa356.romlogger.core.spool.Spool
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /**
  * Product wiring of `apply_measurement_plan` to the recording session (S5-A1). One object the
@@ -56,6 +62,8 @@ class RemotePlanRuntime(
      * only opens the door while a run is recording: it never starts, restarts or resumes anything.
      */
     private val ownerPermission: () -> Boolean = { false },
+    /** S13: going back once after a failed switch (see [SwitchRecovery]); null = never. */
+    recovery: SwitchRecovery? = null,
 ) {
     private val flagEnabled = flags.applyMeasurementPlan
 
@@ -74,7 +82,19 @@ class RemotePlanRuntime(
         currentRunId = { session.snapshot.value.let { if (it.loggerState == LoggerState.LOGGING) it.runId else null } },
         sensorOnlyPlansAllowed = sensorOnlyPlansAllowed,
         switchReadiness = switchReadiness,
+        recovery = recovery,
+        recordFallback = ::recordFallback,
     )
+
+    /** The fallback event, plus a gap record for the time without ECU values (open end when it did not come back). */
+    private fun recordFallback(runId: String, data: JsonObject) {
+        session.recordEvent(runId, RecordKind.EVENT, EventTypes.PROFILE_FALLBACK, data)
+        session.recordEvent(runId, RecordKind.GAP, EventTypes.ECU_GAP, buildJsonObject {
+            put("cause", "remote_switch_failed")
+            put("last_value_at_ms", data["last_value_at_ms"] ?: JsonNull)
+            put("resumed_at_ms", data["resumed_at_ms"] ?: JsonNull)
+        })
+    }
 
     /** The owner allows remote changes for the run recording now (test session or stored permission). */
     fun ownerAllows(): Boolean = testSession.isActive() || permissionActive()

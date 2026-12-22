@@ -119,4 +119,8 @@ object EventTypes {
     const val SPOOL_PRESSURE = "spool_pressure"
     const val QUEUE_DROP = "queue_drop"
     const val WRITE_FAILURE = "write_failure"
+    /** S13: a remote switch failed; what was measured before/after and whether the previous profile is back. */
+    const val PROFILE_FALLBACK = "profile_fallback"
+    /** S13 (gap): ECU values missing around a failed remote switch. */
+    const val ECU_GAP = "ecu_gap"
 }

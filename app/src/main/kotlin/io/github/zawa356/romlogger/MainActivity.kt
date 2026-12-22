@@ -86,11 +86,13 @@ class MainActivity : ComponentActivity() {
         val cautions: StateFlow<List<String>> = combine(permissions, settingsFlow) { p, s -> notesFor(p, s).map(RuntimeNote::text) }
             .stateIn(lifecycleScope, SharingStarted.Eagerly, emptyList())
         val gnssGate = graph.gnssUploadGate
+        // S13: changed by the sync cycle (Server instruction) or the button below.
+        val aiSuspended = io.github.zawa356.romlogger.ui.pollingStateFlow(lifecycleScope, 1_000) { graph.remoteFlags.aiChangesSuspended }
         val runtimeUi: StateFlow<RuntimeUi> = combine(
             permissions, graph.runtimePrefs.usbAutoStart, usbFlow,
             combine(gnssGate.enabled, gnssGate.committing, gnssGate.failed) { on, pending, failed -> Triple(on, pending, failed) },
-            combine(settingsFlow, graph.runtimePrefs.remoteChangesAllowed) { s, remote -> s to remote },
-        ) { p, auto, usb, gnss, (s, remotePermission) ->
+            combine(settingsFlow, graph.runtimePrefs.remoteChangesAllowed, aiSuspended) { s, remote, suspended -> Triple(s, remote, suspended == true) },
+        ) { p, auto, usb, gnss, (s, remotePermission, suspended) ->
             RuntimeUi(
                 permissionNotes = notesFor(p, s),
                 canRequestPermissions = p != null && RuntimePermissionPolicy.permissionsToRequest(p).isNotEmpty(),
@@ -106,6 +108,7 @@ class MainActivity : ComponentActivity() {
                     io.github.zawa356.romlogger.variant.VariantPolicy.REMOTE_TEST_SESSION_ALLOWED,
                 remotePermissionAvailable = io.github.zawa356.romlogger.variant.VariantPolicy.REMOTE_PERSISTENT_PERMISSION_ALLOWED,
                 remotePermission = remotePermission,
+                aiChangesSuspended = suspended,
             )
         }.stateIn(lifecycleScope, SharingStarted.Eagerly, RuntimeUi())
         val holder = MeterStateHolder(
@@ -198,6 +201,15 @@ class MainActivity : ComponentActivity() {
                                 if (r.reason == "not_logging") "記録中のみ開始できます" else "このビルドでは利用できません"
                         }
                         android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
+                    },
+                    onResumeAiChanges = {
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            val ok = runCatching { graph.resumeAiChangesByOwner() }.isSuccess
+                            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                                android.widget.Toast.makeText(this@MainActivity, if (ok) "遠隔変更の停止を解除しました" else "解除を保存できませんでした。停止したままです",
+                                    android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
                     },
                     onAcknowledgeUnknown = {
                         lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {

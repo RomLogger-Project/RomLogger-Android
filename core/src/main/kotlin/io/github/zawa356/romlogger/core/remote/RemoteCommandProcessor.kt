@@ -3,6 +3,7 @@ package io.github.zawa356.romlogger.core.remote
 import io.github.zawa356.romlogger.core.config.AppSettings
 import io.github.zawa356.romlogger.core.sync.AgentApi
 import io.github.zawa356.romlogger.core.sync.ApiResult
+import io.github.zawa356.romlogger.core.sync.ConnectionScopes
 import io.github.zawa356.romlogger.core.sync.WireClaimRequest
 import io.github.zawa356.romlogger.core.sync.WireCommandLease
 import io.github.zawa356.romlogger.core.sync.WireReconcileRequest
@@ -45,8 +46,9 @@ import java.time.format.DateTimeFormatter
  * device actually applied ([CommandJournal.appliedPlanRevisionId]); otherwise the adopted
  * Server plan as before. Production keeps the handler disabled (behaviour unchanged).
  *
- * [enabled] is the device-side stop switch for claim/reconcile (#36): when it returns
- * false no remote command request is sent at all (status reports are separate).
+ * [enabled] is the device-side stop switch for new commands (#36): when it returns false nothing is
+ * claimed or reconciled. S13: results of commands received earlier are still delivered, each only to
+ * the Server / device / vehicle its command came from; without such results nothing is sent.
  *
  * All public methods are synchronized; call from a background thread (blocking I/O).
  */
@@ -61,7 +63,7 @@ class RemoteCommandProcessor(
     private val localState: () -> LocalRemoteState = { LocalRemoteState() },
     /** Tolerated device-vs-server clock difference for `issued_at` in the future. */
     private val clockSkewToleranceMs: Long = DEFAULT_CLOCK_SKEW_MS,
-    /** Device-side stop switch for claim/reconcile/report traffic (#36). Read on every call. */
+    /** Device-side stop switch for claim/reconcile (#36). Read on every call. */
     private val enabled: () -> Boolean = { true },
     /** S5: Server contract extensions (#144-#146 candidates); LEGACY = Server main dc82937 wire. */
     private val features: RemoteContractFeatures = RemoteContractFeatures.LEGACY,
@@ -75,9 +77,10 @@ class RemoteCommandProcessor(
     @Synchronized
     fun reconcile(): ReconcileOutcome {
         recoverInterrupted()
+        val cfg = configured()
+        cfg?.let { flushReports(it) }
         if (!enabled()) return ReconcileOutcome.NotConfigured(DISABLED_REASON)
-        val cfg = configured() ?: return ReconcileOutcome.NotConfigured("device_not_provisioned")
-        flushReports(cfg)
+        if (cfg == null) return ReconcileOutcome.NotConfigured("device_not_provisioned")
         return sendReconcile(cfg)
     }
 
@@ -85,17 +88,18 @@ class RemoteCommandProcessor(
     @Synchronized
     fun pollOnce(): PollOutcome {
         recoverInterrupted()
-        if (!enabled()) return PollOutcome.NotConfigured(DISABLED_REASON)
-        val cfg = configured() ?: return PollOutcome.NotConfigured("device_not_provisioned")
+        val cfg = configured()
+            ?: return PollOutcome.NotConfigured(if (enabled()) "device_not_provisioned" else DISABLED_REASON)
         reportFailure = null
         flushReports(cfg)
         // S5: while an earlier report is still undelivered (e.g. waiting for the new profile's
         // registration) the device state is not settled on the Server: do not take a new lease.
         // A delivery error (network/5xx/429) is surfaced so the poll scheduler backs off.
-        if (journal.pendingReports().isNotEmpty()) {
+        if (journal.pendingReports(cfg.scope).isNotEmpty()) {
             return reportFailure?.let { PollOutcome.ReportsPending(failed = true, retryAfterSec = it) }
                 ?: PollOutcome.ReportsPending(failed = false, retryAfterSec = null)
         }
+        if (!enabled()) return PollOutcome.NotConfigured(DISABLED_REASON)
         val snap = journal.reconcileSnapshot()
         val revision: String
         // With apply enabled, a lease is only accepted after an `aligned` reconcile; re-send the
@@ -152,6 +156,20 @@ class RemoteCommandProcessor(
         return p?.takeIf { isUuid(it) }
     }
 
+    /** S13: unsent results for the current assignment exist (the sync loop then does not wait for the slow poll). */
+    @Synchronized
+    fun hasPendingResults(): Boolean = configured()?.let { journal.pendingReports(it.scope).isNotEmpty() } == true
+
+    /**
+     * S13: profile revisions named by unsent results. The Server accepts such a result only once the
+     * profile is registered, which otherwise happens only together with an observation of it (never for
+     * a switch that read nothing, GNSS without a fix or with upload OFF). [scope]: ConnectionScope.registrationKey.
+     */
+    @Synchronized
+    fun profilesAwaitedByResults(scope: String): List<String> = journal.pendingReports(scope)
+        .filter { it.state == CommandState.APPLIED_UNVERIFIED || it.state == CommandState.VERIFIED }
+        .flatMap { it.observedProfileRevisionIds ?: listOfNotNull(it.observedProfileRevisionId) }.distinct()
+
     /** Local user decision: stop listing an `unknown` entry in reconcile (never re-executes it). */
     @Synchronized
     fun acknowledgeUnknownByUser(commandId: String): Boolean {
@@ -166,7 +184,7 @@ class RemoteCommandProcessor(
         val existing = journal.get(lease.commandId)
         if (existing != null) {
             // Redelivery: never execute again. Re-send the last report (identical content).
-            journal.lastReport(lease.commandId)?.let { sendReport(cfg, it) }
+            if (existing.scope == cfg.scope) journal.lastReport(lease.commandId)?.let { sendReport(cfg, it) }
             return PollOutcome.Duplicate(lease.commandId, existing.state)
         }
         val leaseJson = JSON.encodeToString(WireCommandLease.serializer(), lease)
@@ -177,7 +195,7 @@ class RemoteCommandProcessor(
             // Cannot be reported safely (it would be used in the report URL path). Journal only.
             journal.insert(lease.commandId, lease.action, lease.planRevisionId, leaseJson,
                 CommandState.REJECTED, "malformed_command_id", observed, rfc3339(now), ids::newId,
-                queueReport = false)
+                queueReport = false, scope = cfg.scope)
             return PollOutcome.Processed(lease.commandId, CommandState.REJECTED, "malformed_command_id")
         }
 
@@ -185,12 +203,12 @@ class RemoteCommandProcessor(
         journal.lastCommandId = lease.commandId
         if (badState != null) {
             journal.insert(lease.commandId, lease.action, lease.planRevisionId, leaseJson,
-                badState, reason, observed, rfc3339(now), ids::newId)
+                badState, reason, observed, rfc3339(now), ids::newId, scope = cfg.scope)
             flushReports(cfg)
             return PollOutcome.Processed(lease.commandId, badState, reason)
         }
         journal.insert(lease.commandId, lease.action, lease.planRevisionId, leaseJson,
-            CommandState.RECEIVED, null, observed, rfc3339(now), ids::newId)
+            CommandState.RECEIVED, null, observed, rfc3339(now), ids::newId, scope = cfg.scope)
         flushReports(cfg)
         if (lease.action in RemoteActions.CHANGES_MEASUREMENT) {
             // Server #150/#152: the Server may withdraw a delivery by refusing the receipt. A measurement
@@ -287,7 +305,7 @@ class RemoteCommandProcessor(
     /**
      * Once per process: entries interrupted mid-flight become `unknown` (never re-executed). Local
      * journal only, so it also runs while [enabled] is off (S8-C: after a restart the device must not
-     * keep showing an interrupted change as in progress); the report waits until traffic is enabled.
+     * keep showing an interrupted change as in progress).
      */
     private fun recoverInterrupted() {
         if (recovered) return
@@ -311,7 +329,7 @@ class RemoteCommandProcessor(
     private var reportFailure: Long? = null
 
     private fun flushReports(cfg: Cfg) {
-        for (r in journal.pendingReports()) {
+        for (r in journal.pendingReports(cfg.scope)) {
             if (!sendReport(cfg, r)) return
         }
     }
@@ -332,13 +350,17 @@ class RemoteCommandProcessor(
                 // first, as soon as records of the new segment are pending), so wait for it
                 // (bounded) instead of dropping the report; later reports keep their order.
                 res.httpStatus == 422 && res.error?.error?.code == "UNKNOWN_PROFILE_REVISION" &&
-                    r.observedProfileRevisionId != null && r.attempts + 1 < MAX_PROFILE_WAIT_ATTEMPTS -> {
-                    journal.recordReportFailure(r.reportId, describe(res)); false
+                    r.observedProfileRevisionId != null && r.profileWaits + 1 < MAX_PROFILE_WAIT_ATTEMPTS -> {
+                    // S13: only this answer uses up the bounded wait (an outage does not). The first ones
+                    // come at the normal pace, later ones back off.
+                    journal.recordProfileWait(r.reportId, describe(res))
+                    if (r.profileWaits + 1 >= PROFILE_WAITS_BEFORE_BACKOFF) reportFailure = res.retryAfterSec ?: -1
+                    false
                 }
                 else -> when (res.httpStatus) {
                 // Permanent for this report (state conflict, unknown command, invalid body):
                 // keep the local record, stop retrying, continue with later reports.
-                404, 409, 422 -> { journal.markReportUndeliverable(r.reportId, describe(res)); true }
+                400, 404, 409, 410, 413, 422 -> { journal.markReportUndeliverable(r.reportId, describe(res)); true }
                 else -> { journal.recordReportFailure(r.reportId, describe(res)); reportFailure = res.retryAfterSec ?: -1; false }
                 }
             }
@@ -399,7 +421,7 @@ class RemoteCommandProcessor(
 
     private fun buildReconcile(cfg: Cfg, revision: String, reportedAt: String): WireReconcileRequest {
         val st = localState()
-        val records = journal.openEntries().takeLast(MAX_LOCAL_RECORDS).map { e ->
+        val records = journal.openEntries(cfg.scope).takeLast(MAX_LOCAL_RECORDS).map { e ->
             JsonObject(mapOf(
                 "command_id" to JsonPrimitive(e.commandId),
                 "action" to JsonPrimitive(e.action),
@@ -424,14 +446,17 @@ class RemoteCommandProcessor(
 
     // ---------------------------------------------------------------- helpers
 
-    private data class Cfg(val deviceId: String, val vehicleId: String)
+    private data class Cfg(val deviceId: String, val vehicleId: String, val scope: String)
 
     private fun configured(): Cfg? {
         val s = settings()
         val d = s.deviceId
         val v = s.vehicleId
         if (s.serverBaseUrl.isNullOrBlank() || !isUuid(d) || !isUuid(v)) return null
-        return Cfg(d!!, v!!)
+        // Same form as ConnectionScope.registrationKey.
+        val scope = "${ConnectionScopes.originOf(s.serverBaseUrl) ?: s.serverBaseUrl.trim()}|$d|$v"
+        journal.bindScope(scope)
+        return Cfg(d!!, v!!, scope)
     }
 
     private fun observedProfile(): String? = localState().observedProfileRevisionId?.takeIf { isUuid(it) }
@@ -449,6 +474,8 @@ class RemoteCommandProcessor(
         const val MAX_LOCAL_RECORDS = 64
         /** Report attempts while the Server does not yet know the observed profile (then undeliverable). */
         const val MAX_PROFILE_WAIT_ATTEMPTS = 20
+        /** S13: such answers in a row before the poll backs off. */
+        const val PROFILE_WAITS_BEFORE_BACKOFF = 5
         /** Outcome reason when the device-side claim/reconcile stop switch is off. */
         const val DISABLED_REASON = "remote_commands_disabled"
         private val JSON = Json { encodeDefaults = true }

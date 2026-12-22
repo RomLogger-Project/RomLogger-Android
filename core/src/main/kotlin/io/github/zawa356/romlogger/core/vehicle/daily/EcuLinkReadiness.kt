@@ -62,6 +62,33 @@ class EcuLinkReadiness {
         }
     }
 
+    /**
+     * S13: after [await] succeeded, watches the new link for [SwitchQualityRule]'s window. Skipped (null
+     * at once) when the link before the switch gives nothing to compare with. Stop and link errors win.
+     */
+    fun awaitQuality(
+        state: StateFlow<SourceState>,
+        before: LinkQuality?,
+        meter: EcuLinkQualityMeter,
+        aborted: () -> Boolean,
+        pollMs: Long = 20,
+    ): String? {
+        if (!SwitchQualityRule.isNormal(before)) return null
+        val end = System.nanoTime() + EcuLinkQualityMeter.MAX_WINDOW_MS * 1_000_000 + 500_000_000
+        while (System.nanoTime() < end) {
+            if (aborted()) return EcuReadinessReasons.STOPPED
+            val st = state.value
+            if (st.status != SourceStatus.RUNNING) {
+                return if (st.status == SourceStatus.ERROR) EcuReadinessReasons.forError(st.detail) else EcuReadinessReasons.LINK_ERROR
+            }
+            val now = meter.summary()
+            if (now != null) return SwitchQualityRule.degradation(before, now)
+            if (meter.unjudgeable) return null
+            Thread.sleep(pollMs)
+        }
+        return null
+    }
+
     @Volatile private var startedSeen = false
 }
 
