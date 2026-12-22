@@ -1,8 +1,5 @@
 package io.github.zawa356.romlogger.core.remote
 
-import io.github.zawa356.romlogger.core.config.display.DisplayPreset
-import io.github.zawa356.romlogger.core.config.display.DisplayPresetValidator
-import io.github.zawa356.romlogger.core.config.display.PresetValidation
 import io.github.zawa356.romlogger.core.config.profile.InvalidProfileException
 import io.github.zawa356.romlogger.core.config.profile.MeasurementProfile
 import io.github.zawa356.romlogger.core.config.profile.ProfileRevisionFactory
@@ -29,13 +26,6 @@ interface MeasurementProfileSwitcher {
         switchTo(profile, revision)
 }
 
-/** Meter side of a display change (owned by the UI; see core/config/display). */
-interface DisplayPresetSink {
-    fun active(): DisplayPreset?
-    /** Replaces the shown preset. Must not change acquisition. */
-    fun apply(preset: DisplayPreset): Boolean
-}
-
 /**
  * Applies already validated remote changes locally, keeping measurement and display
  * separate:
@@ -47,7 +37,6 @@ class RemoteConfigApplier(
     private val revisions: ProfileRevisionFactory,
     private val definitionFingerprint: () -> String,
     private val switcher: MeasurementProfileSwitcher,
-    private val display: DisplayPresetSink? = null,
 ) {
     /** [expectedRunId]: run the change was accepted for; another run is never switched (null = not run-bound). */
     fun applyMeasurement(profile: MeasurementProfile, expectedRunId: String? = null): RemoteApplyResult {
@@ -65,21 +54,6 @@ class RemoteConfigApplier(
         val switched = if (expectedRunId == null) switcher.switchTo(profile, next) else switcher.switchTo(profile, next, expectedRunId)
         return if (switched) RemoteApplyResult.MeasurementSwitched(next.profileRevisionId)
         else RemoteApplyResult.Failed("profile_switch_refused")
-    }
-
-    fun applyDisplayPreset(preset: DisplayPreset): RemoteApplyResult {
-        val sink = display ?: return RemoteApplyResult.Rejected("display_not_available")
-        when (val v = DisplayPresetValidator.validate(preset)) {
-            is PresetValidation.Rejected -> return RemoteApplyResult.Rejected("display_preset_invalid", v.reasons.joinToString("; ").take(200))
-            is PresetValidation.Accepted -> Unit
-        }
-        val active = sink.active()
-        if (active != null && active.presetId == preset.presetId) {
-            if (active == preset) return RemoteApplyResult.Rejected("display_preset_already_active")
-            if (preset.version <= active.version) return RemoteApplyResult.Rejected("display_preset_version_not_newer")
-        }
-        return if (sink.apply(preset)) RemoteApplyResult.DisplayApplied(preset.presetId, preset.version)
-        else RemoteApplyResult.Failed("display_apply_refused")
     }
 }
 
@@ -211,7 +185,6 @@ class ApplyMeasurementPlanHandler(
             // S8-C (#66): a refused switch keeps the old settings only while the same run is still
             // recording; a stop, a new run or a write failure meanwhile is reported as what it is.
             is RemoteApplyResult.Failed -> HandlerResult.Failed(if (currentRunId() == a.runId) r.code else RECORDING_ENDED)
-            is RemoteApplyResult.DisplayApplied -> HandlerResult.Failed("unexpected_result")
         }
     }
 
@@ -265,41 +238,5 @@ class ApplyMeasurementPlanHandler(
     private companion object {
         /** `result_reason`: the run the plan was accepted for stopped, was replaced or failed meanwhile. */
         const val RECORDING_ENDED = "recording_ended_during_switch"
-    }
-}
-
-/**
- * Local receiving interface for Server-provided display presets. There is NO wire action
- * or payload for this in Server main (RomRaiderServer #84 §6 lists it as an Issue
- * candidate), so nothing calls this in production and [RemoteConfigFlags.applyDisplayPreset]
- * is OFF. Kept so the future contract only has to deliver JSON here.
- *
- * Local user intervention wins: paused remote changes and suspended AI changes both block
- * it. A display change never changes the measurement profile.
- *
- * KNOWN GAP (no contract to check against): no expiry, target device/vehicle or
- * instruction-ID duplicate check. Only an identical or not-newer preset of the same ID is
- * refused. These checks must be added together with the Server contract before the flag
- * can be turned on.
- */
-class RemoteDisplayPresetReceiver(
-    private val flags: RemoteConfigFlags,
-    private val applier: RemoteConfigApplier,
-    private val remoteChangesPaused: () -> Boolean,
-    private val aiChangesSuspended: () -> Boolean,
-) {
-    fun receive(presetJson: String): RemoteApplyResult {
-        if (!flags.applyDisplayPreset) return RemoteApplyResult.Rejected("display_preset_remote_disabled")
-        if (remoteChangesPaused()) return RemoteApplyResult.Rejected("local_safety_gate:remote_changes_paused_by_user")
-        if (aiChangesSuspended()) return RemoteApplyResult.Rejected("local_safety_gate:ai_changes_suspended")
-        if (presetJson.length > MAX_JSON_CHARS) return RemoteApplyResult.Rejected("display_preset_too_large")
-        return when (val v = DisplayPresetValidator.decode(presetJson)) {
-            is PresetValidation.Rejected -> RemoteApplyResult.Rejected("display_preset_invalid", v.reasons.joinToString("; ").take(200))
-            is PresetValidation.Accepted -> applier.applyDisplayPreset(v.preset)
-        }
-    }
-
-    companion object {
-        const val MAX_JSON_CHARS = 64 * 1024
     }
 }

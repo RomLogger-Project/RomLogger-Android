@@ -12,6 +12,12 @@ interface AgentApi {
     fun claim(req: WireClaimRequest): ApiResult<WireClaimResponse>
     fun report(req: WireReportRequest): ApiResult<WireStatusResult>
     fun reconcile(req: WireReconcileRequest): ApiResult<WireReconcileResponse>
+
+    // Display delivery v1 (S12): independent of the command calls above.
+    fun claimDisplay(req: WireDisplayClaimRequest): ApiResult<WireDisplayClaimResponse> =
+        ApiResult.NotConfigured("display_delivery_not_supported")
+    fun reportDisplay(req: WireDisplayReportRequest): ApiResult<WireStatusResult> =
+        ApiResult.NotConfigured("display_delivery_not_supported")
 }
 
 sealed class ApiResult<out T> {

@@ -72,6 +72,16 @@ class OkHttpAgentApi(
             WireJson.keepNulls.encodeToString(WireReconcileRequest.serializer(), req),
             WireReconcileResponse.serializer())
 
+    override fun claimDisplay(req: WireDisplayClaimRequest): ApiResult<WireDisplayClaimResponse> =
+        call("POST", listOf("display", "claim"),
+            WireJson.keepNulls.encodeToString(WireDisplayClaimRequest.serializer(), req),
+            WireDisplayClaimResponse.serializer())
+
+    override fun reportDisplay(req: WireDisplayReportRequest): ApiResult<WireStatusResult> =
+        call("POST", listOf("display", req.displayRequestId, "reports"),
+            WireJson.keepNulls.encodeToString(WireDisplayReportRequest.serializer(), req),
+            WireStatusResult.serializer())
+
     private fun <T> call(
         method: String,
         segments: List<String>,
