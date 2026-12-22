@@ -15,10 +15,12 @@ trap 'rm -rf "$tmp"' EXIT
 "$bt/zipalign" -p 4 "$in" "$tmp/app.apk"
 "$bt/apksigner" sign --ks "$ks" --ks-key-alias romlogger-release --ks-pass "file:$pw" --v4-signing-enabled false "$tmp/app.apk"
 "$bt/apksigner" verify --verbose --print-certs "$tmp/app.apk" > "$tmp/verify.txt" || die "signature does not verify"
-grep -E '^(Verified using|Number of signers|Signer #1 certificate (DN|SHA-256))' "$tmp/verify.txt"
+grep -E '^(Verified using|Number of signers)|certificate (DN|SHA-256 digest):' "$tmp/verify.txt"
 grep -qx 'Number of signers: 1' "$tmp/verify.txt" || die "expected exactly one signer"
-got=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$tmp/verify.txt")
-[ "$got" = "$want" ] || die "certificate $got is not the expected $want"
+# The label differs between apksigner versions ("Signer #1 ...", one line per scheme, ...): every
+# certificate listed must be the expected one.
+got=$(sed -n 's/.*certificate SHA-256 digest: *//p' "$tmp/verify.txt" | sort -u | tr '\n' ' ' | sed 's/ $//')
+[ "$got" = "$want" ] || die "certificate(s) '$got' not the expected $want"
 mv "$tmp/app.apk" "$out"
 chmod 644 "$out"
 echo "sign-apk: OK $out sha256=$(sha256sum "$out" | cut -d' ' -f1)"
