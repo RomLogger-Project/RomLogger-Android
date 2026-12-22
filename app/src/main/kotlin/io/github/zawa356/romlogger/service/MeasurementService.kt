@@ -45,6 +45,8 @@ import kotlinx.coroutines.launch
 class MeasurementService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     @Volatile private var syncJob: Job? = null
+    /** S10: a start that arrived while the previous run was still stopping (main thread only). */
+    private var startAfterStop = false
 
     private val graph get() = (application as RomLoggerApplication).graph
 
@@ -67,10 +69,10 @@ class MeasurementService : Service() {
             return START_NOT_STICKY
         }
         when (intent?.action ?: ACTION_START) {
-            ACTION_STOP -> stopMeasurement()
-            ACTION_USER_STOP -> {
+            ACTION_STOP, ACTION_USER_STOP -> {
                 // S10: same meaning as the stop button in the app (no restart by a USB glitch, no remote change).
-                graph.loggingStoppedByUser = true
+                if (isUserStop(intent?.action)) graph.loggingStoppedByUser = true
+                startAfterStop = false
                 stopMeasurement()
             }
             else -> startMeasurement(restarted = intent == null)
@@ -127,13 +129,23 @@ class MeasurementService : Service() {
             leaveForegroundLater()
         }) {
             is io.github.zawa356.romlogger.core.acquisition.RunSequencer.StartDecision.Accepted -> Unit
-            // Already starting/recording (keeps running) or still stopping (the stop releases the service).
-            io.github.zawa356.romlogger.core.acquisition.RunSequencer.StartDecision.Busy -> Unit
+            // Already starting/recording: keeps running. Still stopping: started once that stop is done.
+            io.github.zawa356.romlogger.core.acquisition.RunSequencer.StartDecision.Busy ->
+                if (seq.currentPhase != io.github.zawa356.romlogger.core.acquisition.RunSequencer.Phase.RUNNING &&
+                    seq.currentPhase != io.github.zawa356.romlogger.core.acquisition.RunSequencer.Phase.STARTING) startAfterStop = true
         }
     }
 
     private fun leaveForegroundLater() {
-        scope.launch(Dispatchers.Main) { leaveForegroundAndStop() }
+        scope.launch(Dispatchers.Main) {
+            val seq = graph.runSequencer
+            while (seq.currentPhase == io.github.zawa356.romlogger.core.acquisition.RunSequencer.Phase.STOPPING) delay(20)
+            when {
+                seq.runActive -> Unit // a newer start keeps the service
+                startAfterStop -> { startAfterStop = false; startMeasurement(restarted = false) }
+                else -> leaveForegroundAndStop()
+            }
+        }
     }
 
     private fun startSyncLoop() {
@@ -258,7 +270,7 @@ class MeasurementService : Service() {
         val open = PendingIntent.getActivity(this, 0,
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val stop = PendingIntent.getService(this, 1, stopIntent(this).setAction(ACTION_USER_STOP),
+        val stop = PendingIntent.getService(this, 1, userStopIntent(this),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
@@ -289,6 +301,11 @@ class MeasurementService : Service() {
 
         fun stopIntent(context: Context): Intent =
             Intent(context, MeasurementService::class.java).setAction(ACTION_STOP)
+
+        internal fun userStopIntent(context: Context): Intent = stopIntent(context).setAction(ACTION_USER_STOP)
+
+        /** The USB grace stop uses [ACTION_STOP] and is not a user stop. */
+        internal fun isUserStop(action: String?): Boolean = action == ACTION_USER_STOP
 
         fun ensureChannel(context: Context) {
             val nm = context.getSystemService(NotificationManager::class.java) ?: return

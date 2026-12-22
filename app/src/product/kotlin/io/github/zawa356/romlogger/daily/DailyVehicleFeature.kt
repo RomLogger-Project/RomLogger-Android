@@ -249,7 +249,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                 val a = link.auth
                 // S10: an automatic run keeps waiting for the ECU (engine not started yet, ACC only).
                 val waiting = a?.automatic == true && a.mayReconnect && !SsmEcuSource.isFinal(st)
-                val line = if (waiting && a!!.standingBy && st.status != SourceStatus.RUNNING) STANDBY_LINE else when (st.status) {
+                val line = if (waiting && openPort() == null) "アダプター再接続待ち" else if (waiting && a!!.standingBy && st.status != SourceStatus.RUNNING) STANDBY_LINE else when (st.status) {
                     SourceStatus.RUNNING -> "読取中" + (if (provenance == Provenance.SYNTHETIC) "（合成）" else "")
                     SourceStatus.CONNECTING -> if ((a?.consecutiveReconnects ?: 0) > 0)
                         "再接続 ${a!!.consecutiveReconnects}/${DailyVehicleLimits.MAX_CONSECUTIVE_RECONNECTS}" else "接続中"
@@ -399,11 +399,14 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         // that), so its ECU link must be able to come back with the adapter. Other runs: final, as before.
         val keep = graph.runtimePrefs.usbStartedRun && access.current?.automatic == true
         if (!keep) access.endRun()
+        val resumes = keep && current?.let { l ->
+            !l.stopped && l.auth?.mayReconnect == true && !SsmEcuSource.isFinal(l.ssm.state.value)
+        } == true
         checkedDevice = null; checkedFirmware = null; checkedMillivolts = null
         _ui.update {
             it.copy(adapterLine = "アダプターが外されました", adapterOk = false,
                 message = if (current != null && _ui.value.mode == VehicleSourceMode.OPENPORT)
-                    if (keep) "アダプターが外れました。すぐに再接続すると ECU の読取を再開します"
+                    if (resumes) RESUME_MESSAGE
                     else "アダプターが外されたため ECU の読取を停止しました"
                 else it.message)
         }
@@ -427,7 +430,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
             current = null; pendingTicket = null
         }
         linkRunId = null
-        _ui.update { it.copy(linkLine = "停止中") }
+        _ui.update { it.copy(linkLine = "停止中", message = it.message.takeIf { m -> m != RESUME_MESSAGE }) }
         scope.launch { refreshUi() }
     }
 
@@ -500,7 +503,9 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
      */
     private fun openUsb(deviceName: String, reattachable: Boolean): io.github.zawa356.romlogger.core.vehicle.openport.UsbBulkIo {
         val mgr = usb ?: throw IOException("no USB")
-        val d = openPort()?.takeIf { reattachable || it.deviceName == deviceName } ?: throw IOException("adapter gone")
+        val original = runCatching { mgr.deviceList[deviceName] }.getOrNull()
+            ?.takeIf { UsbAdapterCatalog.classify(it.vendorId, it.productId) == VehicleAdapterKind.OPENPORT2 }
+        val d = original ?: openPort()?.takeIf { reattachable } ?: throw IOException("adapter gone")
         return AndroidUsbBulkIo.open(mgr, d)
     }
 
@@ -662,6 +667,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         const val PREFS = "daily_vehicle"
         const val KEY_MODE = "source_mode"
         const val KEY_ECU_SALT = "ecu_key_salt"
+        const val RESUME_MESSAGE = "アダプターが外れました。すぐに再接続すると ECU の読取を再開します"
         const val STANDBY_LINE = "ECU 待機中（エンジン始動後に自動で読取）"
         const val RUN_LOCKED_DEFINITION = "記録中（開始・停止の処理中を含む）は定義ファイルを変更できません"
         const val RUN_LOCKED_ADAPTER = "記録中（開始・停止の処理中を含む）はアダプター確認できません"

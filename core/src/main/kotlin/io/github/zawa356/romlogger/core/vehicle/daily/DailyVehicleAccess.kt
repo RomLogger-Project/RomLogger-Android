@@ -34,7 +34,10 @@ object DailyVehicleLimits {
     /** Consecutive reconnects allowed after a lost link (then the ECU source stops in ERROR). */
     const val MAX_CONSECUTIVE_RECONNECTS = 3
 
-    /** Absolute reconnect cap per run, even with stable periods in between (never infinite). */
+    /**
+     * Quick reconnects per run, even with stable periods in between: the absolute cap of a manual run.
+     * An automatic run continues at [STANDBY_RETRY_MS] (bounded by [MAX_STANDBY_RETRIES] without a stable link).
+     */
     const val MAX_RECONNECTS_PER_RUN = 10
 
     /** Back-off before the 1st/2nd/3rd consecutive reconnect. */

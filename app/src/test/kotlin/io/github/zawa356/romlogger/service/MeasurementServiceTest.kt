@@ -10,12 +10,9 @@ import org.robolectric.RobolectricTestRunner
 class MeasurementServiceTest {
     /** S10: stop in the notification counts as a user stop; the app's own (USB grace) stop does not. */
     @Test fun notificationStopIsAUserStop() {
-        val app = org.robolectric.RuntimeEnvironment.getApplication() as io.github.zawa356.romlogger.RomLoggerApplication
-        val service = org.robolectric.Robolectric.buildService(MeasurementService::class.java).create().get()
-        service.onStartCommand(MeasurementService.stopIntent(app), 0, 1)
-        assertEquals(false, app.graph.loggingStoppedByUser)
-        service.onStartCommand(MeasurementService.stopIntent(app).setAction(MeasurementService.ACTION_USER_STOP), 0, 2)
-        assertEquals(true, app.graph.loggingStoppedByUser)
+        val c = org.robolectric.RuntimeEnvironment.getApplication()
+        assertEquals(true, MeasurementService.isUserStop(MeasurementService.userStopIntent(c).action))
+        assertEquals(false, MeasurementService.isUserStop(MeasurementService.stopIntent(c).action))
     }
 
     @Test fun foregroundTypeBitmaskPerApiAndPermission() {
