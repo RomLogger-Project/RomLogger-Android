@@ -146,6 +146,11 @@ class SsmEcuSource(
                 backoff()
                 continue
             }
+            if (!isActive) {
+                // S6 review P1-2: stopped while the (blocking) open was in progress: close at once.
+                try { transport.close() } catch (_: Exception) {}
+                return
+            }
             var finalStop = false
             try {
                 val reader = SsmReader(transport, clock, config.timeouts, config.maxParameters)

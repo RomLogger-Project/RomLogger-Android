@@ -234,6 +234,32 @@ class DailyVehicleAccess(
         current?.revoke()
         current = null
     }
+
+    /**
+     * S6 review P1-2: end of one specific run. Revokes only when [runToken] is still the current
+     * authorization, so a late end of an earlier run never revokes a later run's authorization.
+     */
+    @Synchronized
+    fun endRun(runToken: String) {
+        val c = current ?: return
+        if (c.runToken != runToken) return
+        c.revoke()
+        current = null
+    }
+
+    /**
+     * S6 review P1-3: the adapter for a diagnostic identify (adapter check) under the same one-link
+     * exclusion as every run link. Returns a release function, or null when a link is open (or
+     * did not close within [timeoutMs]): the check is then refused, never run beside a link.
+     */
+    fun tryAcquireAdapter(timeoutMs: Long = 0): (() -> Unit)? {
+        val ok = try { link.tryAcquire(timeoutMs, TimeUnit.MILLISECONDS) } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt(); false
+        }
+        if (!ok) return null
+        val released = AtomicBoolean(false)
+        return { if (released.compareAndSet(false, true)) link.release() }
+    }
 }
 
 /**

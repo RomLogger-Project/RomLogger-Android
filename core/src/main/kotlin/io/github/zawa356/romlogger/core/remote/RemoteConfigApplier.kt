@@ -133,6 +133,13 @@ class ApplyMeasurementPlanHandler(
      * the primary revision then carries no registered observations. Rejected when false.
      */
     private val sensorOnlyPlansAllowed: Boolean = false,
+    /**
+     * S6 review P1-1: optional readiness of the new sources after a switch, checked in [verify]
+     * before `verified` and before the applied plan is persisted. Returns null when the new
+     * revision's sources work, else a failure reason (the switch is then reported failed).
+     * null (default) = unchanged behaviour (revision active = verified).
+     */
+    private val switchReadiness: ((MeasurementProfile) -> String?)? = null,
 ) : CommandHandler {
     private val flagEnabled = flags.applyMeasurementPlan
     override val enabled: Boolean get() = flagEnabled || sessionEnabled()
@@ -142,12 +149,14 @@ class ApplyMeasurementPlanHandler(
 
     private val accepted = HashMap<String, Accepted>()
     private val targets = HashMap<String, String>()
+    private val switchedProfiles = HashMap<String, MeasurementProfile>()
 
     override fun precheck(lease: WireCommandLease): String? {
         // The processor handles one lease at a time; anything left from an earlier lease
         // (e.g. its pre-apply recheck failed) is stale and must never be applied.
         accepted.clear()
         targets.clear()
+        switchedProfiles.clear()
         // No remote change before the Server state is known (aligned reconcile).
         if (journal.lastReconcileStatus != "aligned") return "server_state_not_aligned"
         environmentCheck()?.let { return it }
@@ -173,7 +182,11 @@ class ApplyMeasurementPlanHandler(
         if (!enabled) return HandlerResult.Failed("remote_apply_disabled_before_apply")
         environmentCheck()?.let { return HandlerResult.Failed(it) }
         return when (val r = applier.applyMeasurement(a.profile)) {
-            is RemoteApplyResult.MeasurementSwitched -> { targets[lease.commandId] = r.profileRevisionId; HandlerResult.Ok }
+            is RemoteApplyResult.MeasurementSwitched -> {
+                targets[lease.commandId] = r.profileRevisionId
+                switchedProfiles[lease.commandId] = a.profile
+                HandlerResult.Ok
+            }
             is RemoteApplyResult.MeasurementUnchanged -> { targets[lease.commandId] = r.profileRevisionId; HandlerResult.Ok }
             is RemoteApplyResult.Rejected -> HandlerResult.Failed(r.code)
             is RemoteApplyResult.Failed -> HandlerResult.Failed(r.code)
@@ -184,6 +197,13 @@ class ApplyMeasurementPlanHandler(
     override fun verify(lease: WireCommandLease): HandlerResult {
         val target = targets.remove(lease.commandId) ?: return HandlerResult.Failed("no_target_revision")
         if (switcher.activeRevision()?.profileRevisionId != target) return HandlerResult.Failed("profile_not_active")
+        val switched = switchedProfiles.remove(lease.commandId)
+        val readiness = switchReadiness
+        if (switched != null && readiness != null) {
+            readiness(switched)?.let { return HandlerResult.Failed(it) }
+            // A stop / another change during the wait: never persist a plan that is not in effect.
+            if (switcher.activeRevision()?.profileRevisionId != target) return HandlerResult.Failed("profile_not_active")
+        }
         journal.setMeta(appliedKey(lease.planRevisionId), target)
         journal.appliedPlanRevisionId = lease.planRevisionId
         return HandlerResult.Ok

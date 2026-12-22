@@ -109,10 +109,15 @@ class DailySyntheticE2ETest {
     /** Every opened adapter, to check that two links are never open at once. */
     private val devices = java.util.Collections.synchronizedList(mutableListOf<FakeOpenPortDevice>())
     @Volatile private var overlap = false
+    /** Configures the ECU of the next opened adapter (review P1-1 failure cases). */
+    @Volatile private var nextEcu: ((FakeVehicleTransport) -> Unit)? = null
+    /** Post-init rebind of the next link built for a remote switch (null = none, as before). */
+    @Volatile private var nextSwitchRebind: ((io.github.zawa356.romlogger.core.vehicle.ssm.SsmInitResponse) -> Map<String, SsmParameterAddress>)? = null
 
     private fun openAdapter(): FakeOpenPortDevice {
         if (devices.any { !it.closed }) overlap = true
         val ecu = FakeVehicleTransport().also { e -> ecuIds.indices.forEach { e.putMemory(0x000200 + it, 10 + it) } }
+        nextEcu?.let { setup -> nextEcu = null; setup(ecu) }
         return FakeOpenPortDevice(null, ecu).also { it.batteryMillivolts = 12_600; devices += it }
     }
 
@@ -125,9 +130,11 @@ class DailySyntheticE2ETest {
 
     private inner class Link(val ssm: SsmEcuSource) : AcquisitionSource by ssm {
         @Volatile var stopped = false
+        val readiness = io.github.zawa356.romlogger.core.vehicle.daily.EcuLinkReadiness()
         override fun start(request: AcquisitionRequest, sink: ObservationSink) {
             synchronized(lock) { current = this }
-            ssm.start(request, sink)
+            // As DailyVehicleFeature: the session records first, then readiness sees the value.
+            ssm.start(request) { o -> sink.onObservation(o); readiness.onObservation(o) }
         }
         override fun stop() {
             val healthy = ssm.state.value.status == SourceStatus.RUNNING
@@ -154,8 +161,10 @@ class DailySyntheticE2ETest {
             au
         }
         val factory = DailyVehicleTransportFactory(a, clock, switchTicket = ticket) { openAdapter() }
+        val rebind = if (remoteSwitch) nextSwitchRebind.also { nextSwitchRebind = null } else null
         val ssm = SsmEcuSource(factory, ids.associateWith { addresses.getValue(it) }, scope, clock,
-            SsmEcuSourceConfig(reconnectDelaysMs = DailyVehicleLimits.RECONNECT_BACKOFF_MS), Provenance.SYNTHETIC)
+            SsmEcuSourceConfig(reconnectDelaysMs = DailyVehicleLimits.RECONNECT_BACKOFF_MS), Provenance.SYNTHETIC,
+            rebindAfterInit = rebind)
         if (ticket != null) synchronized(lock) { pendingTicket = ticket }
         return listOf(SourceBinding(Link(ssm), AcquisitionRequest(ids, hz)))
     }
@@ -196,13 +205,29 @@ class DailySyntheticE2ETest {
 
     private var onApply: () -> Unit = {}
 
-    private fun remote(): Pair<RemotePlanRuntime, RemoteCommandProcessor> {
+    /**
+     * Review P1-1 readiness as AppGraph/DailyVehicleFeature wire it (daily only): wait for the new
+     * link's first ECU value; on failure stop the new ECU link (explicit safe state).
+     */
+    private fun readiness(profile: MeasurementProfile): String? {
+        if (profile.ecuParameters.isEmpty()) return null
+        val link = current ?: return io.github.zawa356.romlogger.core.vehicle.daily.EcuReadinessReasons.NO_LINK
+        val run = session.snapshot.value.runId
+        val r = link.readiness.await(link.ssm.state, io.github.zawa356.romlogger.core.vehicle.daily.EcuReadinessReasons.SWITCH_READY_TIMEOUT_MS,
+            { userStopped || session.snapshot.value.loggerState != LoggerState.LOGGING || session.snapshot.value.runId != run || link.stopped })
+        if (r != null) { link.stopped = true; link.ssm.stop() }
+        return r
+    }
+
+    private fun remote(sensorOnlyAllowed: Boolean = RemoteContractFeatures.M3.multiObservedRevisions,
+                       withReadiness: Boolean = false): Pair<RemotePlanRuntime, RemoteCommandProcessor> {
         var rtRef: RemotePlanRuntime? = null
         val ts = RemoteTestSession(true, clock::nowMs, { session.snapshot.value.let { if (it.loggerState == LoggerState.LOGGING) it.runId else null } })
         val rt = RemotePlanRuntime(RemoteConfigFlags.PRODUCTION, ts, journal, session, spool,
             MeasurementPlanTranslator(StandardParameterCatalog), revisions, { fp },
             { p, r -> onApply(); ecuBindings(r.parameters.filter { it.channel == ChannelKind.ECU }.map { it.parameterId }, p.ecuTargetHz, true) },
-            { settings.deviceId to settings.vehicleId }, { true }, RemoteContractFeatures.M3)
+            { settings.deviceId to settings.vehicleId }, { true }, RemoteContractFeatures.M3,
+            sensorOnlyPlansAllowed = sensorOnlyAllowed, switchReadiness = if (withReadiness) ::readiness else null)
         rtRef = rt
         val p = RemoteCommandProcessor(commands, journal, { settings }, clock, UuidGenerator,
             mapOf(RemoteActions.APPLY_MEASUREMENT_PLAN to rt.handler),
@@ -369,5 +394,116 @@ class DailySyntheticE2ETest {
         session.stop()
         drain()
         assertTrue(spool.records(run, 100_000, -1).all { spool.stateOf(it.recordId) == SyncState.ACKED })
+    }
+
+    // ---- review P1-1 / P1-4: verified only after the new link delivered an ECU value ---------
+
+    private val readCmd = io.github.zawa356.romlogger.core.vehicle.ssm.SsmProtocol.CMD_READ_ADDRESSES
+    private val R = io.github.zawa356.romlogger.core.vehicle.daily.EcuReadinessReasons
+
+    private fun readyRemoteRun(sensorOnlyAllowed: Boolean = false): Pair<RemotePlanRuntime, RemoteCommandProcessor> {
+        val (rt, p) = remote(sensorOnlyAllowed = sensorOnlyAllowed, withReadiness = true)
+        startRun()
+        waitUntil(what = "old link reading") { current?.ssm?.state?.value?.status == SourceStatus.RUNNING && ecuObs().isNotEmpty() }
+        assertIs<RemoteTestSession.EnableResult.Enabled>(rt.testSession.enableByOwner())
+        return rt to p
+    }
+
+    /** Old link healthy -> the new link fails: failed (never verified), plan not persisted, new ECU stopped. */
+    private fun assertSwitchFailsSafely(rt: RemotePlanRuntime, p: RemoteCommandProcessor, allowed: Set<String>, label: String) {
+        val firstRev = session.snapshot.value.profileRevisionId!!
+        val oldLink = current!!
+        val l = lease(ecuIds.take(4).map { ecuParam(it, 2.0) })
+        commands.queue += l
+        val t0 = System.nanoTime()
+        val out = assertIs<PollOutcome.Processed>(p.pollOnce())
+        val ms = (System.nanoTime() - t0) / 1_000_000
+        println("S6REVIEW_READINESS $label state=${out.state} reason=${out.reason} ms=$ms")
+        assertEquals(CommandState.FAILED, out.state, out.reason)
+        assertTrue(allowed.any { out.reason == "verification_failed:$it" }, "$label: ${out.reason}")
+        assertTrue(ms <= 10_000, "$label: answered within the 10 s target ($ms ms)")
+        assertEquals(null, rt.handler.currentAppliedPlan(), "$label: applied plan not persisted")
+        assertNotEquals(l.planRevisionId, journal.appliedPlanRevisionId)
+        val newLink = current!!
+        assertTrue(newLink !== oldLink && newLink.stopped, "$label: the new ECU link is stopped (explicit safe state)")
+        waitUntil(what = "$label: every adapter closed") { devices.all { it.closed } }
+        assertTrue(!overlap, "never two adapter links at once")
+        assertEquals(LoggerState.LOGGING, session.snapshot.value.loggerState, "$label: the run keeps recording (other channels)")
+        assertTrue(ecuObs(firstRev).isNotEmpty(), "$label: earlier records kept")
+        val run = session.snapshot.value.runId!!
+        session.stop(); access.endRun()
+        drain()
+        assertTrue(spool.records(run, 100_000, -1).all { spool.stateOf(it.recordId) == SyncState.ACKED }, "$label: unacked data kept, then ACKed")
+    }
+
+    @Test fun switchIsVerifiedOnlyAfterTheNewLinkDeliveredAnEcuValue() {
+        val (rt, p) = readyRemoteRun()
+        val l = lease(ecuIds.take(4).map { ecuParam(it, 2.0) })
+        commands.queue += l
+        val out = assertIs<PollOutcome.Processed>(p.pollOnce())
+        assertEquals(CommandState.VERIFIED, out.state, out.reason)
+        val rev = session.snapshot.value.profileRevisionId!!
+        assertTrue(current!!.readiness.valueSeen)
+        assertTrue(ecuObs(rev).any { o -> o.values.any { it.value != null } }, "a new-revision ECU value is recorded when verified is reported")
+        assertEquals(l.planRevisionId, rt.handler.currentAppliedPlan())
+        session.stop(); access.endRun()
+    }
+
+    @Test fun newLinkInitFailureIsReportedFailed() {
+        val (rt, p) = readyRemoteRun()
+        nextEcu = { it.silentWhen = { true } }
+        assertSwitchFailsSafely(rt, p, setOf(R.INIT_FAILED), "init_failure")
+    }
+
+    @Test fun capacityExceededAfterTheInitIsReportedFailed() {
+        val (rt, p) = readyRemoteRun()
+        nextSwitchRebind = { throw io.github.zawa356.romlogger.core.vehicle.VehicleSafetyRefusedException("K-Line capacity exceeded (synthetic)") }
+        assertSwitchFailsSafely(rt, p, setOf(R.PLAN_REFUSED), "capacity_after_init")
+    }
+
+    @Test fun newLinkWithoutAnyResponseIsReportedFailed() {
+        val (rt, p) = readyRemoteRun()
+        nextEcu = { e -> e.silentWhen = { f -> f.size > 4 && (f[4].toInt() and 0xFF) == readCmd } }
+        assertSwitchFailsSafely(rt, p, setOf(R.NO_RESPONSE, R.NO_VALUE), "no_response")
+    }
+
+    @Test fun localStopDuringTheReadinessWaitWins() {
+        val (rt, p) = readyRemoteRun()
+        nextEcu = { e -> e.silentWhen = { f -> f.size > 4 && (f[4].toInt() and 0xFF) == readCmd } }
+        val stopper = Thread {
+            Thread.sleep(400)
+            userStopped = true; session.stop(); access.endRun()
+        }
+        commands.queue += lease(ecuIds.take(4).map { ecuParam(it, 2.0) })
+        val t0 = System.nanoTime()
+        stopper.start()
+        val out = assertIs<PollOutcome.Processed>(p.pollOnce())
+        val ms = (System.nanoTime() - t0) / 1_000_000
+        stopper.join()
+        assertEquals(CommandState.FAILED, out.state, out.reason)
+        assertTrue(out.reason == "verification_failed:${R.STOPPED}" || out.reason == "verification_failed:profile_not_active", out.reason)
+        assertTrue(ms < 4_000, "the stop aborts the wait ($ms ms)")
+        assertEquals(null, rt.handler.currentAppliedPlan())
+        assertEquals(LoggerState.STOPPED, session.snapshot.value.loggerState)
+        waitUntil(what = "all links closed") { devices.all { it.closed } }
+    }
+
+    @Test fun sensorOnlyPlanIsRefusedOnDailyAndAnEcuPlanStillWorksAfterwards() {
+        val (rt, p) = readyRemoteRun(sensorOnlyAllowed = false)
+        val before = session.snapshot.value.profileRevisionId!!
+        val opens = devices.size
+        commands.queue += lease(listOf("""{"parameter_id":"gnss.latitude","unit":"deg","sensor_kind":"gnss","rate_hz":1.0}"""))
+        val so = assertIs<PollOutcome.Processed>(p.pollOnce())
+        assertEquals(CommandState.REJECTED, so.state, so.reason)
+        assertEquals("plan_rejected:sensor_only_plan_unsupported", so.reason)
+        assertEquals(before, session.snapshot.value.profileRevisionId, "refused before applying")
+        assertEquals(opens, devices.size)
+        assertEquals(SourceStatus.RUNNING, current!!.ssm.state.value.status, "the ECU link keeps reading")
+        val l = lease(ecuIds.take(4).map { ecuParam(it, 2.0) })
+        commands.queue += l
+        val ok = assertIs<PollOutcome.Processed>(p.pollOnce())
+        assertEquals(CommandState.VERIFIED, ok.state, ok.reason)
+        assertEquals(l.planRevisionId, rt.handler.currentAppliedPlan())
+        session.stop(); access.endRun()
     }
 }
