@@ -146,6 +146,7 @@ i = next((i for i, x in enumerate(t) if x.startswith("ECUの記録")), None)
 print(next((x for x in t[i + 1:i + 4] if re.fullmatch(r"[1-9][0-9]*件", x)), "") if i is not None else "")
 PY
 }
+n1=""
 if open_diag "（合成データ）"; then
   sleep 2; dump_ui
   diag_has diag_result_end exact "正常に停止" "last run: normal stop"

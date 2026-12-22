@@ -32,7 +32,7 @@ class DiagnosticsSource(private val graph: AppGraph) {
         val recording = snap.loggerState == LoggerState.LOGGING || snap.loggerState == LoggerState.STARTING
         val logging = snap.loggerState == LoggerState.LOGGING
         val ecu = if (recording) snap.sources[ChannelKind.ECU] else null
-        val pending = runCatching { graph.spool.stats().pendingRecords }.getOrNull()
+        val pending = summaries.devicePending()
         val vehicle = graph.vehicle?.diagnosticFacts()
         val connection = ConnectionEvaluator.evaluate(
             DiagnosticsInput(

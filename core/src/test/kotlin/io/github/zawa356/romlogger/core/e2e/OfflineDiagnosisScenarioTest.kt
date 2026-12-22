@@ -176,10 +176,17 @@ class OfflineDiagnosisScenarioTest {
 
     private fun stop(p: AppProcess) { p.session.stop(); p.access.endRun() }
 
-    private fun waitUntil(what: String, timeoutMs: Long = 10_000, cond: () -> Boolean) {
-        val end = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < end) { if (cond()) return; Thread.sleep(5) }
-        throw AssertionError("timeout: $what")
+    private fun waitUntil(what: String, timeoutMs: Long = 10_000, detail: () -> String = { "" }, cond: () -> Boolean) {
+        val begin = System.nanoTime()
+        fun elapsedMs() = (System.nanoTime() - begin) / 1_000_000
+        var polls = 0; var slowestMs = 0L
+        while (elapsedMs() < timeoutMs) {
+            val before = elapsedMs()
+            if (cond()) return
+            polls++; slowestMs = maxOf(slowestMs, elapsedMs() - before)
+            Thread.sleep(5)
+        }
+        throw AssertionError("timeout: $what after ${elapsedMs()} ms, $polls polls, slowest $slowestMs ms ${detail()}")
     }
 
     private fun AppProcess.ecuRecords(run: String) = spool.records(run, 100_000, -1)
@@ -286,7 +293,9 @@ class OfflineDiagnosisScenarioTest {
         val before = p1.ecuRecords(r1.run).size
         telemetry.faults.addAll(List(3) { FakeAgentServer.Fault.DisconnectBeforeCommit })
         waitUntil("records during the outage") { p1.ecuRecords(r1.run).size >= before + 5 }
-        waitUntil("every fault used") { p1.engine.runOnce(); Thread.sleep(5); telemetry.faults.isEmpty() }
+        waitUntil("every fault used", detail = { "faults=${telemetry.faults.size} requests=${telemetry.requests.size} sync=${p1.engine.status.value}" }) {
+            p1.engine.runOnce(); Thread.sleep(5); telemetry.faults.isEmpty()
+        }
         stop(p1)
         val run1 = p1.immutableRows(r1.run)
         val pending1 = run1.map { it.recordId }.filter { p1.state(it) == SyncState.PENDING }.toSet()

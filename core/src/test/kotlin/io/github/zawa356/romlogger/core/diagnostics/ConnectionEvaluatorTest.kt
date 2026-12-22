@@ -163,10 +163,13 @@ class ConnectionEvaluatorTest {
     @Test fun ecuFailureDoesNotHideStoredSensorData() {
         val i = recording.copy(ecuStatus = SourceStatus.ERROR, ecuIssue = DiagIssue.ECU_INIT_FAILED, ecuValueSeen = false)
         i.check(DiagStageId.RECORDING, DiagStatus.OK)
-        assertEquals(DiagStage(DiagStageId.ECU_FIRST_RESPONSE, DiagStatus.FAILED, DiagIssue.ECU_INIT_FAILED), i.blocked())
+        assertEquals(DiagStage(DiagStageId.ECU_FIRST_RESPONSE, DiagStatus.WAITING, DiagIssue.ECU_INIT_FAILED), i.blocked())
         // The value of earlier in this run does not keep the stage OK.
         assertEquals(DiagIssue.ECU_NO_RESPONSE, i.copy(ecuValueSeen = true, ecuIssue = DiagIssue.ECU_NO_RESPONSE).blockedIssue())
         i.copy(ecuIssue = null).check(DiagStageId.ECU_FIRST_RESPONSE, DiagStatus.FAILED, DiagIssue.ECU_LINK_ERROR)
+        // Retried by the source = waiting; budget spent = failed.
+        i.copy(ecuIssue = DiagIssue.ECU_NO_RESPONSE).check(DiagStageId.ECU_FIRST_RESPONSE, DiagStatus.WAITING, DiagIssue.ECU_NO_RESPONSE)
+        i.copy(ecuIssue = DiagIssue.ECU_LINK_REFUSED).check(DiagStageId.ECU_FIRST_RESPONSE, DiagStatus.FAILED, DiagIssue.ECU_LINK_REFUSED)
     }
 
     @Test fun reconnectIsWaiting() {

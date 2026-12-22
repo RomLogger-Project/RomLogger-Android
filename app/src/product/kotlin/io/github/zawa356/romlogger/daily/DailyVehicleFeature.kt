@@ -464,6 +464,8 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         synchronized(snapshotLock) { runCatalog = null; runCatalogGeneration = -1 }
         synchronized(linkLock) {
             watches.forEach { it.cancel() }; watches.clear()
+            // S8: the open of the ended run is the newest evidence about the adapter (null again after a detach).
+            current?.adapterOpen?.last?.let { checkedAdapter = it }
             current = null; pendingTicket = null
         }
         linkRunId = null

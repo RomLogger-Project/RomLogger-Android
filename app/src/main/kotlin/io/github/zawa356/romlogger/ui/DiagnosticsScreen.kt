@@ -19,6 +19,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -26,6 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -57,6 +59,13 @@ data class DiagnosticsUi(
 fun DiagnosticsScreen(ui: DiagnosticsUi?, onBack: () -> Unit, onShare: (String) -> Unit, modifier: Modifier = Modifier) {
     // The previewed text is what gets shared, also when the state behind the dialog moves on.
     var preview by rememberSaveable { mutableStateOf<String?>(null) }
+    // Like the meter: the display stays on while recording.
+    val view = LocalView.current
+    val recording = ui?.recording == true
+    DisposableEffect(view, recording) {
+        view.keepScreenOn = recording
+        onDispose { view.keepScreenOn = false }
+    }
     Column(modifier.fillMaxSize().background(MeterColors.Background).padding(horizontal = 16.dp, vertical = 8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onBack) { Text("← メーター", fontSize = 16.sp) }

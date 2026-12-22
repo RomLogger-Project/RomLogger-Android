@@ -127,11 +127,29 @@ class RunSummaryReaderTest {
         assertEquals(listOf<Provenance?>(Provenance.SYNTHETIC, Provenance.MEASURED, Provenance.SYNTHETIC), s.channels.map { it.provenance })
         assertTrue(s.channels.all { it.disconnected == Tri.NO })
         assertEquals(listOf(Tri.NO, Tri.NO, Tri.YES), s.channels.map { it.neverRan })
-        assertEquals(Tri.NO, s.valuesMissing)
+        assertEquals(Tri.YES, s.valuesMissing) // the IMU never delivered
         assertEquals(Tri.NO, s.dropped); assertEquals(0L, s.droppedCount)
         assertEquals(RunSyncCounts(db.rows(run).size.toLong(), 0, 0, 0), s.sync)
         assertFalse(s.partlyPurged)
         assertTrue(db.reader.hasObservation(run))
+    }
+
+    @Test fun nothingIsMissingWhenEverySourceDelivered() {
+        val db = Db()
+        val ecu = FakeSource(ChannelKind.ECU)
+        db.session.start(rev(SP.ECU_ALL), bind(ecu))
+        ecu.emit(now.get())
+        db.session.stop()
+        assertEquals(Tri.NO, db.last().valuesMissing)
+    }
+
+    @Test fun devicePendingCountsEveryRun() {
+        val db = Db()
+        assertEquals(0L, db.reader.devicePending())
+        db.normalRun(); db.normalRun()
+        assertEquals(db.spool.stats().pendingRecords, db.reader.devicePending())
+        db.driver.close()
+        assertEquals(null, db.reader.devicePending())
     }
 
     @Test fun missingValuesAreReported() {
@@ -422,9 +440,17 @@ class RunSummaryReaderTest {
         val silent = run(SourceState(SourceStatus.ERROR, "ECU init failed (TIMEOUT: x)"), SourceState(SourceStatus.CONNECTING),
             SourceState(SourceStatus.ERROR, "vehicle link refused for safety: reconnect limit reached (3 in a row)"))
         assertEquals(EcuReach.NOT_CONNECTED, silent.ecuReach)
+        assertEquals(Tri.YES, silent.valuesMissing) // nothing was ever read, although polling never reported a gap
         assertEquals(listOf(DiagIssue.ECU_INIT_FAILED, DiagIssue.ECU_LINK_REFUSED), silent.ecuIssues)
         assertEquals(listOf(DiagIssue.ADAPTER_OPEN_FAILED), run(SourceState(SourceStatus.UNAVAILABLE, "x")).ecuIssues)
         assertEquals(EcuReach.CONNECTED_NO_VALUE, run(SourceState(SourceStatus.RUNNING)).ecuReach)
+        // The ECU answered, but the plan was refused: never shown as "no answer".
+        for (d in listOf("ECU plan refused after init: x", "none of the requested parameters is readable for this ECU")) {
+            val refused = run(SourceState(SourceStatus.ERROR, d))
+            assertEquals(EcuReach.CONNECTED_NO_VALUE, refused.ecuReach)
+            assertEquals(listOf(DiagIssue.ECU_PLAN_REFUSED), refused.ecuIssues)
+        }
+        assertEquals(null, run(SourceState(SourceStatus.ERROR, "too many ECU parameters: 30 > 20")).ecuReach)
         val ok = run(SourceState(SourceStatus.RUNNING), values = 2)
         assertEquals(EcuReach.VALUES_STORED, ok.ecuReach)
         assertEquals(emptyList(), ok.ecuIssues) // nothing carried over from the earlier runs
@@ -463,7 +489,7 @@ class RunSummaryReaderTest {
         assertEquals(RunEnd.STOPPED, s.end)
         assertFalse(s.partlyPurged)
         assertEquals(Tri.UNKNOWN, s.channels.single().disconnected)
-        assertEquals(Tri.NO, s.valuesMissing)
+        assertEquals(Tri.YES, s.valuesMissing)
     }
 
     @Test fun largeRunIsAggregatedQuickly() {

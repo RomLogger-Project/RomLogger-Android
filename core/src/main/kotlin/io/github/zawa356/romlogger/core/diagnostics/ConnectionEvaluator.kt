@@ -124,7 +124,12 @@ object ConnectionEvaluator {
             // IDLE inside a run: not started yet, or stopped after it had been reading (failed remote switch).
             SourceStatus.IDLE ->
                 if (i.ecuValueSeen) failed else DiagStage(id, DiagStatus.WAITING, DiagIssue.ECU_CONNECTING)
-            SourceStatus.ERROR, SourceStatus.PERMISSION_DENIED, SourceStatus.UNSUPPORTED -> failed
+            // The source retries these by itself; a spent reconnect budget arrives as ECU_LINK_REFUSED.
+            SourceStatus.ERROR ->
+                if (linkPresent(v) && (i.ecuIssue == DiagIssue.ECU_INIT_FAILED || i.ecuIssue == DiagIssue.ECU_NO_RESPONSE))
+                    DiagStage(id, DiagStatus.WAITING, i.ecuIssue)
+                else failed
+            SourceStatus.PERMISSION_DENIED, SourceStatus.UNSUPPORTED -> failed
         }
     }
 

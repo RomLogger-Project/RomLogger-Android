@@ -2,8 +2,8 @@ package io.github.zawa356.romlogger.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.heightIn
@@ -26,11 +26,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -84,15 +82,12 @@ fun StatusBar(
     onStop: () -> Unit = {},
     onOpenDiagnostics: () -> Unit = {},
 ) {
-    // S8: the whole strip opens the details; pointerInput keeps every chip a separate text for accessibility.
-    val open by rememberUpdatedState(onOpenDiagnostics)
-    val tapStrip = Modifier.pointerInput(Unit) { detectTapGestures { open() } }
     val vehicle = state.vehicle
     val logging = state.loggerState == LoggerState.LOGGING || state.loggerState == LoggerState.STARTING
     Column(modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             FlowRow(
-                Modifier.weight(1f).then(tapStrip),
+                Modifier.weight(1f),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
@@ -118,11 +113,14 @@ fun StatusBar(
             TextButton(onClick = onOpenSettings) { Text("設定", color = MeterColors.Text, fontSize = 18.sp) }
         }
         FlowRow(
-            Modifier.fillMaxWidth().then(tapStrip),
+            Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Chip("$DIAGNOSTICS_TITLE ›", MeterColors.Value, bold = true, modifier = Modifier.clickable(onClick = onOpenDiagnostics))
+            // S8: only this chip opens the details; a stray tap elsewhere never hides the gauges.
+            Box(Modifier.heightIn(min = 48.dp).clickable(onClick = onOpenDiagnostics), contentAlignment = Alignment.CenterStart) {
+                Chip("$DIAGNOSTICS_TITLE ›", MeterColors.Value, bold = true)
+            }
             if (vehicle != null) {
                 if (vehicle.mode == VehicleSourceMode.SYNTHETIC_SSM) Chip("合成SSM", Color.Black, MeterColors.Synthetic, bold = true)
                 Chip("ECU接続: ${vehicle.linkLine}", MeterColors.Text)

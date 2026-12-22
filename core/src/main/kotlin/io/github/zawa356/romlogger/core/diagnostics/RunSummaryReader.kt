@@ -52,6 +52,17 @@ class RunSummaryReader(private val driver: SqlDriver) {
             false
         }
 
+    /**
+     * Records of the whole device waiting for the Server; null when reading fails. Answered from the state
+     * index and without the spool monitor, so polling it does not hold up recording.
+     */
+    fun devicePending(): Long? =
+        try {
+            driver.query("SELECT COUNT(*) AS n FROM records WHERE state = 'PENDING'") { it.long("n") }.firstOrNull()
+        } catch (_: Exception) {
+            null
+        }
+
     // ---------------------------------------------------------------- rows
 
     private class RunRow(val runId: String, val startedAtMs: Long, val endedAtMs: Long?)
@@ -142,7 +153,7 @@ class RunSummaryReader(private val driver: SqlDriver) {
         // Without a stored end the last record counts, unless later ones may have been deleted.
         val endMs = run.endedAtMs ?: last?.capturedAtMs?.takeIf { closing != null || !purged }
 
-        val channels = channels(run.runId, head, groups, stateEvents, countsKnown, complete, lost == 0L)
+        val channels = channels(run.runId, head, groups, stateEvents, countsKnown, complete)
         val ecuHistory = stateEvents.filter { it.data?.channel() == ChannelKind.ECU }
         val (droppedAny, droppedCount) = drops(run.runId, groups, stop, complete)
         return RunSummary(
@@ -150,7 +161,8 @@ class RunSummaryReader(private val driver: SqlDriver) {
             end = end,
             durationMs = endMs?.let { it - run.startedAtMs }?.takeIf { it >= 0 },
             channels = channels,
-            valuesMissing = yesNo(groups.any { it.eventType == EventTypes.VALUES_MISSING }, complete),
+            // A source that never delivered reports no values_missing events, but its values are missing.
+            valuesMissing = yesNo(groups.any { it.eventType == EventTypes.VALUES_MISSING } || channels.any { it.neverRan == Tri.YES }, complete),
             dropped = droppedAny,
             droppedCount = droppedCount,
             sync = RunSyncCounts(pending, acked, quarantined, localOnly),
@@ -159,11 +171,20 @@ class RunSummaryReader(private val driver: SqlDriver) {
                 groups.any { it.kind == RecordKind.OBSERVATION.name && it.channel == ChannelKind.ECU } -> EcuReach.VALUES_STORED
                 !complete -> null
                 ecuHistory.any { it.status() == SourceStatus.RUNNING } -> EcuReach.CONNECTED_NO_VALUE
+                ecuHistory.any(::refusedAfterInit) -> EcuReach.CONNECTED_NO_VALUE
+                // Other plan refusals can happen before the first contact as well.
+                ecuHistory.any { ecuFailure(it) == DiagIssue.ECU_PLAN_REFUSED } -> null
                 else -> EcuReach.NOT_CONNECTED
             },
             ecuIssues = ecuHistory.take(MAX_EVENTS).mapNotNull(::ecuFailure).distinct(),
         )
     }
+
+    /** SsmEcuSource details that are only possible once the ECU has answered the init. */
+    private fun refusedAfterInit(e: EventRow): Boolean = e.status() == SourceStatus.ERROR &&
+        e.data?.text("detail").orEmpty().let {
+            it.startsWith("ECU plan refused after init") || it.startsWith("none of the requested parameters is readable")
+        }
 
     /** Only the classification leaves this class, never the stored detail text. */
     private fun ecuFailure(e: EventRow): DiagIssue? = when (val s = e.status()) {
@@ -187,7 +208,7 @@ class RunSummaryReader(private val driver: SqlDriver) {
 
     private fun channels(
         runId: String, head: EventRow?, groups: List<Group>, stateEvents: List<EventRow>,
-        countsKnown: Boolean, complete: Boolean, nothingLost: Boolean,
+        countsKnown: Boolean, complete: Boolean,
     ): List<ChannelSummary> {
         val states = stateEvents.take(MAX_EVENTS)
         val statesComplete = complete && stateEvents.size <= MAX_EVENTS && states.all { it.status() != null && it.data?.channel() != null }
@@ -215,7 +236,8 @@ class RunSummaryReader(private val driver: SqlDriver) {
                 },
                 neverRan = when {
                     stored > 0 -> Tri.NO
-                    countsKnown && nothingLost -> Tri.YES
+                    // An interrupted run may have lost its last records before they were written.
+                    complete -> Tri.YES
                     everRunning -> Tri.NO
                     else -> Tri.UNKNOWN
                 },

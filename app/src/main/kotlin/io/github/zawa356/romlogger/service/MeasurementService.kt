@@ -111,7 +111,12 @@ class MeasurementService : Service() {
                     // Never a silent fallback to synthetic data: the run does not start, the user sees why.
                     is VehicleStartRefused -> { Log.w(TAG, "vehicle start refused"); notifyStartRefused(error.userMessage) }
                     is NotImplementedError -> Log.e(TAG, "session not wired (pre-integration build)")
-                    else -> Log.e(TAG, "session start failed: ${error.javaClass.simpleName}")
+                    else -> {
+                        Log.e(TAG, "session start failed: ${error.javaClass.simpleName}")
+                        val m = "記録を開始できませんでした。設定を確認してから開始し直してください"
+                        notifyStartRefused(m)
+                        runCatching { graph.vehicle?.onStartRefused(m) }
+                    }
                 }
                 runCatching { graph.vehicle?.onRunEnded(attempt.generation) }
                 leaveForegroundLater(attempt.generation)
