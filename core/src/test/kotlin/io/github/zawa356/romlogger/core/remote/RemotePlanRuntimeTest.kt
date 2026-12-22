@@ -271,6 +271,19 @@ class RemotePlanRuntimeTest {
         assertEquals(CommandState.VERIFIED to null, appliedState(p), "a refusal does not block the next change")
     }
 
+    /** Power cut while waiting for the receipt: certainly not applied, so later changes are not blocked. */
+    @Test fun interruptionBeforeApplyIsRejectedAndDoesNotBlockTheNextChange() {
+        val l = lease()
+        journal.insert(l.commandId, l.action, l.planRevisionId, "{}", CommandState.RECEIVED, null, null, rfc3339(clock.now), UuidGenerator::newId)
+        val (_, p) = runtime(buildAllowed = false, permission = { true }) // new process
+        startLogging()
+        server.queue += lease()
+        assertEquals(CommandState.VERIFIED to null, appliedState(p))
+        assertEquals(CommandState.REJECTED, journal.get(l.commandId)!!.state)
+        assertTrue(server.reconciles.last().localExecutionRecords.isEmpty())
+        assertTrue(server.statesFor(l.commandId).none { it in setOf("unknown", "applying", "verified") })
+    }
+
     @Test fun sourceRefusalKeepsTheRunningProfile() {
         val (rt, p) = runtime(buildAllowed = false, permission = { true }, onApply = { error("ECU not reading") })
         val first = startLogging()
@@ -505,6 +518,8 @@ class MeasurementStatusTextTest {
         assertTrue(chips[1].caution && chips[1].text.startsWith("遠隔要求 ${plan.take(8)}: 失敗"))
         assertEquals("遠隔試験中 残り30分", chips[2].text)
         assertEquals("遠隔変更 許可中", MeasurementStatusText.chips(null, emptyList(), null, remotePermissionActive = true).last().text)
+        assertTrue(MeasurementStatusText.chips(null, emptyList(), null, remotePermissionActive = true, aiChangesSuspended = true).last()
+            .let { it.caution && it.text.startsWith("遠隔変更 停止中") })
     }
 
     @Test fun verifiedActivePlanShowsOnlyPlanLabel() {

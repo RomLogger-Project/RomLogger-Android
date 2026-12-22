@@ -25,7 +25,8 @@ import java.time.format.DateTimeFormatter
  *   a substitute.
  * - A command_id already in the journal is NEVER executed again (leases can be
  *   redelivered); its last report is re-sent instead.
- * - Entries interrupted by a restart become `unknown`, are reported and listed in
+ * - Entries interrupted by a restart become `unknown` (a measurement change still in `received`,
+ *   i.e. certainly not applied, becomes `rejected`), are reported and listed in
  *   reconcile `local_execution_records`; they are never re-executed automatically.
  * - Every state is persisted before it is reported. Reports are retried in order with the
  *   same report_id and identical content.
@@ -288,7 +289,11 @@ class RemoteCommandProcessor(
         if (recovered) return
         recovered = true
         for (e in journal.openEntries()) {
-            if (e.state == CommandState.RECEIVED || e.state == CommandState.APPLYING ||
+            if (e.state == CommandState.RECEIVED && e.action in RemoteActions.CHANGES_MEASUREMENT) {
+                // S10: APPLYING is stored before anything changes, so this one was certainly not applied
+                // (e.g. power cut while waiting for the receipt). `unknown` would block later changes.
+                record(e.commandId, CommandState.REJECTED, "interrupted_before_apply")
+            } else if (e.state == CommandState.RECEIVED || e.state == CommandState.APPLYING ||
                 e.state == CommandState.APPLIED_UNVERIFIED) {
                 record(e.commandId, CommandState.UNKNOWN, "interrupted_by_restart_from_${e.state.wire}")
             }

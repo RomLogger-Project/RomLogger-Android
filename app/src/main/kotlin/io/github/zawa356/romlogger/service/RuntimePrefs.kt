@@ -63,6 +63,8 @@ class RuntimePrefs(
         if (!allowed) _remoteChangesAllowed.value = false
         val ok = commitWithRetry { prefs.edit().putBoolean(KEY_REMOTE_CHANGES_ALLOWED, allowed).commit() }
         if (allowed && ok) _remoteChangesAllowed.value = true
+        // A failed commit keeps ON in the in-memory map; a later write of another key would store it.
+        if (allowed && !ok) runCatching { prefs.edit().putBoolean(KEY_REMOTE_CHANGES_ALLOWED, false).apply() }
         return ok
     }
 

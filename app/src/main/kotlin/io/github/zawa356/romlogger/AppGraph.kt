@@ -355,7 +355,7 @@ class AppGraph(context: Context) {
         val rev = snap.profileRevisionId?.let { runCatching { spool.profileRevision(it) }.getOrNull() }
         val summary = runCatching { remotePlan.summary() }.getOrNull()
         return MeasurementStatusText.chips(summary, AppliedMeasurementView.build(snap, rev, nowMs), remoteTestSession.remainingMs(),
-            remotePermissionActive = remotePlan.permissionActive())
+            remotePermissionActive = remotePlan.permissionActive(), aiChangesSuspended = remoteFlags.aiChangesSuspended)
     }
 
     private val statusReporter by lazy {
