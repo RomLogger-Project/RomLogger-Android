@@ -100,7 +100,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         io.github.zawa356.romlogger.core.vehicle.product.DirectoryDefinitionFiles(java.io.File(ctx.filesDir, "definitions")), SystemClock)
     private val access = DailyVehicleAccess(DailySafetyAcknowledgement(PrefsSafetyAckStore(prefs)), SystemClock) { UuidGenerator.newId() }
 
-    private val _ui = MutableStateFlow(VehicleUi(mode = storedMode(), safetyAcknowledged = access.acknowledgement.isAcknowledged))
+    private val _ui = MutableStateFlow(VehicleUi(mode = storedMode(), debugMode = prefs.getBoolean(KEY_DEBUG, false), safetyAcknowledged = access.acknowledgement.isAcknowledged))
     override val ui: StateFlow<VehicleUi> = _ui.asStateFlow()
 
     /** Adapter seen by the last [checkAdapter] (cleared on detach). */
@@ -377,6 +377,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     }
 
     override fun loadSyntheticDefinition() {
+        if (!_ui.value.debugMode) return
         if (!graph.runSequencer.tryBeginMaintenance()) { message(RUN_LOCKED_DEFINITION); return }
         _ui.update { it.copy(busy = true, definitionError = null) }
         scope.launch {
@@ -477,10 +478,24 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     }
 
     override fun setSourceMode(mode: VehicleSourceMode) {
+        if (mode == VehicleSourceMode.SYNTHETIC_SSM && !_ui.value.debugMode) return
         if (!graph.runSequencer.tryBeginMaintenance()) { message("記録中（開始・停止の処理中を含む）は切り替えられません"); return }
         try {
             prefs.edit().putString(KEY_MODE, mode.name).apply()
             _ui.update { it.copy(mode = mode, message = null) }
+            graph.requestSync()
+        } finally {
+            graph.runSequencer.endMaintenance()
+        }
+        scope.launch { refreshUi() }
+    }
+
+    override fun setDebugMode(enabled: Boolean) {
+        if (!graph.runSequencer.tryBeginMaintenance()) { message("記録中（開始・停止の処理中を含む）は切り替えられません"); return }
+        try {
+            prefs.edit().putBoolean(KEY_DEBUG, enabled).putString(KEY_MODE, VehicleSourceMode.OPENPORT.name).apply()
+            runtimeSupport.clear() // may belong to the other definition
+            _ui.update { it.copy(debugMode = enabled, mode = VehicleSourceMode.OPENPORT, message = null) }
             graph.requestSync()
         } finally {
             graph.runSequencer.endMaintenance()
@@ -650,19 +665,24 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
      */
     private fun activeCatalog(): ProductCatalog? {
         val seq = graph.runSequencer
-        if (!seq.runActive) return runCatching { store.active() }.getOrNull()
+        if (!seq.runActive) return storedCatalog()
         val gen = seq.currentGeneration
         synchronized(snapshotLock) {
             if (runCatalogGeneration == gen) return runCatalog
-            val c = runCatching { store.active() }.getOrNull()
+            val c = storedCatalog()
             runCatalog = c
             runCatalogGeneration = gen
             return c
         }
     }
 
+    /** Outside debug mode a stored demo definition (also one from an older version) counts as "no definition". */
+    private fun storedCatalog(): ProductCatalog? =
+        runCatching { store.active() }.getOrNull()?.takeIf { _ui.value.debugMode || !it.summary.synthetic }
+
     private fun storedMode(): VehicleSourceMode =
-        runCatching { VehicleSourceMode.valueOf(prefs.getString(KEY_MODE, null) ?: "") }.getOrDefault(VehicleSourceMode.OPENPORT)
+        if (!prefs.getBoolean(KEY_DEBUG, false)) VehicleSourceMode.OPENPORT
+        else runCatching { VehicleSourceMode.valueOf(prefs.getString(KEY_MODE, null) ?: "") }.getOrDefault(VehicleSourceMode.OPENPORT)
 
     private fun names(items: Map<String, io.github.zawa356.romlogger.core.vehicle.product.CatalogItem>, id: String): String =
         items[id]?.let { it.name + (it.unsupported?.let { r -> "（${reasonText(r)}）" } ?: "") } ?: id
@@ -860,6 +880,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     private companion object {
         const val PREFS = "daily_vehicle"
         const val KEY_MODE = "source_mode"
+        const val KEY_DEBUG = "debug_mode"
         const val KEY_ECU_SALT = "ecu_key_salt"
         const val RESUME_MESSAGE = "アダプターが外れました。すぐに再接続すると ECU の読取を再開します"
         const val STANDBY_LINE = "ECU 待機中（エンジン始動後に自動で読取）"

@@ -59,58 +59,10 @@ jobs:
         run: ./gradlew --no-daemon :app:lintDebug
       - name: Assemble debug APK
         run: ./gradlew --no-daemon :app:assembleDebug
-      - name: Assemble release APK (S7 product, unsigned; the release key is never available here)
-        run: ./gradlew --no-daemon :app:assembleRelease
-      # S6: daily product candidate (build type daily, applicationId ...romlogger.daily). Debug-signed
-      # with this run's throwaway key; read-only SSM vehicle path in src/product.
-      - name: Lint + assemble daily candidate APK (S6, applicationId ...romlogger.daily)
+      - name: Lint + assemble release APK (S7 product, unsigned; the release key is never available here)
         env:
           ROMLOGGER_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: ./gradlew --no-daemon :app:lintDaily :app:assembleDaily
-      - name: Daily APK facts and packaging
-        id: daily
-        env:
-          DAILY_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          APK=$(ls app/build/outputs/apk/daily/*.apk | head -1)
-          mkdir -p daily-facts daily-out
-          rc=0
-          FACTS_HEAD="$DAILY_HEAD" docs/testing/scripts/apk-facts.sh "$APK" daily daily-facts > /dev/null || rc=1
-          tsv() { awk -F'\t' -v k="$1" '$1==k{print $2}' daily-facts/apk-facts-daily.tsv; }
-          name="romlogger-daily-${DAILY_HEAD:0:7}-debugsigned.apk"
-          cp "$APK" "daily-out/$name"
-          (cd daily-out && sha256sum "$name" > "$name.sha256")
-          {
-            echo "# RomLogger 日常利用候補 APK facts (S6 daily)"
-            echo
-            echo "- 構成: 通常メーターUI + 読み取り専用 SSM（OpenPort, 手動開始）/ 合成SSM 試験モード・USB自動開始 既定OFF・GNSS送信 既定OFF・遠隔は所有者の端末操作でのみ有効・**実車未検証**"
-            echo "- head: ${DAILY_HEAD}（built commit $(git rev-parse HEAD)）"
-            echo "- workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} (attempt ${GITHUB_RUN_ATTEMPT})"
-            echo "- artifact: romlogger-daily-apk-${DAILY_HEAD}"
-            echo "- APK: ${name}"
-            echo "- sha256: $(tsv sha256)"
-            echo "- applicationId: $(tsv package) / versionName: $(tsv version_name) / versionCode: $(tsv version_code)"
-            echo "- 署名: $(tsv signing) / 証明書 SHA-256: $(tsv cert_sha256)"
-            echo
-            echo "## 注意"
-            echo "- CI の合成試験ビルド。Release ではない。debug 署名は run ごとの使い捨て鍵で、別 run の daily APK は上書き更新できない。"
-            echo "- 通常版（io.github.zawa356.romlogger）・#63 field 版（.fieldtest）とは別 applicationId で共存し、互いのデータに触れない。"
-            echo "- 実車使用は docs/testing/s6-daily-acceptance.md の段階手順と所有者の明示許可が必要。"
-            echo
-            cat daily-facts/apk-facts-daily.md
-          } > daily-out/daily-apk-facts.md
-          cp daily-facts/*.tsv daily-out/
-          cat daily-out/daily-apk-facts.md >> "$GITHUB_STEP_SUMMARY"
-          cat daily-out/daily-apk-facts.md
-          echo "head=$DAILY_HEAD" >> "$GITHUB_OUTPUT"
-          exit $rc
-      - name: Upload daily candidate APK
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: romlogger-daily-apk-${{ github.sha }}
-          path: daily-out/
-          retention-days: 30
+        run: ./gradlew --no-daemon :app:lintRelease :app:assembleRelease
       - name: Assemble baseline debug APK (old version for the in-job update test)
         id: baseline
         continue-on-error: true  # update test then reports NOT_RUN; never hides candidate failures
@@ -378,10 +330,9 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  daily-emulator-smoke:
-    # S6/S7: daily candidate and release variant on the API 33 X10-like emulator. Synthetic SSM only
-    # (no OpenPort attached).
-    # API 33 emulator smoke test of the exact debug APK uploaded by `build`.
+  product-emulator-smoke:
+    # S6/S7: the release variant (throwaway-signed by `build`) on the API 33 X10-like emulator.
+    # Synthetic SSM through the app's debug mode only (no OpenPort attached).
     # Synthetic MOCK data only: no vehicle, ECU, server, home network, secrets or signing keys.
     # Missing KVM or an emulator that does not boot in time is reported as NOT RUN
     # (job stays green with a warning); a failed smoke step fails the job.
@@ -395,11 +346,6 @@ jobs:
       ANDROID_AVD_HOME: ${{ github.workspace }}/.avd
     steps:
       - uses: actions/checkout@v4
-      - name: Download daily APK from build
-        uses: actions/download-artifact@v4
-        with:
-          name: romlogger-daily-apk-${{ github.sha }}
-          path: daily-apk
       - name: Download release update-test APKs from build
         uses: actions/download-artifact@v4
         with:
@@ -475,24 +421,14 @@ jobs:
             echo "::warning::emulator did not boot within ${BOOT_TIMEOUT_S}s: smoke NOT RUN"
             echo "- emulator boot: timeout after ${BOOT_S}s -> smoke **NOT RUN**" >> "$GITHUB_STEP_SUMMARY"
           fi
-      - name: Daily smoke (OpenPort refusal -> synthetic SSM + synthetic definition -> meter -> stop)
-        if: steps.boot.outputs.ok == 'true'
-        run: |
-          export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          APK=$(ls daily-apk/*.apk | head -1)
-          rc=0
-          bash docs/testing/scripts/adb-daily-smoke.sh "$APK" daily-smoke-out || rc=$?
-          { echo "- daily apk: $(basename "$APK"), sha256: $(sha256sum "$APK" | cut -d' ' -f1)"; echo; cat daily-smoke-out/summary.md 2>/dev/null || echo "no summary"; } >> "$GITHUB_STEP_SUMMARY"
-          cat daily-smoke-out/results.tsv 2>/dev/null || true
-          exit $rc
-      # S7-D: the same product UI as the release variant (non-debuggable, final applicationId), then
-      # the in-place update with un-ACKed data. Runs even when the daily smoke failed.
-      - name: Release smoke (throwaway-signed release variant)
+      # S7-D: the product UI of the release variant (non-debuggable, final applicationId), then the
+      # in-place update with un-ACKed data.
+      - name: Release smoke (refusal without a vehicle, no demo input by default, debug mode run, debug mode OFF)
         if: ${{ !cancelled() && steps.boot.outputs.ok == 'true' }}
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           rc=0
-          SMOKE_PKG=io.github.zawa356.romlogger bash docs/testing/scripts/adb-daily-smoke.sh \
+          bash docs/testing/scripts/adb-product-smoke.sh \
             release-apk/romlogger-release-v1-TESTSIGNED.apk release-smoke-out || rc=$?
           cat release-smoke-out/summary.md >> "$GITHUB_STEP_SUMMARY" || true
           exit $rc
@@ -517,14 +453,14 @@ jobs:
           ref: 035fa7a195e34392ecb4617ebdb782782879b0e9
           path: romraider-server
           persist-credentials: false
-      - name: Capability sync to AI measurement change (daily app, real isolated Server)
+      - name: Capability sync to AI measurement change (release app, real isolated Server)
         if: ${{ !cancelled() && steps.boot.outputs.ok == 'true' }}
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           sudo systemctl start postgresql.service
           rc=0
           LIVE_SERVER_REPO="$PWD/romraider-server" LIVE_SERVER_SHA=HEAD \
-            bash docs/testing/scripts/adb-capability-e2e.sh "$(ls daily-apk/*.apk | head -1)" capability-e2e-out || rc=$?
+            bash docs/testing/scripts/adb-capability-e2e.sh release-apk/romlogger-release-v1-TESTSIGNED.apk capability-e2e-out || rc=$?
           cat capability-e2e-out/summary.md >> "$GITHUB_STEP_SUMMARY" || true
           exit $rc
       - name: Upload release smoke results (synthetic screenshots and logs)
@@ -535,15 +471,6 @@ jobs:
           path: |
             release-smoke-out/
             release-update-out/
-          if-no-files-found: ignore
-          retention-days: 14
-      - name: Upload daily smoke results (synthetic screenshots and logs)
-        if: always() && steps.kvm.outputs.available == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: daily-emulator-smoke-api${{ env.API }}-${{ github.sha }}
-          path: |
-            daily-smoke-out/
             capability-e2e-out/
             emulator.log
           if-no-files-found: ignore

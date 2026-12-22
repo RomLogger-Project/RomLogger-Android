@@ -13,9 +13,8 @@ RomLogger のAndroid車載クライアント用リポジトリ。車両の読み
 
 | build | applicationId | 用途 |
 | --- | --- | --- |
-| release | `io.github.zawa356.romlogger` | 正式版。読み取り専用の ECU 経路、固定の製品鍵で署名 |
-| daily | `….daily` | S6 の日常利用候補。正式版の受入完了まで維持 |
-| fieldTest | `….fieldtest` | S4-B の初回停車試験用。同上 |
+| release | `io.github.zawa356.romlogger` | 正式版。読み取り専用の ECU 経路、固定の製品鍵で署名。端末へ渡す APK はこれだけ。デモデータは設定 > 詳細設定 > デバッグモード（既定 OFF） |
+| fieldTest | `….fieldtest` | S4-B の初回停車試験用（手動起動の CI だけ） |
 | debug | `….debug` | 開発用。実車の経路なし |
 
 - Sprint 1〜6: main 統合済み（Server 結合、端末ペアリング、遠隔計測変更、実車試験 APK #63、日常利用候補 #65）。台帳 [S4-B](docs/progress/S4B-preflight.md)・[S6](docs/progress/S6.md)。

@@ -32,7 +32,7 @@ android {
         // S4-B: true only in the fieldTest build type (see below). Standard debug/release
         // never contain the field vehicle path; this flag is informational for UI/tests.
         buildConfigField("boolean", "FIELD_VEHICLE_TEST", "false")
-        // S6/S7: true only in the daily and release build types (read-only ECU path, src/product).
+        // S6/S7: true only in the release build type (read-only ECU path, src/product).
         buildConfigField("boolean", "DAILY_VEHICLE", "false")
         // Commit the APK was built from (CI sets GITHUB_SHA); shown on the field test banner.
         buildConfigField("String", "SOURCE_SHA", "\"" + (System.getenv("ROMLOGGER_SOURCE_SHA") ?: System.getenv("GITHUB_SHA") ?: "local").take(40) + "\"")
@@ -46,7 +46,7 @@ android {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
         }
-        // S7: the product. Same vehicle path as daily (src/product) under the final applicationId.
+        // S7: the product. The only APK for devices; demo input is behind its debug mode.
         // Gradle leaves it unsigned on purpose: signing is a separate apksigner step that runs no
         // build code (.github/workflows/release.yml), so no signing config or key is needed here.
         release {
@@ -64,23 +64,11 @@ android {
             matchingFallbacks += listOf("debug")
             buildConfigField("boolean", "FIELD_VEHICLE_TEST", "true")
         }
-        // S6 daily product candidate (docs/progress/S6-contract.md): the normal MainActivity /
-        // meter / settings with the read-only ECU path of src/product. Separate applicationId (does
-        // not overwrite the standard or the #63 fieldTest app or their data); debug-signed (CI run
-        // key, not update-compatible across runs). USB auto-start and GNSS upload default OFF.
-        create("daily") {
-            initWith(getByName("debug"))
-            applicationIdSuffix = ".daily"
-            versionNameSuffix = "-daily"
-            matchingFallbacks += listOf("debug")
-            buildConfigField("boolean", "DAILY_VEHICLE", "true")
-        }
     }
     sourceSets {
-        // debug has no vehicle path; release and daily compile the same product path.
+        // debug has no vehicle path; release compiles the product path.
         getByName("debug").kotlin.srcDir("src/standard/kotlin")
         getByName("release").kotlin.srcDir("src/product/kotlin")
-        getByName("daily").kotlin.srcDir("src/product/kotlin")
     }
 
     compileOptions {

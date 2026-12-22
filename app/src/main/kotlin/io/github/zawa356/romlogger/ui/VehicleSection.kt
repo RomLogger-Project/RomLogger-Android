@@ -12,6 +12,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -45,6 +46,7 @@ data class VehicleCallbacks(
     val onCheckAdapter: () -> Unit = {},
     val onAcknowledgeSafety: () -> Unit = {},
     val onSetSourceMode: (VehicleSourceMode) -> Unit = {},
+    val onSetDebugMode: (Boolean) -> Unit = {},
 )
 
 /** The read-only conditions the owner confirms once before the first vehicle use. */
@@ -110,19 +112,21 @@ fun VehicleSection(ui: VehicleUi, logging: Boolean, callbacks: VehicleCallbacks,
             if (ui.safetyAcknowledged) "安全確認: 確認済み（読み取り専用）" else "安全確認: 未確認",
             color = if (ui.safetyAcknowledged) MeterColors.Ok else MeterColors.Caution,
         )
-        Text("取得元", color = MeterColors.Text, fontWeight = FontWeight.Bold)
-        for (m in VehicleSourceMode.entries) {
-            Row(
-                Modifier.fillMaxWidth()
-                    .selectable(selected = ui.mode == m, enabled = !logging, onClick = { callbacks.onSetSourceMode(m) }, role = Role.RadioButton)
-                    .padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RadioButton(selected = ui.mode == m, onClick = null, enabled = !logging)
-                Text(sourceModeLabel(m), color = MeterColors.Text, modifier = Modifier.padding(start = 8.dp))
+        if (ui.debugMode) {
+            Text("取得元", color = MeterColors.Text, fontWeight = FontWeight.Bold)
+            for (m in VehicleSourceMode.entries) {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .selectable(selected = ui.mode == m, enabled = !logging, onClick = { callbacks.onSetSourceMode(m) }, role = Role.RadioButton)
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = ui.mode == m, onClick = null, enabled = !logging)
+                    Text(sourceModeLabel(m), color = MeterColors.Text, modifier = Modifier.padding(start = 8.dp))
+                }
             }
+            if (logging) Text("記録中は取得元を変更できません", color = MeterColors.Dim, fontSize = 13.sp)
         }
-        if (logging) Text("記録中は取得元を変更できません", color = MeterColors.Dim, fontSize = 13.sp)
 
         Text("アダプター: ${ui.adapterLine}", color = if (ui.adapterOk) MeterColors.Ok else MeterColors.Caution)
         OutlinedButton(onClick = callbacks.onCheckAdapter, enabled = idle) { Text("アダプターを確認") }
@@ -146,9 +150,10 @@ fun VehicleSection(ui: VehicleUi, logging: Boolean, callbacks: VehicleCallbacks,
         ui.definitionError?.let { Text("定義の読込に失敗しました（前の定義を使い続けます）: $it", color = MeterColors.Warn) }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(onClick = callbacks.onPickDefinition, enabled = idle) { Text("定義XMLを選択") }
-            OutlinedButton(onClick = callbacks.onLoadSyntheticDefinition, enabled = idle) { Text("合成デモ定義を読込（合成）") }
+            if (ui.debugMode) OutlinedButton(onClick = callbacks.onLoadSyntheticDefinition, enabled = idle) { Text("合成デモ定義を読込（合成）") }
         }
-        Text("選択した定義XMLは検証してから端末内に保存します。合成デモ定義は試験用で、値はすべて合成として扱います。",
+        Text("選択した定義XMLは検証してから端末内に保存します。" +
+            if (ui.debugMode) "合成デモ定義は試験用で、値はすべて合成として扱います。" else "",
             color = MeterColors.Dim, fontSize = 13.sp)
         if (ui.busy) Text("処理中…", color = MeterColors.Caution)
 
@@ -166,6 +171,20 @@ fun VehicleSection(ui: VehicleUi, logging: Boolean, callbacks: VehicleCallbacks,
             if (showParams) for (p in ui.params) VehicleParamRow(p)
         }
     }
+}
+
+/** Developer switch for the demo input; the product shows nothing synthetic while it is OFF. */
+@Composable
+fun DebugModeSection(ui: VehicleUi, logging: Boolean, callbacks: VehicleCallbacks) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("デバッグモード", color = MeterColors.Text, modifier = Modifier.weight(1f))
+        Switch(checked = ui.debugMode, onCheckedChange = callbacks.onSetDebugMode, enabled = !logging && !ui.busy)
+    }
+    Text(
+        "開発・試験用です。ONにすると、車両の設定に合成データの取得元とデモ定義が表示されます。" +
+            "デモ定義を読み込むと、読み込み済みの定義XMLは置き換わります。OFFにすると取得元は実車に戻り、デモ定義は使いません。",
+        color = MeterColors.Dim, fontSize = 13.sp,
+    )
 }
 
 @Composable

@@ -51,6 +51,7 @@ private class FakeVehicleFeature(initial: VehicleUi) : VehicleFeature {
     override fun checkAdapter() { calls += "adapter" }
     override fun setSafetyAcknowledged(acknowledged: Boolean) { calls += "ack:$acknowledged" }
     override fun setSourceMode(mode: VehicleSourceMode) { calls += "mode:$mode" }
+    override fun setDebugMode(enabled: Boolean) { calls += "debug:$enabled" }
     override fun onUsbDetached() {}
     override fun onRunEnded() {}
 
@@ -60,6 +61,7 @@ private class FakeVehicleFeature(initial: VehicleUi) : VehicleFeature {
         onCheckAdapter = ::checkAdapter,
         onAcknowledgeSafety = { setSafetyAcknowledged(true) },
         onSetSourceMode = ::setSourceMode,
+        onSetDebugMode = ::setDebugMode,
     )
 }
 
@@ -71,6 +73,7 @@ class ProductUiComposeTest {
 
     private val syntheticVehicle = VehicleUi(
         mode = VehicleSourceMode.OPENPORT,
+        debugMode = true,
         adapterLine = "アダプター未接続",
         definition = DefinitionUi("synthetic-demo.xml", "1", "0123456789ab", now - 60_000, 30, 12, 2, synthetic = true),
         safetyAcknowledged = false,
@@ -168,6 +171,19 @@ class ProductUiComposeTest {
         compose.onNodeWithText("標準").assertExists()
         assertEquals(1, picked)
         assertEquals(listOf("ack:true", "synthetic", "adapter", "mode:SYNTHETIC_SSM"), fake.calls)
+    }
+
+    @Test fun syntheticChoicesAppearOnlyInDebugMode() {
+        val fake = FakeVehicleFeature(VehicleUi())
+        settings(fake.ui.value, fake.callbacks {})
+        compose.onNodeWithText("定義XMLを選択").assertExists()
+        compose.onNodeWithText("アダプターを確認").assertExists()
+        compose.onNodeWithText("取得元").assertDoesNotExist()
+        assertEquals(0, compose.onAllNodesWithText("合成", substring = true).fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("デモ", substring = true).fetchSemanticsNodes().size)
+        compose.onNodeWithText("デバッグモード").assertDoesNotExist() // only in the developer settings
+        compose.onNodeWithText("▶ 詳細設定（開発者向け）").performScrollTo().performClick()
+        compose.onNodeWithText("デバッグモード").assertExists()
     }
 
     @Test fun acknowledgedSafetyHidesTheCardAndLoggingLocksTheSource() {

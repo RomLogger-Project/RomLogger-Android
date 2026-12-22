@@ -1,7 +1,7 @@
 package io.github.zawa356.romlogger.variant
 
 /**
- * Build-variant policy of the product: build types release (S7) and daily (S6 candidate), source
+ * Build-variant policy of the product: build type release (S7), source
  * set src/product. The normal MainActivity/meter is the launcher; the read-only ECU path lives in
  * src/product (DailyVehicleFeature). Rationale per constant (docs/progress/S6-C-wiring.md):
  *
