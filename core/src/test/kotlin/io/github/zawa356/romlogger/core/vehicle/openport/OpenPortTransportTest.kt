@@ -644,4 +644,36 @@ class OpenPortTransportTest {
         assertTrue(Regex("P1_MAX=ok P3_MIN=ok P4_MIN=ok DATA_BITS=ok PARITY=ok tx=1 send=1ms rx=17 drop=[0-9A-F]{2}x1\\([46]\\)(,[0-9A-F]{2}x1\\([46]\\))+").matches(f.summary()), f.summary())
         s.close()
     }
+
+    /**
+     * Record layout seen on the vehicle with firmware 1.17.4877 (X270 USBPcap 2026-12-22, content here is
+     * synthetic): START, echo with the `aro` in the middle, END, START, data records of at most 32 bytes, END.
+     */
+    @Test
+    fun readsTheRecordLayoutOfTheVehicleCapture() {
+        dev.loopback = true
+        dev.aroInsideEcho = true
+        dev.startEndMarkers = true
+        dev.dataRecordChunk = 32
+        ecu.capabilities = ByteArray(48) { it.toByte() } // init answer of 62 bytes: 32 + 30
+        val ten = (0 until 10).map { i ->
+            ecu.putMemory(0x300 + i, i + 1)
+            io.github.zawa356.romlogger.core.vehicle.SsmParameterAddress.contiguous("t$i", 0x300 + i, 1) { it[0].toDouble() }
+        }
+        for (numbered in listOf(true, false)) for (packet in listOf(64, 7)) {
+            dev.omitSeq = !numbered
+            dev.packetSize = packet
+            val s = OpenPortSession(dev, clock)
+            val t = s.openSsmTransport()
+            val reader = SsmReader(t, clock)
+            val init = assertIs<SsmOutcome.Ok<io.github.zawa356.romlogger.core.vehicle.ssm.SsmInitResponse>>(reader.init())
+            assertEquals(48, init.value.capabilities.size)
+            repeat(3) {
+                val r = reader.poll(reader.plan(ten))
+                assertEquals((1..10).map { it.toDouble() }, r.values.map { it.value }, "numbered=$numbered packet=$packet")
+            }
+            s.close()
+            assertTrue(s.closeReport!!.confirmed)
+        }
+    }
 }

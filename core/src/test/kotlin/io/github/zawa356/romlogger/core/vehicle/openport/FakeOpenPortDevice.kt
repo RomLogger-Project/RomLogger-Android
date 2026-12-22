@@ -35,6 +35,8 @@ class FakeOpenPortDevice(
     var loopback = false
     /** Send the ECU answer before the `aro` of the transmit. */
     var dataBeforeAro = false
+    /** With [loopback]: split the echo into two records and send the `aro` between them. */
+    var aroInsideEcho = false
     /** Split each ECU answer into records of this many bytes. */
     var dataRecordChunk = 512
     /** Wrap ECU answers in START/END timestamp records. */
@@ -177,10 +179,18 @@ class FakeOpenPortDevice(
             val n = e.read(buf, 1)
             if (n > 0) buf.copyOf(n) else null
         }
-        if (!dataBeforeAro) reply("aro $seq")
+        val aroInEcho = loopback && aroInsideEcho
+        if (!dataBeforeAro && !aroInEcho) reply("aro $seq")
         if (loopback) {
             record(ch, 0xA0, ts())
-            record(ch, 0x20, payload)
+            if (aroInEcho) {
+                val half = payload.size / 2
+                record(ch, 0x20, payload.copyOf(half))
+                reply("aro $seq")
+                record(ch, 0x20, payload.copyOfRange(half, payload.size))
+            } else {
+                record(ch, 0x20, payload)
+            }
             record(ch, 0x60, ts())
         }
         if (answer != null && filterInstalled) {
@@ -188,7 +198,7 @@ class FakeOpenPortDevice(
             answer.toList().chunked(dataRecordChunk).forEach { record(ch, 0x00, it.toByteArray()) }
             if (startEndMarkers) record(ch, 0x40, ts())
         }
-        if (dataBeforeAro) reply("aro $seq")
+        if (dataBeforeAro && !aroInEcho) reply("aro $seq")
     }
 
     private fun ts() = byteArrayOf(0x22, 0x33, 0x44, 0x55)
