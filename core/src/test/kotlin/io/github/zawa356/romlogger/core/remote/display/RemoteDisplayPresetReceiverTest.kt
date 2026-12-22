@@ -10,6 +10,7 @@ import io.github.zawa356.romlogger.core.remote.PollOutcome
 import io.github.zawa356.romlogger.core.sync.AgentApi
 import io.github.zawa356.romlogger.core.sync.ApiResult
 import io.github.zawa356.romlogger.core.sync.WireBatchRequest
+import io.github.zawa356.romlogger.core.sync.WireCapabilitySnapshotRequest
 import io.github.zawa356.romlogger.core.sync.WireClaimRequest
 import io.github.zawa356.romlogger.core.sync.WireDisplayClaimRequest
 import io.github.zawa356.romlogger.core.sync.WireDisplayClaimResponse
@@ -105,6 +106,7 @@ class RemoteDisplayPresetReceiverTest {
             return ApiResult.Ok(200, WireStatusResult("recorded"))
         }
         // The display path must never use the measurement calls.
+        override fun putCapabilitySnapshot(snapshotId: String, req: WireCapabilitySnapshotRequest) = error("not allowed")
         override fun putProfileRevision(req: WireProfileRevisionRequest) = error("not allowed")
         override fun postBatch(req: WireBatchRequest) = error("not allowed")
         override fun postStatus(req: WireStatusRequest) = error("not allowed")
