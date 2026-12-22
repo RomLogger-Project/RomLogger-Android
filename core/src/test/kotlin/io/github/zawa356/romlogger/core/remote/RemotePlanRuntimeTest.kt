@@ -285,7 +285,7 @@ class RemotePlanRuntimeTest {
         startLogging(); rt.testSession.enableByOwner()
         server.failReports = true
         server.queue += lease()
-        assertEquals(CommandState.VERIFIED, assertIs<PollOutcome.Processed>(p.pollOnce()).state)
+        assertEquals("receipt_not_confirmed", assertIs<PollOutcome.Processed>(p.pollOnce()).reason)
         val o = assertIs<PollOutcome.ReportsPending>(p.pollOnce())
         assertTrue(o.failed)
         val sched = RemotePollScheduler()

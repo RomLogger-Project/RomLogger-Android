@@ -37,6 +37,8 @@ class FakeCommandServer(var planRevisionId: String? = null) : AgentApi {
     /** When true, the same lease is redelivered even after reports (simulates lost reports). */
     var redeliverAlways = false
     var failReports = false
+    /** Server #150/#152: refuses `received` with this status (delivery withdrawn). */
+    var refuseReceipt: Int? = null
     var failReconcile = false
     /** Forces the reconcile status (e.g. "action_required"); null = derived as before. */
     var reconcileStatus: String? = null
@@ -85,6 +87,7 @@ class FakeCommandServer(var planRevisionId: String? = null) : AgentApi {
 
     override fun report(req: WireReportRequest): ApiResult<WireStatusResult> {
         if (failReports) return ApiResult.NetworkError("down")
+        refuseReceipt?.takeIf { req.state == "received" }?.let { rejectedReports++; return ApiResult.HttpError(it, null, null) }
         if ((req.observedProfileRevisionId in unregisteredProfiles || "*" in unregisteredProfiles) && req.state in setOf("applied_unverified", "verified")) {
             rejectedReports++
             return ApiResult.HttpError(422, WireErrorResponse(null, WireErrorDetail("UNKNOWN_PROFILE_REVISION",

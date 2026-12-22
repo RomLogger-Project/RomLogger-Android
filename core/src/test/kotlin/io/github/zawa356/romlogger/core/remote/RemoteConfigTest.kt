@@ -283,6 +283,46 @@ class RemoteConfigTest {
         assertEquals(logger.active.profileRevisionId, server.reports.last().observedProfileRevisionId)
     }
 
+    /** Server #150/#152: a refused receipt means the delivery was withdrawn. */
+    @Test fun planIsNotAppliedWhenTheServerRefusesTheReceipt() {
+        for (status in listOf(409, 404, 422)) {
+            server.refuseReceipt = status
+            val n = start()
+            val l = lease()
+            assertEquals(PollOutcome.Processed(l.commandId, CommandState.REJECTED, "receipt_refused_by_server"), poll(n, l))
+            assertTrue(server.statesFor(l.commandId).none { it.startsWith("appl") || it == "verified" })
+            assertEquals(0, logger.switches)
+            server.queue.clear()
+        }
+        // The next accepted command works again.
+        server.refuseReceipt = null
+        val n = start()
+        assertEquals(CommandState.VERIFIED, processed(poll(n, lease())).state)
+        assertEquals(1, logger.switches)
+    }
+
+    @Test fun planIsNotAppliedWhileTheReceiptIsUnconfirmedAndNeverLater() {
+        for (offline in listOf(true, false)) {
+            if (offline) server.failReports = true else server.refuseReceipt = 503
+            val n = start()
+            val l = lease()
+            assertEquals(PollOutcome.Processed(l.commandId, CommandState.REJECTED, "receipt_not_confirmed"), poll(n, l))
+            server.failReports = false; server.refuseReceipt = null
+            n.p.pollOnce() // connection back: the result is delivered, the redelivered command is not executed
+            assertEquals(listOf("received", "rejected"), server.statesFor(l.commandId))
+            assertEquals(0, logger.switches)
+            server.queue.clear()
+        }
+    }
+
+    @Test fun suspendAiChangesWorksWithoutAnAcceptedReceipt() {
+        val n = start()
+        server.refuseReceipt = 409
+        val s = lease(action = RemoteActions.SUSPEND_AI_CHANGES, planRev = currentPlan, payload = null)
+        assertEquals(CommandState.VERIFIED, processed(poll(n, s)).state)
+        assertTrue(n.flags.aiChangesSuspended)
+    }
+
     @Test fun redeliveredCommandAndRepeatedPlanAreNotAppliedTwice() {
         server.redeliverAlways = true
         val l = lease()

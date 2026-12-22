@@ -191,6 +191,17 @@ class RemoteCommandProcessor(
         journal.insert(lease.commandId, lease.action, lease.planRevisionId, leaseJson,
             CommandState.RECEIVED, null, observed, rfc3339(now), ids::newId)
         flushReports(cfg)
+        if (lease.action in RemoteActions.CHANGES_MEASUREMENT) {
+            // Server #150/#152: the Server may withdraw a delivery by refusing the receipt. A measurement
+            // change is applied only once its receipt was accepted; the unsent receipt and this result
+            // stay queued. suspend_ai_changes only restricts and is never held back.
+            when (journal.lastReport(lease.commandId)?.delivery) {
+                CommandJournal.Delivery.SENT -> Unit
+                CommandJournal.Delivery.UNDELIVERABLE ->
+                    return finish(cfg, lease.commandId, CommandState.REJECTED, "receipt_refused_by_server")
+                else -> return finish(cfg, lease.commandId, CommandState.REJECTED, "receipt_not_confirmed")
+            }
+        }
 
         val handler = handlers.getValue(lease.action)
         // Re-check expiry and the local gate immediately before applying.
