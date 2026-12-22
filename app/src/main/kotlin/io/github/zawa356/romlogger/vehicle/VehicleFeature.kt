@@ -75,6 +75,13 @@ interface VehicleFeature {
      * Default (no vehicle path) = null.
      */
     fun awaitSwitchReady(timeoutMs: Long, aborted: () -> Boolean): String? = null
+
+    /**
+     * S8 additive member: facts of the vehicle path for the connection details screen. Passive: looks
+     * only at the attached device list, the permission flag and in-memory state; opens nothing, asks
+     * for nothing, sends nothing. Callable once a second, off the main thread. Null = no vehicle path.
+     */
+    fun diagnosticFacts(): io.github.zawa356.romlogger.core.diagnostics.VehicleDiagFacts? = null
 }
 
 enum class VehicleSourceMode { OPENPORT, SYNTHETIC_SSM }

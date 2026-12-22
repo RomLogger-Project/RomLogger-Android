@@ -23,6 +23,10 @@ interface MeasurementProfileSwitcher {
      * Returns false when the switch was refused; the previous revision then stays active.
      */
     fun switchTo(profile: MeasurementProfile, revision: ProfileRevision): Boolean
+
+    /** S8-C (#66): as above, refused when the current run is no longer [expectedRunId] (null = any). */
+    fun switchTo(profile: MeasurementProfile, revision: ProfileRevision, expectedRunId: String?): Boolean =
+        switchTo(profile, revision)
 }
 
 /** Meter side of a display change (owned by the UI; see core/config/display). */
@@ -45,7 +49,8 @@ class RemoteConfigApplier(
     private val switcher: MeasurementProfileSwitcher,
     private val display: DisplayPresetSink? = null,
 ) {
-    fun applyMeasurement(profile: MeasurementProfile): RemoteApplyResult {
+    /** [expectedRunId]: run the change was accepted for; another run is never switched (null = not run-bound). */
+    fun applyMeasurement(profile: MeasurementProfile, expectedRunId: String? = null): RemoteApplyResult {
         val current = switcher.activeRevision()
         val next = try {
             revisions.createOrReuse(profile, definitionFingerprint(), current)
@@ -57,7 +62,8 @@ class RemoteConfigApplier(
         if (current != null && next.profileRevisionId == current.profileRevisionId) {
             return RemoteApplyResult.MeasurementUnchanged(current.profileRevisionId)
         }
-        return if (switcher.switchTo(profile, next)) RemoteApplyResult.MeasurementSwitched(next.profileRevisionId)
+        val switched = if (expectedRunId == null) switcher.switchTo(profile, next) else switcher.switchTo(profile, next, expectedRunId)
+        return if (switched) RemoteApplyResult.MeasurementSwitched(next.profileRevisionId)
         else RemoteApplyResult.Failed("profile_switch_refused")
     }
 
@@ -149,7 +155,12 @@ class ApplyMeasurementPlanHandler(
 
     private val accepted = HashMap<String, Accepted>()
     private val targets = HashMap<String, String>()
-    private val switchedProfiles = HashMap<String, MeasurementProfile>()
+    private class Switched(val profile: MeasurementProfile, val runId: String?)
+    private val switchedProfiles = HashMap<String, Switched>()
+
+    private class LastSwitch(val planRevisionId: String, val profileRevisionId: String, val runId: String?)
+    /** Last plan whose configuration this process switched to, verified or not (display only). */
+    @Volatile private var lastSwitch: LastSwitch? = null
 
     override fun precheck(lease: WireCommandLease): String? {
         // The processor handles one lease at a time; anything left from an earlier lease
@@ -181,21 +192,25 @@ class ApplyMeasurementPlanHandler(
         if (currentRunId() != a.runId) return HandlerResult.Failed("run_changed")
         if (!enabled) return HandlerResult.Failed("remote_apply_disabled_before_apply")
         environmentCheck()?.let { return HandlerResult.Failed(it) }
-        return when (val r = applier.applyMeasurement(a.profile)) {
+        return when (val r = applier.applyMeasurement(a.profile, a.runId)) {
             is RemoteApplyResult.MeasurementSwitched -> {
                 targets[lease.commandId] = r.profileRevisionId
-                switchedProfiles[lease.commandId] = a.profile
+                switchedProfiles[lease.commandId] = Switched(a.profile, a.runId)
+                lastSwitch = LastSwitch(lease.planRevisionId, r.profileRevisionId, a.runId)
                 HandlerResult.Ok
             }
             is RemoteApplyResult.MeasurementUnchanged -> {
                 targets[lease.commandId] = r.profileRevisionId
                 // Review: an unchanged revision (e.g. the same plan re-sent after its link failed)
                 // must pass the same readiness check; it is never verified from the revision ID alone.
-                switchedProfiles[lease.commandId] = a.profile
+                switchedProfiles[lease.commandId] = Switched(a.profile, a.runId)
+                lastSwitch = LastSwitch(lease.planRevisionId, r.profileRevisionId, a.runId)
                 HandlerResult.Ok
             }
             is RemoteApplyResult.Rejected -> HandlerResult.Failed(r.code)
-            is RemoteApplyResult.Failed -> HandlerResult.Failed(r.code)
+            // S8-C (#66): a refused switch keeps the old settings only while the same run is still
+            // recording; a stop, a new run or a write failure meanwhile is reported as what it is.
+            is RemoteApplyResult.Failed -> HandlerResult.Failed(if (currentRunId() == a.runId) r.code else RECORDING_ENDED)
             is RemoteApplyResult.DisplayApplied -> HandlerResult.Failed("unexpected_result")
         }
     }
@@ -204,11 +219,15 @@ class ApplyMeasurementPlanHandler(
         val target = targets.remove(lease.commandId) ?: return HandlerResult.Failed("no_target_revision")
         if (switcher.activeRevision()?.profileRevisionId != target) return HandlerResult.Failed("profile_not_active")
         val switched = switchedProfiles.remove(lease.commandId)
+        // S8-C (#66): the session keeps showing the last revision after a stop, so the revision alone
+        // does not prove that the run the plan was applied to is still recording.
+        if (switched != null && currentRunId() != switched.runId) return HandlerResult.Failed(RECORDING_ENDED)
         val readiness = switchReadiness
         if (switched != null && readiness != null) {
-            readiness(switched)?.let { return HandlerResult.Failed(it) }
+            readiness(switched.profile)?.let { return HandlerResult.Failed(it) }
             // A stop / another change during the wait: never persist a plan that is not in effect.
             if (switcher.activeRevision()?.profileRevisionId != target) return HandlerResult.Failed("profile_not_active")
+            if (currentRunId() != switched.runId) return HandlerResult.Failed(RECORDING_ENDED)
         }
         journal.setMeta(appliedKey(lease.planRevisionId), target)
         journal.appliedPlanRevisionId = lease.planRevisionId
@@ -229,6 +248,23 @@ class ApplyMeasurementPlanHandler(
         val plan = journal.appliedPlanRevisionId ?: return null
         val target = journal.meta(appliedKey(plan)) ?: return null
         return plan.takeIf { switcher.activeRevision()?.profileRevisionId == target }
+    }
+
+    /**
+     * S8-C (#66), display only: the plan whose configuration the current run is using although it was
+     * not (or not yet) verified, e.g. while the new ECU link is checked or after that check failed.
+     * Never reported to the Server as applied. null when verified, not recording or in another run.
+     */
+    fun currentUnverifiedPlan(): String? {
+        val s = lastSwitch ?: return null
+        if (s.runId == null || s.runId != currentRunId()) return null
+        if (switcher.activeRevision()?.profileRevisionId != s.profileRevisionId) return null
+        return s.planRevisionId.takeIf { currentAppliedPlan() == null }
+    }
+
+    private companion object {
+        /** `result_reason`: the run the plan was accepted for stopped, was replaced or failed meanwhile. */
+        const val RECORDING_ENDED = "recording_ended_during_switch"
     }
 }
 

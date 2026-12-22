@@ -134,6 +134,14 @@ class MainActivity : ComponentActivity() {
                 io.github.zawa356.romlogger.ui.EnrollmentUi(st, s.vehicleDisplayName, graph.connectionScope() != null)
             }.stateIn(lifecycleScope, SharingStarted.Eagerly, io.github.zawa356.romlogger.ui.EnrollmentUi())
 
+        // S8: read once a second, only while the details screen is shown; nothing is kept from an earlier view.
+        val diagnosticsFlow: StateFlow<io.github.zawa356.romlogger.ui.DiagnosticsUi?> = flow {
+            while (true) {
+                emit(runCatching { graph.diagnostics.read() }.getOrNull())
+                delay(1_000)
+            }
+        }.flowOn(Dispatchers.IO).stateIn(lifecycleScope, SharingStarted.WhileSubscribed(0, 0), null)
+
         setContent {
             RomLoggerRoot(
                 holder.uiState,
@@ -164,6 +172,7 @@ class MainActivity : ComponentActivity() {
                             tokenConfigured.value = graph.tokenStore.getToken() != null
                         }
                     },
+                    onShareDiagnostics = ::shareDiagnostics,
                 ),
                 runtime = runtimeUi,
                 runtimeCallbacks = RuntimeCallbacks(
@@ -204,8 +213,16 @@ class MainActivity : ComponentActivity() {
                     )
                 } ?: io.github.zawa356.romlogger.ui.VehicleCallbacks(),
                 profileLabel = ::profileName,
+                diagnostics = diagnosticsFlow,
             )
         }
+    }
+
+    /** S8: plain text only (no file, no URI grant); the user picks the target in the Android share sheet. */
+    private fun shareDiagnostics(text: String) {
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+        runCatching { startActivity(Intent.createChooser(send, "診断テキストを共有")) }
+            .onFailure { android.widget.Toast.makeText(this, "共有先を開けませんでした", android.widget.Toast.LENGTH_SHORT).show() }
     }
 
     private fun profileName(id: String): String = BuiltInProfiles.byId(id)?.name ?: id

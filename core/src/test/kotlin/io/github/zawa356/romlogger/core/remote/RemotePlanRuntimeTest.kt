@@ -69,13 +69,17 @@ class RemotePlanRuntimeTest {
     }
 
     private fun runtime(flags: RemoteConfigFlags = RemoteConfigFlags.PRODUCTION, buildAllowed: Boolean = true,
-                        features: RemoteContractFeatures = RemoteContractFeatures.LEGACY, onApply: () -> Unit = {}): Pair<RemotePlanRuntime, RemoteCommandProcessor> {
+                        features: RemoteContractFeatures = RemoteContractFeatures.LEGACY,
+                        readiness: ((MeasurementProfile) -> String?)? = null, onApply: () -> Unit = {}, beforeVerify: (() -> Unit)? = null): Pair<RemotePlanRuntime, RemoteCommandProcessor> {
         val ts = RemoteTestSession(buildAllowed, { clock.now }, { session.snapshot.value.runId.takeIf { session.snapshot.value.loggerState == io.github.zawa356.romlogger.core.acquisition.LoggerState.LOGGING } })
         val rt = RemotePlanRuntime(flags, ts, journal, session, spool, MeasurementPlanTranslator(StandardParameterCatalog),
-            factory, { fp }, { pr, r -> onApply(); bindings(pr, r) }, { settings.deviceId to settings.vehicleId }, { measured }, features)
+            factory, { fp }, { pr, r -> onApply(); bindings(pr, r) }, { settings.deviceId to settings.vehicleId }, { measured }, features,
+            switchReadiness = readiness)
         val p = RemoteCommandProcessor(server, journal, { settings }, clock, UuidGenerator,
             mapOf(RemoteActions.SUSPEND_AI_CHANGES to SuspendAiChangesHandler(RemoteFlags(journal)),
-                RemoteActions.APPLY_MEASUREMENT_PLAN to rt.handler),
+                RemoteActions.APPLY_MEASUREMENT_PLAN to (if (beforeVerify == null) rt.handler else object : CommandHandler by rt.handler {
+                    override fun verify(lease: WireCommandLease): HandlerResult { beforeVerify(); return rt.handler.verify(lease) }
+                })),
             DefaultLocalSafetyGate({ false }, { userStopped }),
             { session.snapshot.value.let { LocalRemoteState(it.runId, it.profileRevisionId, rtRef?.observedRevisionIds() ?: emptyList()) } },
             enabled = { rt.remoteTrafficAllowed() }, features = features)
@@ -390,6 +394,99 @@ class RemotePlanRuntimeTest {
         assertNotEquals(before, session.snapshot.value.runId)
         assertEquals(HandlerResult.Failed("run_changed"), rt.handler.apply(l))
         assertNull(rt.summary().appliedPlanRevisionId)
+    }
+
+    // ------------------------------------------------------------ S8-C (#66): approved / applied / recorded
+
+    private fun chipTexts(rt: RemotePlanRuntime) = MeasurementStatusText.chips(rt.summary(), emptyList(), null).map { it.text }
+
+    /** Stop + new run while the bindings of an approved switch are being built: the new run is never touched. */
+    @Test fun switchPreparedInOneRunNeverChangesTheNextRun() {
+        var second: ProfileRevision? = null
+        val (rt, p) = runtime(onApply = { if (second == null) { session.stop(); second = startLogging() } })
+        startLogging(); rt.testSession.enableByOwner()
+        val run1 = session.snapshot.value.runId!!
+        server.queue += lease()
+        val out = assertIs<PollOutcome.Processed>(p.pollOnce())
+        assertNotEquals(run1, session.snapshot.value.runId)
+        assertEquals(second!!.profileRevisionId, session.snapshot.value.profileRevisionId, "run 2 keeps its own configuration")
+        assertEquals(CommandState.FAILED, out.state, out.reason)
+        assertNull(rt.handler.currentAppliedPlan())
+        assertTrue(chipTexts(rt).none { "旧設定を維持" in it }, "the run the plan was approved for has ended: ${chipTexts(rt)}")
+    }
+
+    /** The readiness check passed, then the run stopped before the result was stored: not a plan in effect. */
+    @Test fun stopRightAfterTheReadinessCheckIsNotVerified() {
+        val (rt, p) = runtime(readiness = { session.stop(); null })
+        startLogging(); rt.testSession.enableByOwner()
+        val l = lease()
+        server.queue += l
+        val out = assertIs<PollOutcome.Processed>(p.pollOnce())
+        assertEquals(CommandState.FAILED, out.state, out.reason)
+        assertNull(journal.appliedPlanRevisionId)
+        assertFalse(rt.summary().appliedPlanActive)
+        assertEquals("計測: 端末設定", chipTexts(rt).first())
+    }
+
+    /** Without a readiness check (fieldTest) the run check in verify is the only guard after the switch. */
+    @Test fun stopBetweenSwitchAndVerificationIsNotVerifiedWithoutAReadinessCheck() {
+        val (rt, p) = runtime(beforeVerify = { session.stop() })
+        startLogging(); rt.testSession.enableByOwner()
+        server.queue += lease()
+        val out = assertIs<PollOutcome.Processed>(p.pollOnce())
+        assertEquals(CommandState.FAILED, out.state, out.reason)
+        assertNull(journal.appliedPlanRevisionId)
+    }
+
+    /** A local stop in the middle of the switch: the device must not claim that the old settings keep recording. */
+    @Test fun stopDuringTheSwitchDoesNotClaimThatTheOldSettingsAreKept() {
+        val (rt, p) = runtime(onApply = { session.stop() })
+        startLogging(); rt.testSession.enableByOwner()
+        server.queue += lease()
+        assertEquals(CommandState.FAILED, assertIs<PollOutcome.Processed>(p.pollOnce()).state)
+        assertTrue(chipTexts(rt).none { "旧設定を維持" in it }, chipTexts(rt).toString())
+    }
+
+    /** Refused by the bindings while recording goes on: nothing changed, and the chip may say so. */
+    @Test fun refusedSwitchWhileRecordingKeepsTheOldSettings() {
+        val (rt, p) = runtime(onApply = { throw IllegalStateException("not readable") })
+        val first = startLogging(); rt.testSession.enableByOwner()
+        server.queue += lease()
+        val out = assertIs<PollOutcome.Processed>(p.pollOnce())
+        assertEquals("profile_switch_refused", out.reason)
+        assertEquals(first.profileRevisionId, session.snapshot.value.profileRevisionId)
+        assertTrue(chipTexts(rt).any { "旧設定を維持" in it })
+    }
+
+    /** Switched but not verified: the remote configuration is in effect, so it is not "端末設定". */
+    @Test fun unverifiedSwitchIsShownAsUnverifiedUntilTheRunEnds() {
+        var during: List<String> = emptyList()
+        var rtRef2: RemotePlanRuntime? = null
+        val (rt, p) = runtime(readiness = { during = chipTexts(rtRef2!!); "ecu_not_ready:ecu_init_failed" })
+        rtRef2 = rt
+        val first = startLogging(); rt.testSession.enableByOwner()
+        val l = lease()
+        server.queue += l
+        assertEquals(CommandState.FAILED, assertIs<PollOutcome.Processed>(p.pollOnce()).state)
+        assertNotEquals(first.profileRevisionId, session.snapshot.value.profileRevisionId, "the switch itself happened")
+        val label = "計測: 遠隔計画 ${l.planRevisionId.take(8)}（未確認）"
+        assertEquals(label, during.first(), "while the new link is being checked")
+        assertEquals(label, chipTexts(rt).first(), "after the check failed")
+        assertNull(rt.handler.currentAppliedPlan(), "never reported to the Server as applied")
+        session.stop(); startLogging()
+        assertEquals("計測: 端末設定", chipTexts(rt).first(), "a new run starts on the device settings")
+    }
+
+    /** VERIFIED in an earlier run is history, not the configuration in effect. */
+    @Test fun planVerifiedInAnEarlierRunIsNotShownAsAppliedNow() {
+        val (rt, p) = runtime()
+        startLogging(); rt.testSession.enableByOwner()
+        server.queue += lease()
+        assertEquals(CommandState.VERIFIED, assertIs<PollOutcome.Processed>(p.pollOnce()).state)
+        session.stop(); startLogging()
+        val chips = chipTexts(rt)
+        assertEquals("計測: 端末設定", chips[0])
+        assertTrue(chips[1].endsWith("適用済み・現在は使用していません"), chips.toString())
     }
 
     @Test fun resolvedListIsIgnoredWithLegacyFeatures() {
