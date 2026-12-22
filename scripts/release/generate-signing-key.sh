@@ -30,7 +30,16 @@ dir=$parent/$(basename "$dir")
 if git -C "$parent" rev-parse --is-inside-work-tree >/dev/null 2>&1; then die "$dir is inside a git work tree"; fi
 # Somebody who can write to the parent could swap the directory.
 [ "$(stat -c %u "$parent")" = "$(id -u)" ] || die "$parent is not owned by the current user"
-[ $((0$(stat -c %a "$parent") & 022)) -eq 0 ] || die "$parent is writable by group or others"
+mode=$((0$(stat -c %a "$parent")))
+[ $((mode & 002)) -eq 0 ] || die "$parent is writable by others"
+if [ $((mode & 020)) -ne 0 ]; then
+  # Fine only for a user private group (Ubuntu default): nobody else may be in it, neither as a
+  # listed member nor through a primary group.
+  gid=$(stat -c %g "$parent")
+  others=$( { getent group "$gid" | cut -d: -f4 | tr ',' '\n'; getent passwd | awk -F: -v g="$gid" '$4 == g {print $1}'; } \
+    | sed '/^$/d' | grep -vx "$(id -un)" || true)
+  [ -z "$others" ] || die "$parent is writable by a group with other members"
+fi
 mkdir -p "$dir"
 chmod 700 "$dir"
 
