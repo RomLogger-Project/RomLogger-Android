@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# S6-D: ADB smoke of the product UI (build type daily, or release with SMOKE_PKG below).
+# S6-D: ADB smoke of the product UI (the release build; its demo input is behind the debug mode).
 #
 # Drives the normal meter/settings UI through uiautomator + input tap (same helpers as the
 # lifecycle test). Synthetic only: no OpenPort is attached, so the real-vehicle mode must refuse
@@ -7,13 +7,12 @@
 # fed by the in-process SYNTHETIC SSM ECU and the bundled self-made synthetic definition. No
 # vehicle, ECU, server, home network or secrets.
 #
-# Usage: adb-daily-smoke.sh <apk> <out_dir>
-#   SMOKE_PKG  applicationId (default io.github.zawa356.romlogger.daily; S7 release: io.github.zawa356.romlogger)
+# Usage: adb-product-smoke.sh <apk> <out_dir>
 # Result: <out_dir>/results.tsv + summary.md; exit 1 when a step FAILed.
 set -u
 APK=${1:?apk}
 OUT=${2:?out dir}
-PKG=${SMOKE_PKG:-io.github.zawa356.romlogger.daily}
+PKG=io.github.zawa356.romlogger
 ACT=$PKG/io.github.zawa356.romlogger.MainActivity
 mkdir -p "$OUT"
 RESULTS="$OUT/results.tsv"
@@ -51,10 +50,10 @@ adb uninstall "$PKG" >/dev/null 2>&1 || true
 if adb install -r "$APK" >/dev/null 2>&1; then record install PASS "$(basename "$APK")"; else record install FAIL "adb install failed"; fi
 
 if launch 40; then record launch PASS "meter shown"; else record launch FAIL "meter not shown"; fi
-screenshot daily-meter-idle
+screenshot meter-idle
 dump_ui
 if find_node prefix "ECU接続:" >/dev/null; then record vehicle_ui PASS "meter shows ECU link chip (vehicle feature present)"
-else record vehicle_ui FAIL "ECU接続 chip missing on the daily meter"; fi
+else record vehicle_ui FAIL "ECU接続 chip missing on the meter"; fi
 if find_node prefix "開始前に必要" >/dev/null; then record blockers_shown PASS "start blockers shown next to start (no definition / adapter)"
 else record blockers_shown FAIL "start blockers not shown before setup"; fi
 
@@ -76,20 +75,23 @@ if find_node exact "記録停止" >/dev/null || service_running; then
 else
   record openport_refused PASS "OpenPort mode without definition/adapter: start refused, no run"
 fi
-screenshot daily-openport-refused
+screenshot openport-refused
 
 if open_diag ""; then
   diag_has diag_failed_usb exact "OpenPortが接続されていません" "no adapter: USB stage failed with its reason"
   diag_has diag_failed_action prefix "次の操作: " "next step shown"
   diag_has diag_failed_ecu exact "未実施" "later stages stay 未実施"
   diag_has diag_no_run exact "まだありません" "no last run yet"
-  screenshot daily-diag-failed
+  screenshot diag-failed
   if service_running; then record diag_passive FAIL "a service runs after opening the details"; else record diag_passive PASS "opening the details started nothing"; fi
 else record diag_failed_usb FAIL "details screen not opened"; fi
 close_diag
 
 # 2. Settings: synthetic SSM source + bundled synthetic definition.
 tap_text exact "設定" 10 || record open_settings FAIL "設定 not found"
+no_demo_check no_demo_by_default
+if set_debug_mode true; then record debug_mode_on PASS "debug mode switched on"; else record debug_mode_on FAIL "debug mode switch not found or not switched"; fi
+scroll_top
 if pos=$(find_in_settings exact "合成SSM（試験用・合成データ）"); then adb shell input tap $pos; sleep 1; record mode_synthetic PASS "合成SSM selected"
 else record mode_synthetic FAIL "合成SSM option not found"; fi
 pos=$(find_in_settings exact "合成デモ定義を読込（合成）") || pos=
@@ -104,8 +106,8 @@ if find_in_settings regex "^定義ファイルを読み込みました|^▶ 項�
 else
   record definition_loaded FAIL "synthetic definition not shown as loaded; screen texts: $(texts)"
 fi
-screenshot daily-settings-definition
-if pos=$(find_in_settings prefix "▶ 項目の対応状況"); then adb shell input tap $pos; sleep 1; screenshot daily-settings-params; record param_list PASS "parameter support list opened"
+screenshot settings-definition
+if pos=$(find_in_settings prefix "▶ 項目の対応状況"); then adb shell input tap $pos; sleep 1; screenshot settings-params; record param_list PASS "parameter support list opened"
 else record param_list INFO "parameter list toggle not found"; fi
 scroll_top
 tap_text prefix "← メーター" 10 >/dev/null || adb shell input keyevent KEYCODE_BACK
@@ -124,11 +126,11 @@ n_syn=$(grep -o 'text="合成"' "$OUT/ui-last.xml" | wc -l)
 n_meas=$(grep -o 'text="実測"' "$OUT/ui-last.xml" | wc -l)
 if [ "$n_syn" -ge 1 ] && [ "$n_meas" -eq 0 ]; then record values_synthetic PASS "values labelled 合成 ($n_syn), none labelled 実測"
 else record values_synthetic FAIL "合成 labels=$n_syn 実測 labels=$n_meas (synthetic run must never show 実測)"; fi
-screenshot daily-meter-logging-synthetic
+screenshot meter-logging-synthetic
 if open_diag "（合成データ）"; then
   diag_has diag_recording exact "記録中です（端末内に保存しています）" "recording confirmed from stored records, nothing blocking"
   diag_has diag_recording_no_result prefix "記録中です。停止すると" "no result of an earlier run while recording"
-  screenshot daily-diag-recording
+  screenshot diag-recording
 else record diag_recording FAIL "details screen not opened while recording"; fi
 close_diag
 adb shell settings put system user_rotation 0 >/dev/null 2>&1 || true
@@ -137,7 +139,7 @@ adb shell settings put system user_rotation 0 >/dev/null 2>&1 || true
 if tap_text exact "記録停止" 10 && wait_for exact "記録開始" 20 >/dev/null; then record stop PASS "meter stop"; else record stop FAIL "stop failed"; fi
 sleep 3
 if service_running; then record service_stopped FAIL "MeasurementService still running"; else record service_stopped PASS "service stopped"; fi
-screenshot daily-stopped
+screenshot stopped
 # 5. S8: result after the stop, share preview (never sent), and the same result after a process restart.
 ecu_count() { python3 - "$OUT/ui-last.xml" <<'PY'
 import re, sys, xml.etree.ElementTree as ET
@@ -153,9 +155,9 @@ if open_diag "（合成データ）"; then
   diag_has diag_result_synthetic exact "ECUの記録（合成）" "ECU count labelled 合成"
   n1=$(ecu_count)
   if [ -n "$n1" ]; then record diag_result_count PASS "ECU records: $n1"; else record diag_result_count FAIL "no ECU count; $(texts)"; fi
-  screenshot daily-diag-result
+  screenshot diag-result
   tap_text exact "診断テキストを確認" 10 && wait_for exact "共有する内容の確認" 10 >/dev/null
-  dump_ui; screenshot daily-diag-share-preview
+  dump_ui; screenshot diag-share-preview
   # Everything on this screen is synthetic; the real allow-list check is DiagnosticsShareTextTest.
   if grep -q "RomLogger 診断メモ" "$OUT/ui-last.xml" && ! grep -oE 'text="RomLogger 診断メモ[^"]*"' "$OUT/ui-last.xml" | grep -qE '://|[0-9a-f]{8}-[0-9a-f]{4}|[0-9]{8,}|20[0-9]{2}[-/]'; then
     record diag_share_preview PASS "preview shown, no ID, URL or absolute time"
@@ -163,7 +165,7 @@ if open_diag "（合成データ）"; then
   tap_text exact "共有先を選ぶ" 10; sleep 4
   if sh_adb dumpsys activity activities | grep -qiE "ChooserActivity|ResolverActivity|intentresolver"; then record diag_share_sheet PASS "Android share sheet opened by the explicit tap"
   else record diag_share_sheet FAIL "share sheet not opened"; fi
-  screenshot daily-diag-share-sheet
+  screenshot diag-share-sheet
   adb shell input keyevent KEYCODE_BACK; sleep 2
 else record diag_result_end FAIL "details screen not opened after the stop"; fi
 adb shell am force-stop "$PKG"; sleep 2
@@ -172,8 +174,18 @@ if launch 40 && open_diag "（合成データ）"; then
   if [ -n "$n2" ] && [ "$n1" = "$n2" ]; then record diag_result_restart PASS "same result after a process restart ($n2)"
   else record diag_result_restart FAIL "before=$n1 after=$n2"; fi
   diag_has diag_no_carry_over exact "準備完了。記録を開始できます" "connection stages start fresh after the restart"
-  screenshot daily-diag-after-restart
+  screenshot diag-after-restart
 else record diag_result_restart FAIL "details screen not opened after the restart"; fi
+# 6. Debug mode OFF: the demo source and definition used above are gone, and nothing starts from them.
+adb shell am force-stop "$PKG"; sleep 2; launch 40
+if tap_text exact "設定" 10 && set_debug_mode false; then record debug_mode_off PASS "debug mode switched off"; else record debug_mode_off FAIL "debug mode not switched off"; fi
+adb shell am force-stop "$PKG"; sleep 2; launch 40 # also closes the developer settings
+wait_for regex "定義ファイルが読み込まれていません" 10 >/dev/null && record demo_definition_dropped PASS "the demo definition counts as not loaded" ||
+  record demo_definition_dropped FAIL "no missing-definition blocker: $(texts)"
+tap_text exact "記録開始" 10; sleep 6; dump_ui
+if find_node exact "記録停止" >/dev/null || service_running; then record demo_start_refused FAIL "a run started from the demo source"; tap_text exact "記録停止" 10
+else record demo_start_refused PASS "no run without debug mode"; fi
+if tap_text exact "設定" 10; then no_demo_check no_demo_after_off; screenshot settings-debug-off; fi
 c=$(crash_count)
 if [ "${c:-0}" -eq 0 ]; then record no_crash PASS "no crash"; else record no_crash FAIL "$c crash(es)"; adb logcat -d -b crash > "$OUT/crash.log" 2>/dev/null; fi
 adb logcat -d 2>/dev/null | grep -E "RomLogger|MeasurementService|AndroidRuntime" | tail -300 > "$OUT/logcat-tail.txt" || true

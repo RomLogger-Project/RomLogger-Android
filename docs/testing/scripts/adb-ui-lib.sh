@@ -154,3 +154,51 @@ stop_logging() {
   wait_for exact "状態: 停止" 20 >/dev/null || return 1
   tap_text prefix "← メーター" 10 >/dev/null || adb shell input keyevent KEYCODE_BACK
 }
+
+slow_find() { # slow_find <mode> <text>: from the top, small steps that cannot fling past a row
+  local i pos wh w h
+  scroll_top
+  for i in $(seq 0 60); do
+    if dump_ui && pos=$(find_node "$1" "$2"); then echo "$pos"; return 0; fi
+    wh=$(screen_box); w=${wh% *}; h=${wh#* }
+    adb shell input swipe $((w / 2)) $((h * 3 / 4)) $((w / 2)) $((h / 2)) 900
+    sleep 1
+  done
+  return 1
+}
+tap_slow() { local pos; pos=$(slow_find "$1" "$2") || return 1; adb shell input tap $pos; sleep 1; }
+
+# set_debug_mode true|false: the developer switch in the open settings (demo input is offered only when ON).
+# It is the last item of the developer settings, so scroll down only (searching from the top took minutes).
+set_debug_mode() {
+  local i pos=
+  for i in $(seq 1 20); do
+    dump_ui || continue
+    if pos=$(find_switch "デバッグモード"); then break; fi
+    if pos=$(find_node exact "▶ 詳細設定（開発者向け）"); then adb shell input tap $pos; sleep 1; fi
+    swipe up
+  done
+  pos=$(find_switch "デバッグモード") || return 1
+  [ "${pos##* }" = "$1" ] && return 0
+  adb shell input tap ${pos% *}; sleep 1
+  dump_ui; pos=$(find_switch "デバッグモード") && [ "${pos##* }" = "$1" ]
+}
+# no_demo_check <step>: reads the open settings (developer part closed) to the end; without debug mode
+# nothing synthetic may be offered.
+no_demo_check() {
+  local i all="$OUT/$1-texts.txt" prev= cur hits wh w h
+  scroll_top; : > "$all"
+  for i in $(seq 1 60); do
+    if dump_ui; then
+      cur=$(grep -o 'text="[^"]*"' "$OUT/ui-last.xml" | grep -v '""')
+      [ -n "$cur" ] && [ "$cur" = "$prev" ] && break
+      echo "$cur" >> "$all"; prev=$cur
+    fi
+    wh=$(screen_box); w=${wh% *}; h=${wh#* }
+    adb shell input swipe $((w / 2)) $((h * 3 / 4)) $((w / 2)) $((h / 2)) 900; sleep 1
+  done
+  hits=$(grep -E '合成|デモ|SYNTHETIC|MOCK' "$all" | sort -u | tr '\n' ' ')
+  if ! grep -q '定義XMLを選択' "$all" || ! grep -q '▶ 詳細設定' "$all"; then record "$1" FAIL "settings not read to the end: $(sort -u "$all" | tr '\n' ' ' | cut -c1-1200)"
+  elif [ -n "$hits" ]; then record "$1" FAIL "demo input shown: $hits"
+  else record "$1" PASS "debug mode OFF: nothing synthetic in the settings"; fi
+}

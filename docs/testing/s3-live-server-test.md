@@ -50,7 +50,7 @@ source /tmp/romlogger-live.XXXXXX/env.sh
 ROMLOGGER_LIVE_CONTRACT=m3 ./gradlew :core:test --tests '*LiveCapability*'
 ```
 
-`$ROMLOGGER_LIVE_MEASURE_CMD list|request|status` は、AI 用 MCP ツール（`list_plannable_parameters` / `apply_measurement_plan` / `get_plan_status`）と同じ Server 関数を呼びます（`docs/testing/scripts/live-measurement.py`）。実際のアプリでの同じ流れは、CI の `daily-emulator-smoke` が `docs/testing/scripts/adb-capability-e2e.sh` で確認します（HTTPS、ペアリング登録を含む）。
+`$ROMLOGGER_LIVE_MEASURE_CMD list|request|status` は、AI 用 MCP ツール（`list_plannable_parameters` / `apply_measurement_plan` / `get_plan_status`）と同じ Server 関数を呼びます（`docs/testing/scripts/live-measurement.py`）。実際のアプリでの同じ流れは、CI の `product-emulator-smoke` が `docs/testing/scripts/adb-capability-e2e.sh` で確認します（HTTPS、ペアリング登録を含む）。
 
 ## 4. Ubuntu Lab での実行
 
@@ -65,7 +65,7 @@ ROMLOGGER_LIVE_CONTRACT=m3 ./gradlew :core:test --tests '*LiveCapability*'
 |---|---|---|---|
 | JDK | Temurin 17（`actions/setup-java`） | 正式試験は JDK 17。JDK 21 が併存してよいが、`JAVA_HOME` で 17 を明示 | 2026-12-20 時点は JDK 21（Gradle の `jvmTarget`/`sourceCompatibility` は 17 固定なので出力 bytecode は同じ。ただし実行時差の最終判定は JDK 17 で行う） |
 | Android SDK / adb | runner 同梱 SDK、emulator job は sdkmanager で導入 | 公式 SDK（`~/Android/Sdk`）同梱の platform-tools の `adb` を PATH 先頭に。apt 版 adb と混在させない（`which -a adb`、`adb version`） | SDK・adb なし（`:core:test` のみ） |
-| 実 Server 結合試験 | core は常に skip（環境変数を設定しない）。`daily-emulator-smoke` だけは runner 内の使い捨て Server とアプリを結合（S11） | 任意。§4 | 任意。§3 |
+| 実 Server 結合試験 | core は常に skip（環境変数を設定しない）。`product-emulator-smoke` だけは runner 内の使い捨て Server とアプリを結合（S11） | 任意。§4 | 任意。§3 |
 | 実機 / emulator | API 33 emulator smoke（KVM 無しなら NOT RUN） | 実機（ユーザー許可後）。emulator は導入しない | なし |
 | debug 署名 | runner ごとの使い捨て鍵 | Lab の既存 debug 鍵を再利用。CI APK と署名が違えば上書き失敗するので、アンインストールせず報告 | — |
 | ネットワーク | 公開 runner。自宅 LAN・実車・秘密に接続しない | 家庭内 LAN のみ。ADB サーバー/端末ポートを外部公開しない | 外部はプロキシ経由。loopback のみ使用 |

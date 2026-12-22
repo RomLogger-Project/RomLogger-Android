@@ -9,7 +9,7 @@
 3. 端末で APK を開いて入れる（提供元不明アプリの許可が必要）。または `adb install RomLogger-vX.Y.Z.apk`。
 4. 設定 > 端末登録に Server URL とペアリングコード（8桁、1回限り）を入れて「登録」。登録しなくても端末内には記録できる。
 5. 設定 > 実車で定義XMLを選び、安全確認をする。USB自動開始・位置送信・遠隔変更は既定 OFF。
-6. 実車での最初の使用は [s6-daily-acceptance.md](../testing/s6-daily-acceptance.md) の段階手順に従う（停車中・読み取りのみ・少数項目から。アプリ名と ID は正式版に読み替える）。
+6. 実車での最初の使用は [s6-daily-acceptance.md](../testing/s6-daily-acceptance.md) の段階手順に従う（停車中・読み取りのみ・少数項目から）。
 
 ## 2. 更新する
 
@@ -20,7 +20,11 @@
 - 「アプリがインストールされていません」「パッケージが競合」（`INSTALL_FAILED_UPDATE_INCOMPATIBLE`）は署名が違う APK。入れ直そうとして既存アプリを消さず、APK の入手元と証明書を確認する。`INSTALL_FAILED_VERSION_DOWNGRADE` は古い版を入れようとしている。
 - 不具合時に古い版へ戻す場合も上書きはできない。修正版を新しい versionCode で出す。RC から前の RC へ、正式版から RC へも戻せない。
 
+- rc.1 で「合成SSM」や「合成デモ定義」を使っていた場合、次の版では取得元が実車に戻り、定義は「未読込」になる。定義XMLを選び直す。デモは設定 > 詳細設定 > デバッグモードを ON にしたときだけ使える。
+
 ## 3. 旧アプリからの初回移行
+
+`.daily` の配布は終了した。
 
 旧アプリは別の ID または別の署名のため、**データは正式版へ引き継がれない**。旧アプリを消す前に送信を終える。
 
@@ -63,7 +67,7 @@
 
 初回だけ、先に [signing-key.md](signing-key.md) のバックアップと下の「初回設定」を済ませる。
 
-1. 対象の変更が main に統合され、main の `android` workflow が成功していることを確認する。`daily-emulator-smoke` の Summary で「Release in-place update」が NOT RUN でなく、FAIL 0 件であることも見る（エミュレーターが起動しないと、試験なしでも緑になる）。
+1. 対象の変更が main に統合され、main の `android` workflow が成功していることを確認する。`product-emulator-smoke` の Summary で「Release in-place update」が NOT RUN でなく、FAIL 0 件であることも見る（エミュレーターが起動しないと、試験なしでも緑になる）。
 2. §4 のとおり版と `docs/release/notes/vX.Y.Z.md` が main にあることを確認する。
 3. main のそのコミットにタグを付ける: `git tag vX.Y.Z <sha> && git push origin vX.Y.Z`。
 4. Actions > **release** > Run workflow（branch: main、tag: `vX.Y.Z`）。

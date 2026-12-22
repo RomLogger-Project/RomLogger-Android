@@ -24,7 +24,7 @@
 #      (S6) app/src/product (+ testDaily). app/src/main, debug, standard, release, test, androidTest
 #      must not mention them.
 #   3. VariantPolicy constants: src/standard = true/true/false/false/false/false, src/fieldTest = true/false/true/true/true/false,
-#      (S6) src/product = true/true/true/false/true/true (daily: the USB auto-start user switch defaults OFF in
+#      (S6) src/product = true/true/true/false/true/true (the USB auto-start user switch defaults OFF in
 #      RuntimePrefs via BuildConfig.DAILY_VEHICLE; checked below)
 #      (SERVER_SYNC_ALLOWED / USB_AUTO_START_ALLOWED / FIELD_VEHICLE_PATH / REMOTE_TEST_SESSION_ALLOWED /
 #      REMOTE_CONTRACT_M3 / REMOTE_PERSISTENT_PERMISSION_ALLOWED), each const val. The Server needs the
@@ -94,17 +94,17 @@ check_policy app/src/fieldTest/kotlin/io/github/zawa356/romlogger/variant/Varian
 check_policy app/src/product/kotlin/io/github/zawa356/romlogger/variant/VariantPolicy.kt true true true false true true
 vp_count=$(grep -rlE '^\s*object\s+VariantPolicy\b' "$root/app/src" 2>/dev/null | wc -l)
 [ "$vp_count" -eq 3 ] || fails+=("expected exactly 3 VariantPolicy objects (standard, fieldTest, product), found $vp_count")
-# S6 daily: USB auto-start and GNSS upload default OFF, the flag is true only in release (S7) and daily.
+# Product: USB auto-start and GNSS upload default OFF, the flag is true only in release (S7).
 gradle="$root/app/build.gradle.kts"
 grep -qE 'buildConfigField\("boolean", "DAILY_VEHICLE", "false"\)' "$gradle" || fails+=("defaultConfig DAILY_VEHICLE=false missing in app/build.gradle.kts")
-[ "$(grep -cE 'buildConfigField\("boolean", "DAILY_VEHICLE", "true"\)' "$gradle")" -eq 2 ] || fails+=("DAILY_VEHICLE=true must appear exactly twice (release and daily build types)")
-# S7: release and daily = product path of src/product, debug = no vehicle path.
-for v in release daily; do
+[ "$(grep -cE 'buildConfigField\("boolean", "DAILY_VEHICLE", "true"\)' "$gradle")" -eq 1 ] || fails+=("DAILY_VEHICLE=true must appear exactly once (release build type)")
+# S7: release = product path of src/product, debug = no vehicle path.
+for v in release; do
   grep -qE "getByName\(\"$v\"\)\.kotlin\.srcDir\(\"src/product/kotlin\"\)" "$gradle" || fails+=("$v must compile src/product/kotlin")
 done
 grep -qE 'getByName\("debug"\)\.kotlin\.srcDir\("src/standard/kotlin"\)' "$gradle" || fails+=("debug must compile src/standard/kotlin")
 grep -qE 'RuntimePrefs\(appContext, defaultUsbAutoStart = false, defaultGnssUpload = false\)' "$root/app/src/main/kotlin/io/github/zawa356/romlogger/AppGraph.kt" \
-  || fails+=("daily RuntimePrefs defaults (USB auto-start OFF, GNSS upload OFF) not found in AppGraph.kt")
+  || fails+=("product RuntimePrefs defaults (USB auto-start OFF, GNSS upload OFF) not found in AppGraph.kt")
 
 # 4 -------------------------------------------------------------------------
 missing=()
