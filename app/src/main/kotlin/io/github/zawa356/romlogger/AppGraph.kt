@@ -284,8 +284,30 @@ class AppGraph(context: Context) {
             scope = { settings.settings.value.let { it.deviceId to it.vehicleId } },
             measuredSourcesBound = { externalSourceBindings != null || vehicle != null || effectiveAcquisitionMode() != AcquisitionMode.MOCK },
             features = contractFeatures,
+            // S6 review P1-4: daily refuses GNSS/IMU-only plans before applying (the ECU link could not
+            // come back within the run); every other build keeps the contract feature.
+            sensorOnlyPlansAllowed = if (vehicle != null) false else contractFeatures.multiObservedRevisions,
+            // S6 review P1-1: daily reports verified only once the new ECU link delivered a value.
+            switchReadiness = vehicle?.let { v -> { p: MeasurementProfile -> dailySwitchReadiness(v, p) } },
         )
     }
+
+    /** P1-1: bounded wait for the new ECU link of a daily switch; a local stop / run end aborts it. */
+    private fun dailySwitchReadiness(v: io.github.zawa356.romlogger.vehicle.VehicleFeature, p: MeasurementProfile): String? {
+        if (p.ecuParameters.isEmpty()) return null
+        val run = session.snapshot.value.runId
+        return v.awaitSwitchReady(io.github.zawa356.romlogger.core.vehicle.daily.EcuReadinessReasons.SWITCH_READY_TIMEOUT_MS) {
+            val snap = session.snapshot.value
+            loggingStoppedByUser || snap.loggerState != io.github.zawa356.romlogger.core.acquisition.LoggerState.LOGGING ||
+                snap.runId != run || runSequencer.currentPhase == io.github.zawa356.romlogger.core.acquisition.RunSequencer.Phase.STOPPING
+        }
+    }
+
+    /**
+     * S6 review P1-2/P1-3: process-wide order of run start/stop (MeasurementService) and device
+     * maintenance (adapter check, definition import, source mode: DailyVehicleFeature).
+     */
+    val runSequencer = io.github.zawa356.romlogger.core.acquisition.RunSequencer()
 
     val remote: RemoteCommandProcessor by lazy {
         RemoteCommandProcessor(

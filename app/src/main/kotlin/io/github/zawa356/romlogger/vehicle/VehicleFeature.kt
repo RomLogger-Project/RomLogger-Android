@@ -61,6 +61,20 @@ interface VehicleFeature {
      * The implementation shows [message] in [VehicleUi.message]; the service also notifies.
      */
     fun onStartRefused(message: String) {}
+
+    /**
+     * S6 review P1-2 additive member: the run of [runGeneration] ([io.github.zawa356.romlogger.core.acquisition.RunSequencer])
+     * ended. A late call for an earlier run never revokes a later run's authorization. Default = [onRunEnded].
+     */
+    fun onRunEnded(runGeneration: Long) = onRunEnded()
+
+    /**
+     * S6 review P1-1 additive member: after an approved remote switch that includes ECU items, waits
+     * (at most [timeoutMs], [aborted] wins) until the NEW ECU link delivered a value. Null = ready;
+     * otherwise a `result_reason` code, and the new ECU link has been stopped (explicit safe state).
+     * Default (no vehicle path) = null.
+     */
+    fun awaitSwitchReady(timeoutMs: Long, aborted: () -> Boolean): String? = null
 }
 
 enum class VehicleSourceMode { OPENPORT, SYNTHETIC_SSM }

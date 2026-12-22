@@ -115,8 +115,11 @@ class MainActivity : ComponentActivity() {
             usbAttach = usbFlow,
             cautions = cautions,
             measurement = pollingStateFlowMeasurement(),
-            profileName = settingsFlow.map { profileName(it.activeMeasurementProfileId) }
-                .stateIn(lifecycleScope, SharingStarted.Eagerly, profileName(settingsFlow.value.activeMeasurementProfileId)),
+            // S6 review P2: daily shows the revision actually in use while recording (remote plan or
+            // the resolved preset) and the next run's resolved preset otherwise; other builds unchanged.
+            profileName = if (graph.vehicle == null) settingsFlow.map { profileName(it.activeMeasurementProfileId) }
+                .stateIn(lifecycleScope, SharingStarted.Eagerly, profileName(settingsFlow.value.activeMeasurementProfileId))
+            else io.github.zawa356.romlogger.ui.pollingStateFlow(lifecycleScope, 1_000) { dailyProfileName() },
             runStartedAtMs = io.github.zawa356.romlogger.ui.pollingStateFlow(lifecycleScope, 1_000) {
                 graph.session.snapshot.value.runId?.let { graph.spool.run(it)?.startedAtMs }
             },
@@ -206,6 +209,18 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun profileName(id: String): String = BuiltInProfiles.byId(id)?.name ?: id
+
+    /** Daily meter: "<in use>（記録中）" from the session's revision, else "次回 <resolved preset>". Off the main thread. */
+    private fun dailyProfileName(): String {
+        val snap = graph.session.snapshot.value
+        val revId = snap.profileRevisionId
+        if (snap.loggerState == io.github.zawa356.romlogger.core.acquisition.LoggerState.LOGGING && revId != null) {
+            val rev = graph.spool.profileRevision(revId)
+            val name = rev?.profileId?.let { id -> BuiltInProfiles.byId(id)?.name ?: if (id.startsWith("remote.")) "遠隔計画" else id } ?: "不明"
+            return "$name（記録中）"
+        }
+        return "次回 " + graph.activeProfile().name
+    }
 
     /** S5: measurement chips (journal/spool reads) once per second, off the main thread. */
     private fun pollingStateFlowMeasurement(): StateFlow<List<io.github.zawa356.romlogger.core.remote.MeasurementChip>?> =

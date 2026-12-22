@@ -30,6 +30,8 @@ import io.github.zawa356.romlogger.core.vehicle.daily.DailySafetyAcknowledgement
 import io.github.zawa356.romlogger.core.vehicle.daily.DailyVehicleAccess
 import io.github.zawa356.romlogger.core.vehicle.daily.DailyVehicleLimits
 import io.github.zawa356.romlogger.core.vehicle.daily.DailyVehicleTransportFactory
+import io.github.zawa356.romlogger.core.vehicle.daily.EcuLinkReadiness
+import io.github.zawa356.romlogger.core.vehicle.daily.EcuReadinessReasons
 import io.github.zawa356.romlogger.core.vehicle.daily.SwitchTicket
 import io.github.zawa356.romlogger.core.vehicle.field.FieldVehicleLimits
 import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortSession
@@ -97,8 +99,22 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     private val watches = ArrayList<Job>()
     @Volatile private var linkRunId: String? = null
 
+    /** Review P1-2: authorization of the run being started/recorded (revoked only by that run's end). */
+    @Volatile private var runAuthToken: String? = null
+    @Volatile private var runAuthGeneration: Long = 0
+
+    /** Review P1-4: definition snapshot of the current run generation. */
+    private val snapshotLock = Any()
+    private var runCatalog: ProductCatalog? = null
+    private var runCatalogGeneration: Long = -1
+
+    /** Review P2: salted hash of the connected ECU's identity (memory only; the raw ROM ID is never stored or logged). */
+    @Volatile private var ecuKey: String? = null
+
     private inner class Link(val ssm: SsmEcuSource, val factory: DailyVehicleTransportFactory?, val auth: DailyRunAuthorization?) {
         @Volatile var stopped = false
+        /** Review P1-1: first ECU value of this link (after open, init and post-init rebind/capacity). */
+        val readiness = EcuLinkReadiness()
 
         fun started() {
             synchronized(linkLock) { current = this }
@@ -120,7 +136,8 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     private class LinkSource(private val link: Link, private val tap: (RawObservation) -> Unit) : AcquisitionSource by link.ssm {
         override fun start(request: AcquisitionRequest, sink: ObservationSink) {
             link.started()
-            link.ssm.start(request) { o -> runCatching { tap(o) }; sink.onObservation(o) }
+            // The session records first; readiness/support then see the observation.
+            link.ssm.start(request) { o -> sink.onObservation(o); link.readiness.onObservation(o); runCatching { tap(o) } }
         }
 
         override fun stop() {
@@ -188,6 +205,9 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                         is DailyVehicleAccess.Result.Authorized -> r.authorization
                         is DailyVehicleAccess.Result.Refused -> refuse(r.reason)
                     }
+                    // Review P1-2: this authorization belongs to the run being started (its end revokes only it).
+                    runAuthToken = auth?.runToken
+                    runAuthGeneration = graph.runSequencer.currentGeneration
                 } else {
                     ticket = auth?.grantSwitch() ?: refuse("車両読取の認可が終了しています")
                 }
@@ -209,6 +229,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
             ),
             provenance,
             rebindAfterInit = { init ->
+                onEcuIdentified(init.romIdHex())
                 val b = cat.bind(ids, init).also { onRebound(it) }
                 // Review P1-1: re-check K-Line capacity with the ECU-specific items now bound.
                 // Over capacity -> the source stops with this reason (no silent rate shortfall).
@@ -249,9 +270,16 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     }
 
     override fun importDefinition(uri: Uri) {
-        if (linkActive()) { message("記録中は定義ファイルを変更できません"); return }
+        // Review P1-4: locked by the run state (starting/recording/stopping), not by the link.
+        if (!graph.runSequencer.tryBeginMaintenance()) { message(RUN_LOCKED_DEFINITION); return }
         _ui.update { it.copy(busy = true, definitionError = null) }
         scope.launch {
+            try { importNow(uri) } finally { graph.runSequencer.endMaintenance() }
+        }
+    }
+
+    private fun importNow(uri: Uri) {
+        run {
             val result = try {
                 val label = displayName(uri)
                 val bytes = readCapped(uri)
@@ -264,17 +292,23 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     }
 
     override fun loadSyntheticDefinition() {
-        if (linkActive()) { message("記録中は定義ファイルを変更できません"); return }
+        if (!graph.runSequencer.tryBeginMaintenance()) { message(RUN_LOCKED_DEFINITION); return }
         _ui.update { it.copy(busy = true, definitionError = null) }
         scope.launch {
-            val bytes = DailyCatalogBridge.syntheticDefinitionBytes()
-            afterImport(if (bytes == null) ImportResult.Rejected("このビルドには合成定義が同梱されていません")
-                else store.import(io.github.zawa356.romlogger.core.vehicle.product.SyntheticProductDefinition.FILE_LABEL, bytes, synthetic = true))
+            try {
+                val bytes = DailyCatalogBridge.syntheticDefinitionBytes()
+                afterImport(if (bytes == null) ImportResult.Rejected("このビルドには合成定義が同梱されていません")
+                    else store.import(io.github.zawa356.romlogger.core.vehicle.product.SyntheticProductDefinition.FILE_LABEL, bytes, synthetic = true))
+            } finally {
+                graph.runSequencer.endMaintenance()
+            }
         }
     }
 
     override fun checkAdapter() {
-        if (_ui.value.busy || linkActive()) return
+        if (_ui.value.busy) return
+        // Review P1-3: never beside a run (starting/recording) — the same device exclusion as recording.
+        if (graph.runSequencer.runActive || linkActive()) { message(RUN_LOCKED_ADAPTER); return }
         val mgr = usb ?: run { _ui.update { it.copy(adapterLine = "USB を使えません", adapterOk = false) }; return }
         val unknown = runCatching { mgr.deviceList.values.any { UsbAdapterCatalog.classify(it.vendorId, it.productId) == VehicleAdapterKind.UNKNOWN } }.getOrDefault(false)
         val dev = openPort()
@@ -287,8 +321,25 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
             clearAdapter("USB の使用許可を求めました。許可してから、もう一度「アダプター確認」を押してください")
             return
         }
+        if (!graph.runSequencer.tryBeginMaintenance()) { message(RUN_LOCKED_ADAPTER); return }
         _ui.update { it.copy(busy = true, adapterLine = "確認中…", adapterOk = false) }
         scope.launch {
+            // One-link semaphore shared with every run link: the USB device is never opened twice.
+            val release = access.tryAcquireAdapter()
+            if (release == null) {
+                graph.runSequencer.endMaintenance()
+                _ui.update { it.copy(busy = false, adapterLine = "アダプターを使用中のため確認できません", adapterOk = false) }
+                return@launch
+            }
+            try { identifyAdapter(mgr, dev) } finally {
+                release()
+                graph.runSequencer.endMaintenance()
+            }
+        }
+    }
+
+    private fun identifyAdapter(mgr: UsbManager, dev: UsbDevice) {
+        run {
             var ok = false
             val line = try {
                 // Identify only (`ati`, `atr 16`, `ata`): no K-line channel, nothing sent to the vehicle.
@@ -328,9 +379,13 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     }
 
     override fun setSourceMode(mode: VehicleSourceMode) {
-        if (linkActive()) { message("記録中は切り替えられません"); return }
-        prefs.edit().putString(KEY_MODE, mode.name).apply()
-        _ui.update { it.copy(mode = mode, message = null) }
+        if (!graph.runSequencer.tryBeginMaintenance()) { message("記録中（開始・停止の処理中を含む）は切り替えられません"); return }
+        try {
+            prefs.edit().putString(KEY_MODE, mode.name).apply()
+            _ui.update { it.copy(mode = mode, message = null) }
+        } finally {
+            graph.runSequencer.endMaintenance()
+        }
         scope.launch { refreshUi() }
     }
 
@@ -344,8 +399,18 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         scope.launch { refreshUi() }
     }
 
-    override fun onRunEnded() {
-        access.endRun()
+    override fun onRunEnded() = endRunState(null)
+
+    /** Review P1-2: the end of run [runGeneration]; a late end of an earlier run changes nothing. */
+    override fun onRunEnded(runGeneration: Long) {
+        if (runGeneration < graph.runSequencer.currentGeneration) return
+        endRunState(runAuthToken.takeIf { runAuthGeneration == runGeneration })
+    }
+
+    private fun endRunState(token: String?) {
+        if (token != null) access.endRun(token) else access.endRun()
+        runAuthToken = null; runAuthGeneration = 0
+        synchronized(snapshotLock) { runCatalog = null; runCatalogGeneration = -1 }
         synchronized(linkLock) {
             watches.forEach { it.cancel() }; watches.clear()
             current = null; pendingTicket = null
@@ -356,6 +421,23 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     }
 
     override fun onStartRefused(message: String) = message(message)
+
+    /** Review P1-1: the new link (started by the switch) must deliver an ECU value; else it is stopped. */
+    override fun awaitSwitchReady(timeoutMs: Long, aborted: () -> Boolean): String? {
+        val link = current ?: return EcuReadinessReasons.NO_LINK
+        val r = link.readiness.await(link.ssm.state, timeoutMs, { aborted() || link.stopped })
+        if (r != null) {
+            // Explicit safe state: the new ECU link stops (GNSS/IMU keep recording, nothing is deleted).
+            link.stopped = true
+            runCatching { link.ssm.stop() }
+            _ui.update {
+                it.copy(linkLine = "ECU 停止: 遠隔変更を確認できませんでした",
+                    message = "遠隔の計測変更で ECU を読み取れなかったため ECU の読取を停止しました（GNSS/IMU の記録は継続）。" +
+                        "再開は記録を停止してから開始し直してください")
+            }
+        }
+        return r
+    }
 
     // ---- internals ------------------------------------------------------------------------
 
@@ -368,7 +450,22 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
 
     private fun linkActive(): Boolean = current?.let { !it.stopped } == true
 
-    private fun activeCatalog(): ProductCatalog? = runCatching { store.active() }.getOrNull()
+    /**
+     * Review P1-4: one catalog snapshot per run (fingerprint, vocabulary and bindings of the start and
+     * of every remote switch come from it); outside a run the stored active catalog.
+     */
+    private fun activeCatalog(): ProductCatalog? {
+        val seq = graph.runSequencer
+        if (!seq.runActive) return runCatching { store.active() }.getOrNull()
+        val gen = seq.currentGeneration
+        synchronized(snapshotLock) {
+            if (runCatalogGeneration == gen) return runCatalog
+            val c = runCatching { store.active() }.getOrNull()
+            runCatalog = c
+            runCatalogGeneration = gen
+            return c
+        }
+    }
 
     private fun storedMode(): VehicleSourceMode =
         runCatching { VehicleSourceMode.valueOf(prefs.getString(KEY_MODE, null) ?: "") }.getOrDefault(VehicleSourceMode.OPENPORT)
@@ -435,7 +532,26 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         if (changed) scope.launch { refreshUi() }
     }
 
-    private fun verifiedKey(): String? = definitionFingerprint()?.let { "verified_" + it.takeLast(16) }
+    /**
+     * Review P2: VERIFIED is per definition fingerprint AND connected ECU (salted hash). Until an ECU
+     * was identified in this process nothing is shown as verified (no other ECU's past reads).
+     */
+    private fun verifiedKey(): String? {
+        val ecu = ecuKey ?: return null
+        return definitionFingerprint()?.let { "verified_" + it.takeLast(16) + "_" + ecu }
+    }
+
+    private fun onEcuIdentified(romIdHex: String) {
+        val salt = prefs.getString(KEY_ECU_SALT, null) ?: java.util.UUID.randomUUID().toString().also {
+            prefs.edit().putString(KEY_ECU_SALT, it).apply()
+        }
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest((salt + ":" + romIdHex).toByteArray(Charsets.UTF_8))
+        val key = digest.take(8).joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+        if (key != ecuKey) {
+            ecuKey = key
+            runtimeSupport.clear() // another ECU: nothing from the previous one carries over
+        }
+    }
 
     private fun persistVerified(id: String) {
         val key = verifiedKey() ?: return
@@ -525,5 +641,8 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     private companion object {
         const val PREFS = "daily_vehicle"
         const val KEY_MODE = "source_mode"
+        const val KEY_ECU_SALT = "ecu_key_salt"
+        const val RUN_LOCKED_DEFINITION = "記録中（開始・停止の処理中を含む）は定義ファイルを変更できません"
+        const val RUN_LOCKED_ADAPTER = "記録中（開始・停止の処理中を含む）はアダプター確認できません"
     }
 }

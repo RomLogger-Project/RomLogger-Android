@@ -132,7 +132,8 @@ fun SettingsScreen(
         SectionTitle("記録")
         Text("状態: ${loggerLabel(loggerState)}", color = loggerColor(loggerState))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(onClick = onStart, enabled = !logging) { Text("記録開始") }
+            // Review P1-3: also not while an adapter check / definition import runs (the service enforces it too).
+            Button(onClick = onStart, enabled = !logging && vehicle?.busy != true) { Text("記録開始") }
             OutlinedButton(onClick = onStop, enabled = logging) { Text("記録停止") }
         }
         Text("登録しなくても端末内に記録できます。", color = MeterColors.Dim, fontSize = 13.sp)
