@@ -1,0 +1,167 @@
+name: release
+
+# S7-C: signed release APK (docs/release/README.md). Started by hand, from main only.
+#
+#   build : no secrets. Checks that the tag is on main, passed CI there and matches the version, that
+#           the android-release environment is protected, then builds the unsigned release APK.
+#   sign  : waits for the owner's approval of the android-release environment. Runs no Gradle and no
+#           third-party code: only scripts/release/sign-apk.sh (zipalign/apksigner) of the same
+#           commit. Creates a DRAFT GitHub Release; publishing it stays a manual step of the owner.
+#
+# The signed APK is never uploaded as an artifact: artifacts of a public repository are readable by
+# others, a draft release only by people with write access.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag on main, for example v0.1.0"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      sha: ${{ steps.check.outputs.sha }}
+      cert: ${{ steps.check.outputs.cert }}
+      apk_sha256: ${{ steps.pack.outputs.apk_sha256 }}
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Tag format
+        run: echo "$TAG" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+' || { echo "::error::tag must be vX.Y.Z"; exit 1; }
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Tag is reviewed main, CI passed, environment is protected
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          sha=$(git rev-parse HEAD)
+          git merge-base --is-ancestor "$sha" "$GITHUB_SHA" || fail "$TAG ($sha) is not on main"
+          ok=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/android.yml/runs?branch=main&event=push&status=success&head_sha=$sha" --jq .total_count)
+          [ "$ok" -gt 0 ] || fail "no successful android run on main for $sha"
+          # GitHub creates a missing environment silently and without protection.
+          env=$(gh api "repos/$GITHUB_REPOSITORY/environments/android-release") || fail "environment android-release does not exist"
+          echo "$env" | jq -e 'any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length > 0))' > /dev/null \
+            || fail "environment android-release has no required reviewer"
+          echo "$env" | jq -e '.deployment_branch_policy.custom_branch_policies == true' > /dev/null \
+            || fail "environment android-release is not limited to selected branches"
+          branches=$(gh api "repos/$GITHUB_REPOSITORY/environments/android-release/deployment-branch-policies" --jq '[.branch_policies[].name] | join(",")')
+          [ "$branches" = main ] || fail "environment android-release must allow only main (allows: $branches)"
+          cert=$(cat docs/release/signing-cert-sha256.txt) || fail "docs/release/signing-cert-sha256.txt is missing"
+          echo "$cert" | grep -Eqx '[0-9a-f]{64}' || fail "docs/release/signing-cert-sha256.txt is not a SHA-256"
+          [ -s "docs/release/notes/$TAG.md" ] || fail "docs/release/notes/$TAG.md is missing"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "cert=$cert" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
+        with:
+          cache-disabled: true
+      - name: Source gates
+        run: |
+          docs/testing/scripts/check-network-security-config.sh
+          docs/testing/scripts/check-vehicle-gate.sh
+          docs/testing/scripts/check-field-gate.sh
+      - name: Unsigned release APK
+        env:
+          ROMLOGGER_SOURCE_SHA: ${{ steps.check.outputs.sha }}
+        run: ./gradlew --no-daemon --no-build-cache :app:assembleRelease
+      - name: Facts and version match
+        id: pack
+        env:
+          FACTS_HEAD: ${{ steps.check.outputs.sha }}
+        run: |
+          mkdir -p unsigned facts
+          apk=unsigned/app-release-unsigned.apk
+          cp app/build/outputs/apk/release/app-release-unsigned.apk "$apk"
+          docs/testing/scripts/apk-facts.sh "$apk" release facts
+          version=$(awk -F'\t' '$1=="version_name"{print $2}' facts/apk-facts-release.tsv)
+          [ "v$version" = "$TAG" ] || { echo "::error::tag $TAG does not match versionName $version"; exit 1; }
+          echo "apk_sha256=$(sha256sum "$apk" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-unsigned
+          path: unsigned/
+          if-no-files-found: error
+          retention-days: 7
+
+  sign:
+    needs: build
+    environment: android-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # draft release only
+    env:
+      TAG: ${{ inputs.tag }}
+      SHA: ${{ needs.build.outputs.sha }}
+      CERT: ${{ needs.build.outputs.cert }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ needs.build.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-unsigned
+          path: unsigned
+      - name: Same APK as the build job
+        env:
+          WANT: ${{ needs.build.outputs.apk_sha256 }}
+        run: echo "$WANT  unsigned/app-release-unsigned.apk" | sha256sum -c -
+      - name: Sign
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ROMLOGGER_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ROMLOGGER_KEYSTORE_PASSWORD }}
+        run: |
+          [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] || { echo "::error::android-release secrets are not set"; exit 1; }
+          umask 077
+          key=$(mktemp -d "$RUNNER_TEMP/key.XXXXXX")
+          trap 'rm -rf "$key"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$key/ks"
+          printf '%s\n' "$KEYSTORE_PASSWORD" > "$key/pw"
+          unset KEYSTORE_BASE64 KEYSTORE_PASSWORD
+          mkdir -p out
+          scripts/release/sign-apk.sh unsigned/app-release-unsigned.apk "out/RomLogger-$TAG.apk" "$key/ks" "$key/pw" "$CERT"
+      - name: Facts of the signed APK
+        env:
+          FACTS_HEAD: ${{ needs.build.outputs.sha }}
+          EXPECT_CERT_SHA256: ${{ needs.build.outputs.cert }}
+        run: |
+          docs/testing/scripts/apk-facts.sh "out/RomLogger-$TAG.apk" release facts
+          mkdir -p "$RUNNER_TEMP/dex"
+          unzip -q "out/RomLogger-$TAG.apk" 'classes*.dex' -d "$RUNNER_TEMP/dex"
+          grep -aqF "$SHA" "$RUNNER_TEMP"/dex/classes*.dex || { echo "::error::APK does not contain source commit $SHA"; exit 1; }
+          (cd out && sha256sum "RomLogger-$TAG.apk" > "RomLogger-$TAG.apk.sha256")
+          cp facts/apk-facts-release.md "out/RomLogger-$TAG-facts.md"
+          cat facts/apk-facts-release.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Draft release (not published)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # Never replace an existing release or draft: delete a wrong draft by hand first.
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          if grep -qxF "$TAG" <<< "$existing"; then echo "::error::a release or draft for $TAG already exists"; exit 1; fi
+          gh release create "$TAG" --draft --verify-tag --title "RomLogger $TAG" \
+            --notes-file "docs/release/notes/$TAG.md" out/*
+          echo "Draft release created. Check it and publish it by hand: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases" >> "$GITHUB_STEP_SUMMARY"

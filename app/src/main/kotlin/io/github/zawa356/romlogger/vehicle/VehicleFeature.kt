@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.StateFlow
  *
  * Standard debug/release and the #63 fieldTest build return null: their normal UI then hides
  * every vehicle section (never shows a function that does not exist). Only the `daily` build
- * type implements it (app/src/daily). Nothing here sends anything by itself: [ecuBindings]
+ * type implements it (app/src/product). Nothing here sends anything by itself: [ecuBindings]
  * only builds sources that the session starts.
  */
 interface VehicleFeature {

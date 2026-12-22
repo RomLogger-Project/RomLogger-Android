@@ -21,10 +21,10 @@
 #   2. Field path API (FieldTestArming, FieldVehicleAuthorization, FieldVehicleTransportFactory,
 #      openSsmTransportForVehicle) and the app package io.github.zawa356.romlogger.field are
 #      referenced only from core/src/main, core/src/test, app/src/fieldTest (+ testFieldTest) and
-#      (S6) app/src/daily (+ testDaily). app/src/main, debug, standard, release, test, androidTest
+#      (S6) app/src/product (+ testDaily). app/src/main, debug, standard, release, test, androidTest
 #      must not mention them.
 #   3. VariantPolicy constants: src/standard = true/true/false/false/false, src/fieldTest = true/false/true/true/true,
-#      (S6) src/daily = true/true/true/true/true (daily: the USB auto-start user switch defaults OFF in
+#      (S6) src/product = true/true/true/true/true (daily: the USB auto-start user switch defaults OFF in
 #      RuntimePrefs via BuildConfig.DAILY_VEHICLE; checked below)
 #      (SERVER_SYNC_ALLOWED / USB_AUTO_START_ALLOWED / FIELD_VEHICLE_PATH / REMOTE_TEST_SESSION_ALLOWED /
 #      REMOTE_CONTRACT_M3), each const val. The Server needs the owner's enrollment; remote changes need
@@ -67,15 +67,15 @@ check_const_false CLAIM_RECONCILE_ENABLED app/src/main/kotlin/io/github/zawa356/
 field_syms='FieldTestArming|FieldVehicleAuthorization|FieldVehicleTransportFactory|openSsmTransportForVehicle'
 field_re="\\b($field_syms)\\b|io\\.github\\.zawa356\\.romlogger\\.field\\b"
 leaks=$(grep -rlE "$field_re" "$root/app/src" 2>/dev/null \
-  | grep -vE "^$root/app/src/(fieldTest|testFieldTest|daily|testDaily)/" || true)
+  | grep -vE "^$root/app/src/(fieldTest|testFieldTest|product)/" || true)
 other_modules=$(find "$root" -maxdepth 1 -mindepth 1 -type d ! -name app ! -name core ! -name '.*' ! -name docs ! -name gradle ! -name build -print 2>/dev/null)
 for m in $other_modules; do
   l=$(grep -rlE "$field_re" "$m" --include='*.kt' --include='*.java' --include='*.kts' 2>/dev/null || true)
   [ -z "$l" ] || leaks="$leaks"$'\n'"$l"
 done
 leaks=$(echo "$leaks" | sed '/^$/d')
-[ -z "$leaks" ] || fails+=("field path referenced outside core / app/src/fieldTest / app/src/daily: $(echo "$leaks" | rel | tr '\n' ' ')")
-refs=$(grep -rlE "$field_re" "$root/core/src" "$root/app/src/fieldTest" "$root/app/src/testFieldTest" "$root/app/src/daily" "$root/app/src/testDaily" 2>/dev/null | rel | sort | tr '\n' ' ')
+[ -z "$leaks" ] || fails+=("field path referenced outside core / app/src/fieldTest / app/src/product: $(echo "$leaks" | rel | tr '\n' ' ')")
+refs=$(grep -rlE "$field_re" "$root/core/src" "$root/app/src/fieldTest" "$root/app/src/testFieldTest" "$root/app/src/product" "$root/app/src/testDaily" 2>/dev/null | rel | sort | tr '\n' ' ')
 
 # 3 -------------------------------------------------------------------------
 check_policy() { # <file> <server> <usbauto> <field>
@@ -90,13 +90,18 @@ check_policy() { # <file> <server> <usbauto> <field>
 }
 check_policy app/src/standard/kotlin/io/github/zawa356/romlogger/variant/VariantPolicy.kt true true false false false
 check_policy app/src/fieldTest/kotlin/io/github/zawa356/romlogger/variant/VariantPolicy.kt true false true true true
-check_policy app/src/daily/kotlin/io/github/zawa356/romlogger/variant/VariantPolicy.kt true true true true true
+check_policy app/src/product/kotlin/io/github/zawa356/romlogger/variant/VariantPolicy.kt true true true true true
 vp_count=$(grep -rlE '^\s*object\s+VariantPolicy\b' "$root/app/src" 2>/dev/null | wc -l)
-[ "$vp_count" -eq 3 ] || fails+=("expected exactly 3 VariantPolicy objects (standard, fieldTest, daily), found $vp_count")
-# S6 daily: USB auto-start and GNSS upload default OFF, the daily flag is false outside the daily build type.
+[ "$vp_count" -eq 3 ] || fails+=("expected exactly 3 VariantPolicy objects (standard, fieldTest, product), found $vp_count")
+# S6 daily: USB auto-start and GNSS upload default OFF, the flag is true only in release (S7) and daily.
 gradle="$root/app/build.gradle.kts"
 grep -qE 'buildConfigField\("boolean", "DAILY_VEHICLE", "false"\)' "$gradle" || fails+=("defaultConfig DAILY_VEHICLE=false missing in app/build.gradle.kts")
-[ "$(grep -cE 'buildConfigField\("boolean", "DAILY_VEHICLE", "true"\)' "$gradle")" -eq 1 ] || fails+=("DAILY_VEHICLE=true must appear exactly once (daily build type)")
+[ "$(grep -cE 'buildConfigField\("boolean", "DAILY_VEHICLE", "true"\)' "$gradle")" -eq 2 ] || fails+=("DAILY_VEHICLE=true must appear exactly twice (release and daily build types)")
+# S7: release and daily = product path of src/product, debug = no vehicle path.
+for v in release daily; do
+  grep -qE "getByName\(\"$v\"\)\.kotlin\.srcDir\(\"src/product/kotlin\"\)" "$gradle" || fails+=("$v must compile src/product/kotlin")
+done
+grep -qE 'getByName\("debug"\)\.kotlin\.srcDir\("src/standard/kotlin"\)' "$gradle" || fails+=("debug must compile src/standard/kotlin")
 grep -qE 'RuntimePrefs\(appContext, defaultUsbAutoStart = false, defaultGnssUpload = false\)' "$root/app/src/main/kotlin/io/github/zawa356/romlogger/AppGraph.kt" \
   || fails+=("daily RuntimePrefs defaults (USB auto-start OFF, GNSS upload OFF) not found in AppGraph.kt")
 
@@ -118,7 +123,7 @@ if [ ${#missing[@]} -gt 0 ]; then
 fi
 
 # 5 -------------------------------------------------------------------------
-for d in fieldTest daily; do
+for d in fieldTest product; do
   [ -d "$root/app/src/$d" ] || continue
   bad=$(grep -rlE '\bOpenPortProbe\b|\bopenForSyntheticTest\b' "$root/app/src/$d" 2>/dev/null || true)
   [ -z "$bad" ] || fails+=("$d references the bench probe or the synthetic gate: $(echo "$bad" | rel | tr '\n' ' ')")
@@ -136,5 +141,5 @@ fi
 if [ ${#missing[@]} -gt 0 ]; then
   echo "field_gate=PASS (pre-b1: B1 sources not found; BUILD_ENABLED/CLAIM_RECONCILE_ENABLED false, VariantPolicy ok, no field reference in standard sources)"
 else
-  echo "field_gate=PASS ($stage: BUILD_ENABLED/CLAIM_RECONCILE_ENABLED false, VariantPolicy ok, field API only in core + app/src/fieldTest + app/src/daily)"
+  echo "field_gate=PASS ($stage: BUILD_ENABLED/CLAIM_RECONCILE_ENABLED false, VariantPolicy ok, field API only in core + app/src/fieldTest + app/src/product)"
 fi

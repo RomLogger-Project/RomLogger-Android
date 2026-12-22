@@ -1,9 +1,9 @@
 package io.github.zawa356.romlogger.variant
 
 /**
- * Build-variant policy of the S6 daily product candidate (build type daily only; source set
- * src/daily). The normal MainActivity/meter is the launcher; the read-only ECU path lives in
- * src/daily (DailyVehicleFeature). Rationale per constant (docs/progress/S6-C-wiring.md):
+ * Build-variant policy of the product: build types release (S7) and daily (S6 candidate), source
+ * set src/product. The normal MainActivity/meter is the launcher; the read-only ECU path lives in
+ * src/product (DailyVehicleFeature). Rationale per constant (docs/progress/S6-C-wiring.md):
  *
  * - SERVER_SYNC_ALLOWED: daily use records to the owner's enrolled Server (no Server is
  *   preconfigured; local recording works without enrollment). GNSS upload stays default OFF.
