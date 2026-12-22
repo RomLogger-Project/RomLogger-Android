@@ -85,10 +85,10 @@ class LiveDailyProductE2ETest {
             println("LIVE-DAILY records=${recs.size} ecu_obs=${obs.size} items=${ids.size} states=${recs.groupingBy { spool.stateOf(it.recordId) }.eachCount()}")
             assertTrue(obs.size >= 5 && obs.all { it.provenance == Provenance.SYNTHETIC })
             for (r in recs) assertEquals(SyncState.ACKED, spool.stateOf(r.recordId), "${r.kind} ${r.channel}")
-            val (total, recent) = admin.recent(dev)
-            println("LIVE-DAILY server_recent_total=$total")
-            assertTrue(total >= obs.size, "Server stored the observations ($total)")
-            assertTrue(recent.isNotEmpty())
+            val (status, recent) = admin.recent(dev)
+            println("LIVE-DAILY server_recent status=$status rows=${recent.size}")
+            assertEquals(200, status)
+            assertTrue(recent.size >= obs.size, "Server stored the observations (${recent.size} of ${obs.size})")
         } finally {
             session.close(); driver.close()
         }

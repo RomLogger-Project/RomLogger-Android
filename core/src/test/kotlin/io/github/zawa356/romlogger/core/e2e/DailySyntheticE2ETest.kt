@@ -75,7 +75,7 @@ import kotlin.test.assertTrue
  * SSM ECU ([FakeVehicleTransport], invented memory) -> [DailyVehicleTransportFactory] ->
  * [SsmEcuSource] -> [SessionManager] -> [SqliteSpool] (file DB) -> [SyncEngine] -> wire-v1 fake
  * Server ACK; M3 remote switches through [RemotePlanRuntime] with the daily switch ticket
- * hand-over (mirrors app/src/daily DailyVehicleFeature). Latencies are printed as
+ * hand-over (mirrors app/src/product DailyVehicleFeature). Latencies are printed as
  * `S6C_LATENCY ...` lines and recorded in docs/progress/S6-C-wiring.md.
  */
 class DailySyntheticE2ETest {

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# S4-A4: light source-level check that this build cannot send to a real vehicle by default.
+# S4-A4: light source-level check that app/src/main has no path to a real vehicle. S7: the vehicle
+# path of the product (release, daily) is src/product and is checked by check-field-gate.sh.
 # Not a proof; the S4-A1 unit tests are the primary evidence. This only catches obvious
 # regressions in CI and prints one line for the APK facts.
 #
@@ -61,10 +62,10 @@ bad=$(echo "$extra" | grep -vE "$re[^=]*=\s*false\b" | grep . || true)
 [ -z "$bad" ] || fails+=("vehicle send gate not fixed to false: $(echo "$bad" | sed "s|$root/||" | head -3 | tr '\n' ' ')")
 gate="${gate_parts[*]}"
 
-echo "check-vehicle-gate: product ECU path=UNSUPPORTED/MOCK only, probe=debug only, sensor mode=debug only"
+echo "check-vehicle-gate: app/src/main ECU path=UNSUPPORTED/MOCK only, probe=debug only, sensor mode=debug only"
 if [ ${#fails[@]} -gt 0 ]; then
   for f in "${fails[@]}"; do echo "check-vehicle-gate: FAIL $f" >&2; done
   echo "vehicle_send_gate=FAIL"
   exit 1
 fi
-echo "vehicle_send_gate=no adapter path in product app; gate constant: $gate"
+echo "vehicle_send_gate=no adapter path in app/src/main (release/daily vehicle path: src/product); gate constant: $gate"

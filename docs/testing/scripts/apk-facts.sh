@@ -12,8 +12,10 @@
 #   debug     : debuggable; signed with the AGP debug key (CN=Android Debug); debug-overrides
 #               trusts src="user" (debug only, docs/testing/s3-live-server-test.md §7)
 #   release   : NOT debuggable; network config has no debug-overrides and no src="user";
-#               no OpenPortProbeActivity (debug-only bench probe); unsigned or debug-signed
-#               only (no release signing key exists in this repository)
+#               no OpenPortProbeActivity (debug-only bench probe); package
+#               io.github.zawa356.romlogger. Signing: with EXPECT_CERT_SHA256 (release workflow)
+#               exactly that certificate; otherwise unsigned or the CI throwaway key (CI runs
+#               never hold the release key)
 #   baseline  : like debug (old version for the in-job update test)
 #   field     : S4-B fieldTest candidate. Package io.github.zawa356.romlogger.fieldtest,
 #               versionName *-fieldtest, signed with the AGP debug key, network config has no
@@ -74,7 +76,7 @@ nsc_system_ca=false; echo "$NSC" | grep -Eq 'A: src="?system' && nsc_system_ca=t
 nsc_base_cleartext=$(echo "$NSC" | awk '/E: base-config/{f=1;next} f&&/cleartextTrafficPermitted/{sub(/.*=/,"");print;exit} f&&/E: /{exit}')
 nsc_domains=$(echo "$NSC" | sed -n 's/^ *T: "\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' | tr '\n' ' ')
 
-# Signing: v1/v2/v3 schemes and the certificate (never a release key in CI).
+# Signing: v1/v2/v3 schemes and the certificate.
 schemes=$(echo "$SIGN" | sed -n 's/^Verified using \(v[0-9.]*\) scheme.*: true$/\1/p' | tr '\n' ' ')
 cert_dn=$(echo "$SIGN" | grep -i -m1 "certificate DN:" | sed 's/.*certificate DN: *//I')
 cert_sha=$(echo "$SIGN" | grep -i -m1 "certificate SHA-256 digest:" | sed 's/.*digest: *//I')
@@ -82,8 +84,12 @@ if [ $SIGN_RC -ne 0 ]; then
   if echo "$SIGN" | grep -qiE "no (jar )?signatures|missing meta-inf|does not verify"; then sign_kind="unsigned"; else sign_kind="unverifiable"; fi
 elif echo "$cert_dn" | grep -q "CN=Android Debug"; then
   sign_kind="debug (AGP debug keystore of the CI runner, throwaway)"
+elif echo "$cert_dn" | grep -q "CN=RomLogger CI throwaway"; then
+  sign_kind="throwaway (generated in this CI job, update test only)"
+elif [ -n "${EXPECT_CERT_SHA256:-}" ] && [ "$cert_sha" = "$EXPECT_CERT_SHA256" ]; then
+  sign_kind="release key (matches docs/release/signing-cert-sha256.txt)"
 else
-  sign_kind="OTHER (unexpected in CI)"
+  sign_kind="OTHER (unexpected)"
 fi
 size=$(stat -c %s "$APK")
 sha=$(sha256sum "$APK" | cut -d' ' -f1)
@@ -114,7 +120,20 @@ case "$VARIANT" in
     [ "$nsc_debug_overrides" = false ] || fail "release APK network config contains debug-overrides"
     [ "$nsc_user_ca" = false ] || fail "release APK trusts user CAs"
     [ "$probe" = false ] || fail "release APK contains the debug-only OpenPortProbeActivity"
-    case "$sign_kind" in unsigned|debug*) ;; *) fail "release APK in CI must be unsigned or debug-signed (got: $sign_kind)";; esac
+    case "$vname" in *-updatetest) [ -z "${EXPECT_CERT_SHA256:-}" ] || fail "update-test build must never be signed for release";;
+      *) echo "$vname" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || fail "release versionName must be X.Y.Z (got: $vname)";; esac
+    # Permission set reviewed for v0.1.0 (app manifest + WorkManager). A new one must be added here on purpose.
+    for perm in $perms; do case "$perm" in
+      INTERNET|ACCESS_NETWORK_STATE|CHANGE_NETWORK_STATE|ACCESS_FINE_LOCATION|ACCESS_COARSE_LOCATION|FOREGROUND_SERVICE) ;;
+      FOREGROUND_SERVICE_CONNECTED_DEVICE|FOREGROUND_SERVICE_LOCATION|POST_NOTIFICATIONS|HIGH_SAMPLING_RATE_SENSORS) ;;
+      WAKE_LOCK|RECEIVE_BOOT_COMPLETED|"$pkg".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION) ;;
+      *) fail "release APK requests an unreviewed permission: $perm";; esac; done
+    [ "$pkg" = io.github.zawa356.romlogger ] || fail "release APK package must be io.github.zawa356.romlogger (got: $pkg)"
+    if [ -n "${EXPECT_CERT_SHA256:-}" ]; then
+      case "$sign_kind" in "release key"*) ;; *) fail "release APK is not signed with the expected release certificate (got: $sign_kind)";; esac
+    else
+      case "$sign_kind" in unsigned|throwaway*) ;; *) fail "release APK in CI must be unsigned or throwaway-signed (got: $sign_kind)";; esac
+    fi
     ;;
   daily)
     [ "$pkg" = io.github.zawa356.romlogger.daily ] || fail "daily APK package must be io.github.zawa356.romlogger.daily (got: $pkg)"
@@ -155,11 +174,13 @@ esac
   [ -n "${field_note:-}" ] && echo "Note: $field_note"
   if [ ${#FAILS[@]} -eq 0 ]; then echo "Policy: **PASS**"; else echo "Policy: **FAIL**"; for f in "${FAILS[@]}"; do echo "- $f"; done; fi
   echo
+  if [ -n "${EXPECT_CERT_SHA256:-}" ]; then echo "Notes: signed release APK; install and update rules: docs/release/README.md."; else
   echo "Notes: CI builds are synthetic test builds, not releases. Debug APKs are signed with the CI"
   echo "runner's throwaway debug key: another run may use a different key, so \`adb install -r\` of a"
   echo "later artifact over an earlier one can fail with INSTALL_FAILED_UPDATE_INCOMPATIBLE, and"
-  echo "uninstalling first deletes local data including unsent (un-ACKed) records. No release"
-  echo "signing key exists in this repository; the release APK (if any) is unsigned."
+  echo "uninstalling first deletes local data including unsent (un-ACKed) records. The release"
+  echo "signing key is never available to these runs; the release APK is unsigned or throwaway-signed."
+  fi
 } > "$MD"
 cat "$MD"
 [ ${#FAILS[@]} -eq 0 ]

@@ -70,7 +70,7 @@ for v in debug release; do
   if [ "$n_all" -eq 0 ]; then rec "${v}_dex_readable" FAIL "no classes read by dexdump"
   elif [ "$n_field" -eq 0 ]; then rec "${v}_no_field_classes" PASS "0 of $n_all classes under io/github/zawa356/romlogger/field/"
   else rec "${v}_no_field_classes" FAIL "$n_field field classes: $(echo "$cls" | grep '^Lio/github/zawa356/romlogger/field/' | head -5 | tr '\n' ' ')"; fi
-  rec "${v}_core_field_classes" INFO "$n_core_field core/vehicle/field classes (core library, unreachable without app/src/fieldTest)"
+  rec "${v}_core_field_classes" INFO "$n_core_field core/vehicle/field classes (core library, reachable only from app/src/fieldTest and app/src/product)"
   if echo "$m" | grep -q 'FieldTestActivity'; then rec "${v}_no_field_activity" FAIL "manifest declares FieldTestActivity"
   else rec "${v}_no_field_activity" PASS "manifest has no FieldTestActivity"; fi
   p=$(pkg_of "$b"); vn=$(vname_of "$b")

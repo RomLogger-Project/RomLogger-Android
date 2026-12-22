@@ -22,8 +22,8 @@ set -u
 BASE=${1:?baseline apk or -}
 CAND=${2:?candidate apk}
 OUT=${3:?out dir}
-PKG=io.github.zawa356.romlogger
-ACT=$PKG/.MainActivity
+PKG=io.github.zawa356.romlogger.debug  # S7: the debug build has its own ID
+ACT=$PKG/io.github.zawa356.romlogger.MainActivity
 mkdir -p "$OUT"
 RESULTS="$OUT/results.tsv"
 : > "$RESULTS"

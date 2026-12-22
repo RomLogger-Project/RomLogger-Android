@@ -12,6 +12,7 @@
 - [2026-12-21_S4_cloud_preflight.md](2026-12-21_S4_cloud_preflight.md) — Sprint 4 前半: 実機操作なしの先行開発、隔離合成検証、受入候補APKと後半手順。
 
 - [2026-12-21_S6_product_logger_overnight.md](2026-12-21_S6_product_logger_overnight.md) — Sprint 6 日常利用向けロガー完成候補（実機延期中の夜間並列開発、#64）。
+- [2026-12-22_S7_release_readiness.md](2026-12-22_S7_release_readiness.md) — Sprint 7 正式release APK、Ubuntu Lab署名鍵保管、GitHub Releases準備（#67）。
 
 - ファイル名: YYYY-MM-DD_<段階>_<作業>.md
 - 各指示書に対象Issue、基準・前提、作業範囲、非対象、受入条件、具体的な終了条件、試験と報告方法を明記する。

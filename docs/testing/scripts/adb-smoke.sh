@@ -19,8 +19,8 @@ set -u
 
 APK=${1:?apk path}
 OUT=${2:?output dir}
-PKG=io.github.zawa356.romlogger
-ACT=$PKG/.MainActivity
+PKG=io.github.zawa356.romlogger.debug  # S7: the debug build has its own ID
+ACT=$PKG/io.github.zawa356.romlogger.MainActivity
 LOG_SECS=${SMOKE_LOG_SECS:-15}
 REINSTALL=${SMOKE_REINSTALL:-1}
 mkdir -p "$OUT"

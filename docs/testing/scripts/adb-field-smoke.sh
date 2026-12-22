@@ -28,7 +28,7 @@ set -u
 FIELD_APK=${1:?field apk}
 STD_APK=${2:?standard debug apk}
 OUT=${3:?out dir}
-STD_PKG=io.github.zawa356.romlogger
+STD_PKG=io.github.zawa356.romlogger.debug  # S7: the debug build has its own ID
 FIELD_PKG=io.github.zawa356.romlogger.fieldtest
 FIELD_ACT=$FIELD_PKG/io.github.zawa356.romlogger.field.FieldTestActivity
 BANNER="実車試験版（読み取り専用・実車未検証）"
@@ -41,7 +41,7 @@ RESULTS="$OUT/results.tsv"
 : > "$RESULTS"
 SHOT=0
 PKG=$STD_PKG
-ACT=$STD_PKG/.MainActivity
+ACT=$STD_PKG/io.github.zawa356.romlogger.MainActivity
 # shellcheck source=docs/testing/scripts/adb-ui-lib.sh
 . "$(dirname "$0")/adb-ui-lib.sh"
 
@@ -127,7 +127,7 @@ if adb install "$STD_APK" > "$OUT/install-standard.txt" 2>&1; then
 else
   record standard_install FAIL "$(tail -1 "$OUT/install-standard.txt")"
 fi
-PKG=$STD_PKG; ACT=$STD_PKG/.MainActivity
+PKG=$STD_PKG; ACT=$STD_PKG/io.github.zawa356.romlogger.MainActivity
 if launch 40; then record standard_launch PASS "meter shown"; else record standard_launch FAIL "meter not shown"; fi
 screenshot standard-before
 adb shell am force-stop $STD_PKG
@@ -188,7 +188,7 @@ fi
 record vehicle NOT_RUN "real vehicle / OpenPort / USB are out of scope for CI (emulator has no USB device)"
 
 # --- 4. standard app again ----------------------------------------------------------
-PKG=$STD_PKG; ACT=$STD_PKG/.MainActivity
+PKG=$STD_PKG; ACT=$STD_PKG/io.github.zawa356.romlogger.MainActivity
 if launch 40; then record standard_relaunch PASS "standard meter still launches"; else record standard_relaunch FAIL "standard meter not shown"; fi
 if marker_present; then record standard_data_after_field PASS "marker still present after field app use"
 else record standard_data_after_field FAIL "marker lost"; fi

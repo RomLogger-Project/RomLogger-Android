@@ -57,10 +57,10 @@ jobs:
         run: ./gradlew --no-daemon :app:lintDebug
       - name: Assemble debug APK
         run: ./gradlew --no-daemon :app:assembleDebug
-      - name: Assemble release APK (unsigned; no release signing key exists)
+      - name: Assemble release APK (S7 product, unsigned; the release key is never available here)
         run: ./gradlew --no-daemon :app:assembleRelease
       # S6: daily product candidate (build type daily, applicationId ...romlogger.daily). Debug-signed
-      # with this run's throwaway key; read-only SSM vehicle path in src/daily only.
+      # with this run's throwaway key; read-only SSM vehicle path in src/product.
       - name: Lint + assemble daily candidate APK (S6, applicationId ...romlogger.daily)
         env:
           ROMLOGGER_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -119,6 +119,10 @@ jobs:
         run: |
           git fetch --no-tags --depth=1 origin "$BASELINE_SHA"
           git worktree add --detach "$RUNNER_TEMP/baseline" FETCH_HEAD
+          # S7: debug moved to ...romlogger.debug; give the old version the same ID so that this
+          # still tests the in-place schema/settings migration of the old data.
+          sed -i 's/^        debug {$/        debug {\n            applicationIdSuffix = ".debug"/' "$RUNNER_TEMP/baseline/app/build.gradle.kts"
+          grep -q 'applicationIdSuffix = ".debug"' "$RUNNER_TEMP/baseline/app/build.gradle.kts"
           (cd "$RUNNER_TEMP/baseline" && ./gradlew --no-daemon :app:assembleDebug)
           mkdir -p baseline-apk
           cp "$RUNNER_TEMP"/baseline/app/build/outputs/apk/debug/*.apk baseline-apk/romlogger-baseline-${BASELINE_SHA:0:7}-debug.apk
@@ -179,6 +183,42 @@ jobs:
         with:
           name: romlogger-release-unsigned-${{ github.sha }}
           path: app/build/outputs/apk/release/
+          retention-days: 14
+      # S7-D: the release variant signed with throwaway keys of this job, as "v1", "v2" (versionCode+1)
+      # and "v2 with another key", for the in-place update test. Uses the same scripts as the release.
+      - name: Release update-test APKs (throwaway keys, not releases)
+        env:
+          ROMLOGGER_KEY_CN: RomLogger CI throwaway
+          ROMLOGGER_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          FACTS_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          v1="$RUNNER_TEMP/v1-unsigned.apk"
+          v2="$RUNNER_TEMP/v2-unsigned.apk"
+          cp app/build/outputs/apk/release/app-release-unsigned.apk "$v1"
+          ./gradlew --no-daemon :app:assembleRelease -Promlogger.updateTestBuild=true
+          cp app/build/outputs/apk/release/app-release-unsigned.apk "$v2"
+          mkdir -p release-test release-facts
+          sign() { # <key> <in> <out>
+            local k="$RUNNER_TEMP/throwaway-$1"
+            [ -d "$k" ] || scripts/release/generate-signing-key.sh "$k"
+            scripts/release/verify-signing-key.sh "$k/romlogger-release.jks" "$k/credentials/keystore-password.txt" "$(cat "$k/signing-cert-sha256.txt")"
+            scripts/release/sign-apk.sh "$2" "release-test/$3" "$k/romlogger-release.jks" "$k/credentials/keystore-password.txt" "$(cat "$k/signing-cert-sha256.txt")"
+          }
+          sign a "$v1" romlogger-release-v1-TESTSIGNED.apk
+          sign a "$v2" romlogger-release-v2-TESTSIGNED.apk
+          sign b "$v2" romlogger-release-v2-otherkey-TESTSIGNED.apk
+          rm -rf "$RUNNER_TEMP"/throwaway-*
+          rc=0
+          for v in v1 v2; do
+            docs/testing/scripts/apk-facts.sh "release-test/romlogger-release-$v-TESTSIGNED.apk" release "release-facts/$v" || rc=1
+          done
+          cat release-facts/*/apk-facts-release.md >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+      - name: Upload release update-test APKs (throwaway-signed, test only)
+        uses: actions/upload-artifact@v4
+        with:
+          name: romlogger-release-testsigned-${{ github.sha }}
+          path: release-test/
           retention-days: 14
       - name: Upload reports
         if: always()
@@ -332,14 +372,15 @@ jobs:
           retention-days: 14
 
   daily-emulator-smoke:
-    # S6: daily candidate on the API 33 X10-like emulator. Synthetic SSM only (no OpenPort attached).
+    # S6/S7: daily candidate and release variant on the API 33 X10-like emulator. Synthetic SSM only
+    # (no OpenPort attached).
     # API 33 emulator smoke test of the exact debug APK uploaded by `build`.
     # Synthetic MOCK data only: no vehicle, ECU, server, home network, secrets or signing keys.
     # Missing KVM or an emulator that does not boot in time is reported as NOT RUN
     # (job stays green with a warning); a failed smoke step fails the job.
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 60
     env:
       API: ${{ github.event.inputs.emulator_api || '33' }}
       BOOT_TIMEOUT_S: "600"
@@ -352,6 +393,11 @@ jobs:
         with:
           name: romlogger-daily-apk-${{ github.sha }}
           path: daily-apk
+      - name: Download release update-test APKs from build
+        uses: actions/download-artifact@v4
+        with:
+          name: romlogger-release-testsigned-${{ github.sha }}
+          path: release-apk
       - name: Check KVM
         id: kvm
         run: |
@@ -432,6 +478,37 @@ jobs:
           { echo "- daily apk: $(basename "$APK"), sha256: $(sha256sum "$APK" | cut -d' ' -f1)"; echo; cat daily-smoke-out/summary.md 2>/dev/null || echo "no summary"; } >> "$GITHUB_STEP_SUMMARY"
           cat daily-smoke-out/results.tsv 2>/dev/null || true
           exit $rc
+      # S7-D: the same product UI as the release variant (non-debuggable, final applicationId), then
+      # the in-place update with un-ACKed data. Runs even when the daily smoke failed.
+      - name: Release smoke (throwaway-signed release variant)
+        if: ${{ !cancelled() && steps.boot.outputs.ok == 'true' }}
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          rc=0
+          SMOKE_PKG=io.github.zawa356.romlogger bash docs/testing/scripts/adb-daily-smoke.sh \
+            release-apk/romlogger-release-v1-TESTSIGNED.apk release-smoke-out || rc=$?
+          cat release-smoke-out/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+          exit $rc
+      - name: Release in-place update (un-ACKed records, registration, settings, definition)
+        if: ${{ !cancelled() && steps.boot.outputs.ok == 'true' }}
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          rc=0
+          bash docs/testing/scripts/adb-release-update.sh release-apk/romlogger-release-v1-TESTSIGNED.apk \
+            release-apk/romlogger-release-v2-TESTSIGNED.apk release-apk/romlogger-release-v2-otherkey-TESTSIGNED.apk \
+            release-update-out || rc=$?
+          cat release-update-out/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+          exit $rc
+      - name: Upload release smoke results (synthetic screenshots and logs)
+        if: always() && steps.kvm.outputs.available == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-emulator-smoke-api${{ env.API }}-${{ github.sha }}
+          path: |
+            release-smoke-out/
+            release-update-out/
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Upload daily smoke results (synthetic screenshots and logs)
         if: always() && steps.kvm.outputs.available == 'true'
         uses: actions/upload-artifact@v4

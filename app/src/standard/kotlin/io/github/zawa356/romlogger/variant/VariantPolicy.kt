@@ -1,7 +1,7 @@
 package io.github.zawa356.romlogger.variant
 
 /**
- * Build-variant policy of the standard app (debug and release; source set src/standard).
+ * Build-variant policy of the standard debug app (source set src/standard; S7: release uses src/product).
  * The fieldTest build type compiles src/fieldTest/.../VariantPolicy.kt instead.
  * Standard builds never contain the field vehicle path (S4-B, docs/vehicle/s4b-field-test-design.md).
  */

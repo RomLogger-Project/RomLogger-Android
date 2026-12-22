@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# S6-D: ADB smoke of the daily product candidate (build type daily, ...romlogger.daily).
+# S6-D: ADB smoke of the product UI (build type daily, or release with SMOKE_PKG below).
 #
 # Drives the normal meter/settings UI through uiautomator + input tap (same helpers as the
 # lifecycle test). Synthetic only: no OpenPort is attached, so the real-vehicle mode must refuse
@@ -7,12 +7,13 @@
 # fed by the in-process SYNTHETIC SSM ECU and the bundled self-made synthetic definition. No
 # vehicle, ECU, server, home network or secrets.
 #
-# Usage: adb-daily-smoke.sh <daily.apk> <out_dir>
+# Usage: adb-daily-smoke.sh <apk> <out_dir>
+#   SMOKE_PKG  applicationId (default io.github.zawa356.romlogger.daily; S7 release: io.github.zawa356.romlogger)
 # Result: <out_dir>/results.tsv + summary.md; exit 1 when a step FAILed.
 set -u
 APK=${1:?apk}
 OUT=${2:?out dir}
-PKG=io.github.zawa356.romlogger.daily
+PKG=${SMOKE_PKG:-io.github.zawa356.romlogger.daily}
 ACT=$PKG/io.github.zawa356.romlogger.MainActivity
 mkdir -p "$OUT"
 RESULTS="$OUT/results.tsv"
@@ -120,7 +121,7 @@ adb logcat -d 2>/dev/null | grep -E "RomLogger|MeasurementService|AndroidRuntime
 
 fails=$(awk -F'\t' '$2=="FAIL"' "$RESULTS" | wc -l)
 {
-  echo "### daily candidate smoke (synthetic SSM, no vehicle)"
+  echo "### $PKG smoke (synthetic SSM, no vehicle)"
   echo
   echo "| step | result | detail |"; echo "| --- | --- | --- |"
   awk -F'\t' '{printf "| %s | %s | %s |\n", $1, $2, $3}' "$RESULTS"
