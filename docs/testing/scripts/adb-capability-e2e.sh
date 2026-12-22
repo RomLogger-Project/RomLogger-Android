@@ -4,7 +4,7 @@
 #   empty Server -> app: synthetic definition, pairing code -> the app itself registers what it can
 #   measure -> run -> the AI's Server functions list the items and request a change -> the app applies
 #   it in the same run -> the Server reports every requested item as observed -> app restart: nothing
-#   is sent twice.
+#   is sent twice -> a definition registered on the Server reaches the app without a tap on it.
 #
 # Nothing here writes a capability snapshot; the Server DB is only read (counts, IDs) and changed
 # through the Server's own CLI and measurement functions. The run is fed by the app's in-process
@@ -163,6 +163,31 @@ adb shell am force-stop "$PKG"; sleep 2
 launch 40 || abort relaunch "meter not shown"
 sleep 30
 check no_resend "$n" "$(snapshots)" "snapshots after an app restart"
+# --- 5. definition registered on the Server: taken by the restarted app, nothing tapped for it ---------
+if [ ! -e "$STATE/server/product_v1/logger_definition.py" ]; then
+  record server_definition NOT_RUN "this Server has no definition delivery"
+else
+  # Self-made: the bundled demo definition with a comment, so that it is another file than the bundled one.
+  { cat "$HERE/../../../core/src/main/resources/io/github/zawa356/romlogger/core/vehicle/product/synthetic_product_definition.xml"
+    echo "<!-- registered on the Server -->"; } > "$WORK/registered.xml"
+  SHA=$(sha256sum "$WORK/registered.xml" | cut -d' ' -f1)
+  tap_text exact "設定" 15 && set_debug_mode false || abort server_definition "debug mode not switched off"
+  slow_find prefix "定義: 未読込" >/dev/null || abort server_definition "the demo definition is still in use without debug mode"
+  bash "$STATE/admin.sh" product_v1.logger_definition register --vehicle-id "$VEHICLE" --file "$WORK/registered.xml" --label e2e-registered.xml > "$OUT/register.json" ||
+    abort server_definition "Server CLI refused: $(cat "$OUT/register.json")"
+  check registered_sha "$SHA" "$(json_get sha256 < "$OUT/register.json")" "the Server kept the bytes"
+  adb shell am force-stop "$PKG"; sleep 2
+  launch 40 || abort server_definition "meter not shown"
+  reported() { sql "SELECT 1 FROM v1_capability_snapshots WHERE device_id='$DEVICE' AND definition_fingerprint='$SHA' LIMIT 1"; }
+  wait_until 90 reported >/dev/null || abort server_definition "the app did not report the registered definition within 90 s"
+  record server_definition PASS "the app took it after a restart and reports its fingerprint"
+  tap_text exact "設定" 15
+  slow_find exact "定義: e2e-registered.xml" >/dev/null || abort server_definition_ui "file name not shown"
+  slow_find exact "Serverに登録された定義XMLを使用中" >/dev/null || abort server_definition_ui "state not shown"
+  record server_definition_ui PASS "file name and state shown in the settings"
+  screenshot server-definition
+fi
+
 c=$(crash_count)
 check no_crash 0 "${c:-0}" "crashes of $PKG"
 finish

@@ -30,5 +30,5 @@
 | 項目 | 結果 |
 | --- | --- |
 | 取り込み・置き換え・手動優先・記録中・切断・破損・拒否・認証・再試行（`ServerDefinitionSyncTest`、模擬 Server） | PASS（2026-12-22） |
-| 本物の Server との結合（隔離環境） | NOT RUN（Server の実装待ち） |
+| 本物の Server との結合（隔離環境、`LiveDefinitionDeliveryE2ETest` とエミュレーターの `adb-capability-e2e.sh` 手順5） | NOT RUN（Server の実装待ち。用意済みで、`android.yml` の Server SHA を上げると動く） |
 | 実機（ubuntu-adb）・X10・本番 Server | NOT RUN |
