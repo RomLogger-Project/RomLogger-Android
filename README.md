@@ -33,5 +33,6 @@ RomLogger のAndroid車載クライアント用リポジトリ。車両の読み
 - [ロードマップ](docs/roadmap.md) — 工程と受入
 - [開発指示書](docs/instructions/README.md) — 個別作業の正本
 - [インストール・更新・リリース](docs/release/README.md)、[署名鍵](docs/release/signing-key.md)
+- [トラブルの記録](docs/troubleshooting/2026-12-22_rc1-vehicle-check.md) — rc.1 の実車確認で起きた症状・原因・調べ方
 
 公開リポジトリ。実車の識別情報、位置履歴、認証秘密、非公開ログは格納しない。ライセンスを決定するまで、外部OSSのソース取り込み・再配布を行わない。
