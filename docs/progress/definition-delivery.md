@@ -30,5 +30,8 @@
 | 項目 | 結果 |
 | --- | --- |
 | 取り込み・置き換え・手動優先・記録中・切断・破損・拒否・認証・再試行（`ServerDefinitionSyncTest`、模擬 Server） | PASS（2026-12-22） |
-| 本物の Server との結合（隔離環境、`LiveDefinitionDeliveryE2ETest` とエミュレーターの `adb-capability-e2e.sh` 手順5） | NOT RUN（Server の実装待ち。用意済みで、`android.yml` の Server SHA を上げると動く） |
+| 本物の Server（`ca7ac48`、使い捨て環境）との結合：登録・取り込み・全バイト一致・置き換え・再ペアリング・別車両・削除・失効（`LiveDefinitionDeliveryE2ETest`） | PASS（2026-12-22） |
+| 同じ Server での既存の結合試験（同期・計測変更 M3・能力情報・表示 S12・センサー） | PASS（2026-12-22） |
+| 未対応の Server（`035fa7a`）：404 を「未対応」と判定し、取り込みを行わない | 確認済み（2026-12-22）。「定義XMLを選択」は Server と無関係に動く |
+| エミュレーターのアプリと本物の Server（`adb-capability-e2e.sh` 手順5） | CI（`android.yml` の Server を `ca7ac48` に固定） |
 | 実機（ubuntu-adb）・X10・本番 Server | NOT RUN |
