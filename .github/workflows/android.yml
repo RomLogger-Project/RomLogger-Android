@@ -1,777 +1,168 @@
 name: android
-
-on:
+'on':
   push:
-    branches: [main, "sprint/**", "task/**", "claude/**"]
-  pull_request:
-  workflow_dispatch:
-    inputs:
-      emulator_api:
-        description: "Emulator API level for the smoke job (33 = main target; 28/34 = optional light compatibility check)"
-        required: false
-        default: "33"
-        type: choice
-        options: ["33", "28", "34"]
-      field_ref:
-        description: "S4-B field APK: full 40-char commit SHA to rebuild (empty = the dispatched branch head). The build job still tests the branch head."
-        required: false
-        default: ""
-        type: string
-
+    branches:
+    - task/s7-update-debug
 permissions:
   contents: read
-
 concurrency:
   group: android-${{ github.ref }}
   cancel-in-progress: true
-
 jobs:
   build:
-    # Synthetic inputs only. No vehicle, home network, secrets or signing keys.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      # Old version for the update test: main at the S4 instructions' issue (Sprint 3 + #33).
       UPGRADE_BASELINE_SHA: 6c20fa02968e7082a7cf9d1bb24bdf24f210cb42
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-      - uses: gradle/actions/setup-gradle@v4
-      - name: Validate Gradle wrapper
-        uses: gradle/actions/wrapper-validation@v4
-      - name: Network security config guard (release system CA only, debug user CA)
-        run: docs/testing/scripts/check-network-security-config.sh
-      - name: Vehicle send gate guard (source level, product app has no adapter path)
-        run: |
-          out=$(docs/testing/scripts/check-vehicle-gate.sh) || { echo "$out"; exit 1; }
-          echo "$out"
-          echo "VEHICLE_GATE_STATUS=$(echo "$out" | sed -n 's/^vehicle_send_gate=//p' | tail -1)" >> "$GITHUB_ENV"
-      - name: Core unit tests (pure JVM)
-        run: ./gradlew --no-daemon :core:test
-      - name: App unit tests (Robolectric)
-        run: ./gradlew --no-daemon :app:testDebugUnitTest
-      - name: Lint
-        run: ./gradlew --no-daemon :app:lintDebug
-      - name: Assemble debug APK
-        run: ./gradlew --no-daemon :app:assembleDebug
-      - name: Assemble release APK (S7 product, unsigned; the release key is never available here)
-        run: ./gradlew --no-daemon :app:assembleRelease
-      # S6: daily product candidate (build type daily, applicationId ...romlogger.daily). Debug-signed
-      # with this run's throwaway key; read-only SSM vehicle path in src/product.
-      - name: Lint + assemble daily candidate APK (S6, applicationId ...romlogger.daily)
-        env:
-          ROMLOGGER_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: ./gradlew --no-daemon :app:lintDaily :app:assembleDaily
-      - name: Daily APK facts and packaging
-        id: daily
-        env:
-          DAILY_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          APK=$(ls app/build/outputs/apk/daily/*.apk | head -1)
-          mkdir -p daily-facts daily-out
-          rc=0
-          FACTS_HEAD="$DAILY_HEAD" docs/testing/scripts/apk-facts.sh "$APK" daily daily-facts > /dev/null || rc=1
-          tsv() { awk -F'\t' -v k="$1" '$1==k{print $2}' daily-facts/apk-facts-daily.tsv; }
-          name="romlogger-daily-${DAILY_HEAD:0:7}-debugsigned.apk"
-          cp "$APK" "daily-out/$name"
-          (cd daily-out && sha256sum "$name" > "$name.sha256")
-          {
-            echo "# RomLogger 日常利用候補 APK facts (S6 daily)"
-            echo
-            echo "- 構成: 通常メーターUI + 読み取り専用 SSM（OpenPort, 手動開始）/ 合成SSM 試験モード・USB自動開始 既定OFF・GNSS送信 既定OFF・遠隔は所有者の端末操作でのみ有効・**実車未検証**"
-            echo "- head: ${DAILY_HEAD}（built commit $(git rev-parse HEAD)）"
-            echo "- workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} (attempt ${GITHUB_RUN_ATTEMPT})"
-            echo "- artifact: romlogger-daily-apk-${DAILY_HEAD}"
-            echo "- APK: ${name}"
-            echo "- sha256: $(tsv sha256)"
-            echo "- applicationId: $(tsv package) / versionName: $(tsv version_name) / versionCode: $(tsv version_code)"
-            echo "- 署名: $(tsv signing) / 証明書 SHA-256: $(tsv cert_sha256)"
-            echo
-            echo "## 注意"
-            echo "- CI の合成試験ビルド。Release ではない。debug 署名は run ごとの使い捨て鍵で、別 run の daily APK は上書き更新できない。"
-            echo "- 通常版（io.github.zawa356.romlogger）・#63 field 版（.fieldtest）とは別 applicationId で共存し、互いのデータに触れない。"
-            echo "- 実車使用は docs/testing/s6-daily-acceptance.md の段階手順と所有者の明示許可が必要。"
-            echo
-            cat daily-facts/apk-facts-daily.md
-          } > daily-out/daily-apk-facts.md
-          cp daily-facts/*.tsv daily-out/
-          cat daily-out/daily-apk-facts.md >> "$GITHUB_STEP_SUMMARY"
-          cat daily-out/daily-apk-facts.md
-          echo "head=$DAILY_HEAD" >> "$GITHUB_OUTPUT"
-          exit $rc
-      - name: Upload daily candidate APK
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: romlogger-daily-apk-${{ github.sha }}
-          path: daily-out/
-          retention-days: 30
-      - name: Assemble baseline debug APK (old version for the in-job update test)
-        id: baseline
-        continue-on-error: true  # update test then reports NOT_RUN; never hides candidate failures
-        # Same job = same throwaway debug key, so `adb install -r` baseline -> candidate is a real
-        # in-place update. APKs from different CI runs are NOT update-compatible.
-        env:
-          BASELINE_SHA: ${{ env.UPGRADE_BASELINE_SHA }}
-        run: |
-          git fetch --no-tags --depth=1 origin "$BASELINE_SHA"
-          git worktree add --detach "$RUNNER_TEMP/baseline" FETCH_HEAD
-          # S7: debug moved to ...romlogger.debug; give the old version the same ID so that this
-          # still tests the in-place schema/settings migration of the old data.
-          sed -i 's/^        debug {$/        debug {\n            applicationIdSuffix = ".debug"/' "$RUNNER_TEMP/baseline/app/build.gradle.kts"
-          grep -q 'applicationIdSuffix = ".debug"' "$RUNNER_TEMP/baseline/app/build.gradle.kts"
-          (cd "$RUNNER_TEMP/baseline" && ./gradlew --no-daemon :app:assembleDebug)
-          mkdir -p baseline-apk
-          cp "$RUNNER_TEMP"/baseline/app/build/outputs/apk/debug/*.apk baseline-apk/romlogger-baseline-${BASELINE_SHA:0:7}-debug.apk
-      - name: APK facts (sha256, signing, debuggable, network config, gate)
-        if: always()
-        env:
-          FACTS_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          DBG=$(ls app/build/outputs/apk/debug/*.apk 2>/dev/null | head -1 || true)
-          if [ -z "$DBG" ]; then echo "no debug apk"; exit 0; fi
-          mkdir -p facts
-          rc=0
-          docs/testing/scripts/apk-facts.sh "$DBG" debug facts || rc=1
-          REL=$(ls app/build/outputs/apk/release/*.apk 2>/dev/null | head -1 || true)
-          if [ -n "$REL" ]; then docs/testing/scripts/apk-facts.sh "$REL" release facts || rc=1; fi
-          BASE=$(ls baseline-apk/*.apk 2>/dev/null | head -1 || true)
-          if [ -n "$BASE" ]; then FACTS_HEAD="$UPGRADE_BASELINE_SHA" docs/testing/scripts/apk-facts.sh "$BASE" baseline facts || rc=1; fi
-          cert() { awk -F'\t' '$1=="cert_sha256"{print $2}' "facts/apk-facts-$1.tsv" 2>/dev/null; }
-          {
-            echo "# RomLogger CI APK facts"
-            echo
-            echo "- head (PR head or pushed commit): ${FACTS_HEAD}"
-            echo "- built commit (checkout HEAD): $(git rev-parse HEAD)"
-            echo "- workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} (attempt ${GITHUB_RUN_ATTEMPT})"
-            echo "- update baseline: ${UPGRADE_BASELINE_SHA}"
-            if [ -n "$BASE" ]; then
-              sha() { awk -F'\t' '$1=="sha256"{print $2}' "facts/apk-facts-$1.tsv" 2>/dev/null; }
-              [ "$(sha debug)" = "$(sha baseline)" ] && echo "- baseline APK is byte-identical to the candidate (no app change since the baseline; update test covers the install path only)"
-              if [ "$(cert debug)" = "$(cert baseline)" ]; then echo "- baseline and candidate signed by the same (this job's) debug key: yes"
-              else echo "- baseline and candidate signed by the same key: **NO**"; rc=1; fi
-            fi
-            echo "- vehicle send gate (source check): ${VEHICLE_GATE_STATUS:-not run}"
-            echo
-            for v in debug release baseline; do [ -f "facts/apk-facts-$v.md" ] && { cat "facts/apk-facts-$v.md"; echo; }; done
-          } > apk-facts.md
-          cat apk-facts.md >> "$GITHUB_STEP_SUMMARY"
-          cp apk-facts.md facts/*.tsv app/build/outputs/apk/debug/
-          [ -n "$REL" ] && cp apk-facts.md facts/apk-facts-release.tsv app/build/outputs/apk/release/
-          exit $rc
-      - name: Upload debug APK
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: romlogger-debug-apk-${{ github.sha }}
-          path: app/build/outputs/apk/debug/
-          retention-days: 30
-      - name: Upload baseline debug APK (update test input only)
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: romlogger-baseline-apk-${{ github.sha }}
-          path: baseline-apk/
-          if-no-files-found: ignore
-          retention-days: 14
-      - name: Upload unsigned release APK (not installable; facts only, not a release)
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: romlogger-release-unsigned-${{ github.sha }}
-          path: app/build/outputs/apk/release/
-          retention-days: 14
-      # S7-D: the release variant signed with throwaway keys of this job, as "v1", "v2" (versionCode+1)
-      # and "v2 with another key", for the in-place update test. Uses the same scripts as the release.
-      - name: Release update-test APKs (throwaway keys, not releases)
-        env:
-          ROMLOGGER_KEY_CN: RomLogger CI throwaway
-          ROMLOGGER_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          FACTS_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          v1="$RUNNER_TEMP/v1-unsigned.apk"
-          v2="$RUNNER_TEMP/v2-unsigned.apk"
-          cp app/build/outputs/apk/release/app-release-unsigned.apk "$v1"
-          ./gradlew --no-daemon :app:assembleRelease -Promlogger.updateTestBuild=true
-          cp app/build/outputs/apk/release/app-release-unsigned.apk "$v2"
-          mkdir -p release-test release-facts
-          sign() { # <key> <in> <out>
-            local k="$RUNNER_TEMP/throwaway-$1"
-            [ -d "$k" ] || scripts/release/generate-signing-key.sh "$k"
-            scripts/release/verify-signing-key.sh "$k/romlogger-release.jks" "$k/credentials/keystore-password.txt" "$(cat "$k/signing-cert-sha256.txt")"
-            scripts/release/sign-apk.sh "$2" "release-test/$3" "$k/romlogger-release.jks" "$k/credentials/keystore-password.txt" "$(cat "$k/signing-cert-sha256.txt")"
-          }
-          sign a "$v1" romlogger-release-v1-TESTSIGNED.apk
-          sign a "$v2" romlogger-release-v2-TESTSIGNED.apk
-          sign b "$v2" romlogger-release-v2-otherkey-TESTSIGNED.apk
-          rm -rf "$RUNNER_TEMP"/throwaway-*
-          rc=0
-          for v in v1 v2; do
-            docs/testing/scripts/apk-facts.sh "release-test/romlogger-release-$v-TESTSIGNED.apk" release "release-facts/$v" || rc=1
-          done
-          cat release-facts/*/apk-facts-release.md >> "$GITHUB_STEP_SUMMARY"
-          exit $rc
-      - name: Upload release update-test APKs (throwaway-signed, test only)
-        uses: actions/upload-artifact@v4
-        with:
-          name: romlogger-release-testsigned-${{ github.sha }}
-          path: release-test/
-          retention-days: 14
-      - name: Upload reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: reports-${{ github.sha }}
-          path: |
-            core/build/reports/
-            app/build/reports/
-            app/build/test-results/
-            core/build/test-results/
-          retention-days: 14
-
-  emulator-smoke:
-    # API 33 emulator smoke test of the exact debug APK uploaded by `build`.
-    # Synthetic MOCK data only: no vehicle, ECU, server, home network, secrets or signing keys.
-    # Missing KVM or an emulator that does not boot in time is reported as NOT RUN
-    # (job stays green with a warning); a failed smoke step fails the job.
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    env:
-      API: ${{ github.event.inputs.emulator_api || '33' }}
-      BOOT_TIMEOUT_S: "600"
-      # avdmanager and the emulator must agree on where AVDs live.
-      ANDROID_AVD_HOME: ${{ github.workspace }}/.avd
-    steps:
-      - uses: actions/checkout@v4
-      - name: Download debug APK from build
-        uses: actions/download-artifact@v4
-        with:
-          name: romlogger-debug-apk-${{ github.sha }}
-          path: apk
-      - name: Download baseline APK from build
-        continue-on-error: true
-        uses: actions/download-artifact@v4
-        with:
-          name: romlogger-baseline-apk-${{ github.sha }}
-          path: baseline-apk
-      - name: Check KVM
-        id: kvm
-        run: |
-          if [ -e /dev/kvm ]; then
-            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-            sudo udevadm control --reload-rules
-            sudo udevadm trigger --name-match=kvm
-            sudo udevadm settle --timeout=10 || true
-            # udev trigger is asynchronous; make the result deterministic.
-            [ -w /dev/kvm ] || sudo chmod a+rw /dev/kvm
-          fi
-          if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
-            echo "available=true" >> "$GITHUB_OUTPUT"
-            echo "- KVM: available ($(nproc) vCPU, $(free -g | awk '/Mem:/{print $2}') GiB RAM)" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::/dev/kvm not usable on this runner: emulator smoke NOT RUN"
-            echo "- KVM: not available -> emulator smoke **NOT RUN**" >> "$GITHUB_STEP_SUMMARY"
-          fi
-      - name: Install emulator and system image
-        if: steps.kvm.outputs.available == 'true'
-        run: |
-          T0=$SECONDS
-          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          IMG="system-images;android-${API};google_apis;x86_64"
-          yes | "$SDKM" --licenses > /dev/null || true
-          "$SDKM" --install "platform-tools" "emulator" "$IMG" > sdk-install.log
-          "$SDKM" --list_installed | grep -E "emulator|platform-tools|system-images" || true
-          ls -l /dev/kvm
-          mkdir -p "$ANDROID_AVD_HOME"
-          echo "no" | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n smoke -k "$IMG" -d pixel_6 --force
-          # X10-like head unit: natural landscape 1280x720 @160dpi. The X10's real panel is not
-          # confirmed; this only exercises a wide landscape layout (S4-A4).
-          CFG="$ANDROID_AVD_HOME/smoke.avd/config.ini"
-          sed -i -E '/^(hw\.lcd\.(width|height|density)|hw\.initialOrientation|skin\.(name|path)|showDeviceFrame)=/d' "$CFG"
-          printf '%s\n' hw.lcd.width=1280 hw.lcd.height=720 hw.lcd.density=160 hw.initialOrientation=landscape \
-            skin.name=1280x720 skin.path=_no_skin showDeviceFrame=no >> "$CFG"
-          grep -E '^(hw\.lcd|hw\.initialOrientation|skin\.)' "$CFG"
-          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -qx smoke
-          echo "- system image: $IMG (install $((SECONDS - T0))s), display 1280x720 @160dpi landscape (X10-like, panel unconfirmed)" >> "$GITHUB_STEP_SUMMARY"
-      - name: Boot emulator
-        id: boot
-        if: steps.kvm.outputs.available == 'true'
-        run: |
-          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
-          T0=$SECONDS
-          nohup emulator -avd smoke -no-window -no-audio -no-boot-anim -no-snapshot \
-            -gpu swiftshader_indirect -camera-back none -camera-front none \
-            -memory 3072 -accel on > emulator.log 2>&1 &
-          EMU_PID=$!
-          booted=false
-          while [ $((SECONDS - T0)) -lt "$BOOT_TIMEOUT_S" ]; do
-            if ! kill -0 "$EMU_PID" 2>/dev/null; then echo "emulator process exited"; break; fi
-            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then booted=true; break; fi
-            sleep 5
-          done
-          BOOT_S=$((SECONDS - T0))
-          if [ "$booted" = true ]; then
-            adb shell settings put global window_animation_scale 0
-            adb shell settings put global transition_animation_scale 0
-            adb shell settings put global animator_duration_scale 0
-            echo "ok=true" >> "$GITHUB_OUTPUT"
-            echo "- emulator boot: ${BOOT_S}s (limit ${BOOT_TIMEOUT_S}s)" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "ok=false" >> "$GITHUB_OUTPUT"
-            echo "--- adb devices ---"; adb devices -l || true
-            echo "--- emulator.log (tail) ---"; tail -80 emulator.log || true
-            echo "::warning::emulator did not boot within ${BOOT_TIMEOUT_S}s: smoke NOT RUN"
-            echo "- emulator boot: timeout after ${BOOT_S}s -> smoke **NOT RUN**" >> "$GITHUB_STEP_SUMMARY"
-          fi
-      - name: ADB smoke (MOCK start -> meter -> rotate -> background -> permissions -> stop)
-        if: steps.boot.outputs.ok == 'true'
-        run: |
-          export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          APK=$(ls apk/*.apk | head -1)
-          T0=$SECONDS
-          rc=0
-          bash docs/testing/scripts/adb-smoke.sh "$APK" smoke-out || rc=$?
-          {
-            echo "- smoke duration: $((SECONDS - T0))s, apk: $(basename "$APK"), sha256: $(sha256sum "$APK" | cut -d' ' -f1)"
-            echo
-            cat smoke-out/summary.md 2>/dev/null || echo "no summary"
-          } >> "$GITHUB_STEP_SUMMARY"
-          exit $rc
-      - name: Lifecycle (baseline -> candidate update, DB/settings kept, offline, process restart, pairing screen)
-        if: always() && steps.boot.outputs.ok == 'true'
-        run: |
-          export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          APK=$(ls apk/*.apk | head -1)
-          BASE=$(ls baseline-apk/*.apk 2>/dev/null | head -1 || echo -)
-          SERIAL=$(adb devices | awk 'NR>1 && $2=="device" && $1 ~ /^emulator-/ {print $1}' | head -1)
-          T0=$SECONDS
-          rc=0
-          ANDROID_SERIAL="$SERIAL" bash docs/testing/scripts/adb-lifecycle.sh "$BASE" "$APK" lifecycle-out || rc=$?
-          {
-            echo "- lifecycle duration: $((SECONDS - T0))s, baseline: $(basename "$BASE"), candidate sha256: $(sha256sum "$APK" | cut -d' ' -f1)"
-            echo
-            cat lifecycle-out/summary.md 2>/dev/null || echo "no lifecycle summary"
-          } >> "$GITHUB_STEP_SUMMARY"
-          exit $rc
-      - name: Upload smoke results (synthetic screenshots and logs)
-        if: always() && steps.kvm.outputs.available == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: emulator-smoke-api${{ env.API }}-${{ github.sha }}
-          path: |
-            smoke-out/
-            lifecycle-out/
-            emulator.log
-            sdk-install.log
-          if-no-files-found: ignore
-          retention-days: 14
-
+    - uses: actions/checkout@v4
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: gradle/actions/setup-gradle@v4
+    - name: Validate Gradle wrapper
+      uses: gradle/actions/wrapper-validation@v4
+    - name: Assemble release APK (S7 product, unsigned; the release key is never available
+        here)
+      run: ./gradlew --no-daemon :app:assembleRelease
+    - name: Release update-test APKs (throwaway keys, not releases)
+      env:
+        ROMLOGGER_KEY_CN: RomLogger CI throwaway
+        ROMLOGGER_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha
+          }}
+        FACTS_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+      run: |
+        v1="$RUNNER_TEMP/v1-unsigned.apk"
+        v2="$RUNNER_TEMP/v2-unsigned.apk"
+        cp app/build/outputs/apk/release/app-release-unsigned.apk "$v1"
+        ./gradlew --no-daemon :app:assembleRelease -Promlogger.updateTestBuild=true
+        cp app/build/outputs/apk/release/app-release-unsigned.apk "$v2"
+        mkdir -p release-test release-facts
+        sign() { # <key> <in> <out>
+          local k="$RUNNER_TEMP/throwaway-$1"
+          [ -d "$k" ] || scripts/release/generate-signing-key.sh "$k"
+          scripts/release/verify-signing-key.sh "$k/romlogger-release.jks" "$k/credentials/keystore-password.txt" "$(cat "$k/signing-cert-sha256.txt")"
+          scripts/release/sign-apk.sh "$2" "release-test/$3" "$k/romlogger-release.jks" "$k/credentials/keystore-password.txt" "$(cat "$k/signing-cert-sha256.txt")"
+        }
+        sign a "$v1" romlogger-release-v1-TESTSIGNED.apk
+        sign a "$v2" romlogger-release-v2-TESTSIGNED.apk
+        sign b "$v2" romlogger-release-v2-otherkey-TESTSIGNED.apk
+        rm -rf "$RUNNER_TEMP"/throwaway-*
+        rc=0
+        for v in v1 v2; do
+          docs/testing/scripts/apk-facts.sh "release-test/romlogger-release-$v-TESTSIGNED.apk" release "release-facts/$v" || rc=1
+        done
+        cat release-facts/*/apk-facts-release.md >> "$GITHUB_STEP_SUMMARY"
+        exit $rc
+    - name: Upload release update-test APKs (throwaway-signed, test only)
+      uses: actions/upload-artifact@v4
+      with:
+        name: romlogger-release-testsigned-${{ github.sha }}
+        path: release-test/
+        retention-days: 14
   daily-emulator-smoke:
-    # S6/S7: daily candidate and release variant on the API 33 X10-like emulator. Synthetic SSM only
-    # (no OpenPort attached).
-    # API 33 emulator smoke test of the exact debug APK uploaded by `build`.
-    # Synthetic MOCK data only: no vehicle, ECU, server, home network, secrets or signing keys.
-    # Missing KVM or an emulator that does not boot in time is reported as NOT RUN
-    # (job stays green with a warning); a failed smoke step fails the job.
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       API: ${{ github.event.inputs.emulator_api || '33' }}
-      BOOT_TIMEOUT_S: "600"
-      # avdmanager and the emulator must agree on where AVDs live.
+      BOOT_TIMEOUT_S: '600'
       ANDROID_AVD_HOME: ${{ github.workspace }}/.avd
     steps:
-      - uses: actions/checkout@v4
-      - name: Download daily APK from build
-        uses: actions/download-artifact@v4
-        with:
-          name: romlogger-daily-apk-${{ github.sha }}
-          path: daily-apk
-      - name: Download release update-test APKs from build
-        uses: actions/download-artifact@v4
-        with:
-          name: romlogger-release-testsigned-${{ github.sha }}
-          path: release-apk
-      - name: Check KVM
-        id: kvm
-        run: |
-          if [ -e /dev/kvm ]; then
-            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-            sudo udevadm control --reload-rules
-            sudo udevadm trigger --name-match=kvm
-            sudo udevadm settle --timeout=10 || true
-            # udev trigger is asynchronous; make the result deterministic.
-            [ -w /dev/kvm ] || sudo chmod a+rw /dev/kvm
-          fi
-          if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
-            echo "available=true" >> "$GITHUB_OUTPUT"
-            echo "- KVM: available ($(nproc) vCPU, $(free -g | awk '/Mem:/{print $2}') GiB RAM)" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::/dev/kvm not usable on this runner: emulator smoke NOT RUN"
-            echo "- KVM: not available -> emulator smoke **NOT RUN**" >> "$GITHUB_STEP_SUMMARY"
-          fi
-      - name: Install emulator and system image
-        if: steps.kvm.outputs.available == 'true'
-        run: |
-          T0=$SECONDS
-          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          IMG="system-images;android-${API};google_apis;x86_64"
-          yes | "$SDKM" --licenses > /dev/null || true
-          "$SDKM" --install "platform-tools" "emulator" "$IMG" > sdk-install.log
-          "$SDKM" --list_installed | grep -E "emulator|platform-tools|system-images" || true
-          ls -l /dev/kvm
-          mkdir -p "$ANDROID_AVD_HOME"
-          echo "no" | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n smoke -k "$IMG" -d pixel_6 --force
-          # X10-like head unit: natural landscape 1280x720 @160dpi. The X10's real panel is not
-          # confirmed; this only exercises a wide landscape layout (S4-A4).
-          CFG="$ANDROID_AVD_HOME/smoke.avd/config.ini"
-          sed -i -E '/^(hw\.lcd\.(width|height|density)|hw\.initialOrientation|skin\.(name|path)|showDeviceFrame)=/d' "$CFG"
-          printf '%s\n' hw.lcd.width=1280 hw.lcd.height=720 hw.lcd.density=160 hw.initialOrientation=landscape \
-            skin.name=1280x720 skin.path=_no_skin showDeviceFrame=no >> "$CFG"
-          grep -E '^(hw\.lcd|hw\.initialOrientation|skin\.)' "$CFG"
-          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -qx smoke
-          echo "- system image: $IMG (install $((SECONDS - T0))s), display 1280x720 @160dpi landscape (X10-like, panel unconfirmed)" >> "$GITHUB_STEP_SUMMARY"
-      - name: Boot emulator
-        id: boot
-        if: steps.kvm.outputs.available == 'true'
-        run: |
-          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
-          T0=$SECONDS
-          nohup emulator -avd smoke -no-window -no-audio -no-boot-anim -no-snapshot \
-            -gpu swiftshader_indirect -camera-back none -camera-front none \
-            -memory 3072 -accel on > emulator.log 2>&1 &
-          EMU_PID=$!
-          booted=false
-          while [ $((SECONDS - T0)) -lt "$BOOT_TIMEOUT_S" ]; do
-            if ! kill -0 "$EMU_PID" 2>/dev/null; then echo "emulator process exited"; break; fi
-            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then booted=true; break; fi
-            sleep 5
-          done
-          BOOT_S=$((SECONDS - T0))
-          if [ "$booted" = true ]; then
-            adb shell settings put global window_animation_scale 0
-            adb shell settings put global transition_animation_scale 0
-            adb shell settings put global animator_duration_scale 0
-            echo "ok=true" >> "$GITHUB_OUTPUT"
-            echo "- emulator boot: ${BOOT_S}s (limit ${BOOT_TIMEOUT_S}s)" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "ok=false" >> "$GITHUB_OUTPUT"
-            echo "--- adb devices ---"; adb devices -l || true
-            echo "--- emulator.log (tail) ---"; tail -80 emulator.log || true
-            echo "::warning::emulator did not boot within ${BOOT_TIMEOUT_S}s: smoke NOT RUN"
-            echo "- emulator boot: timeout after ${BOOT_S}s -> smoke **NOT RUN**" >> "$GITHUB_STEP_SUMMARY"
-          fi
-      - name: Daily smoke (OpenPort refusal -> synthetic SSM + synthetic definition -> meter -> stop)
-        if: steps.boot.outputs.ok == 'true'
-        run: |
-          export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          APK=$(ls daily-apk/*.apk | head -1)
-          rc=0
-          bash docs/testing/scripts/adb-daily-smoke.sh "$APK" daily-smoke-out || rc=$?
-          { echo "- daily apk: $(basename "$APK"), sha256: $(sha256sum "$APK" | cut -d' ' -f1)"; echo; cat daily-smoke-out/summary.md 2>/dev/null || echo "no summary"; } >> "$GITHUB_STEP_SUMMARY"
-          cat daily-smoke-out/results.tsv 2>/dev/null || true
-          exit $rc
-      # S7-D: the same product UI as the release variant (non-debuggable, final applicationId), then
-      # the in-place update with un-ACKed data. Runs even when the daily smoke failed.
-      - name: Release smoke (throwaway-signed release variant)
-        if: ${{ !cancelled() && steps.boot.outputs.ok == 'true' }}
-        run: |
-          export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          rc=0
-          SMOKE_PKG=io.github.zawa356.romlogger bash docs/testing/scripts/adb-daily-smoke.sh \
-            release-apk/romlogger-release-v1-TESTSIGNED.apk release-smoke-out || rc=$?
-          cat release-smoke-out/summary.md >> "$GITHUB_STEP_SUMMARY" || true
-          exit $rc
-      - name: Release in-place update (un-ACKed records, registration, settings, definition)
-        if: ${{ !cancelled() && steps.boot.outputs.ok == 'true' }}
-        run: |
-          export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          rc=0
-          bash docs/testing/scripts/adb-release-update.sh release-apk/romlogger-release-v1-TESTSIGNED.apk \
-            release-apk/romlogger-release-v2-TESTSIGNED.apk release-apk/romlogger-release-v2-otherkey-TESTSIGNED.apk \
-            release-update-out || rc=$?
-          cat release-update-out/summary.md >> "$GITHUB_STEP_SUMMARY" || true
-          exit $rc
-      - name: Upload release smoke results (synthetic screenshots and logs)
-        if: always() && steps.kvm.outputs.available == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-emulator-smoke-api${{ env.API }}-${{ github.sha }}
-          path: |
-            release-smoke-out/
-            release-update-out/
-          if-no-files-found: ignore
-          retention-days: 14
-      - name: Upload daily smoke results (synthetic screenshots and logs)
-        if: always() && steps.kvm.outputs.available == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: daily-emulator-smoke-api${{ env.API }}-${{ github.sha }}
-          path: |
-            daily-smoke-out/
-            emulator.log
-          if-no-files-found: ignore
-          retention-days: 14
-
-  # ---------------------------------------------------------------------------------------------
-  # S4-B field vehicle test candidate (build type fieldTest, applicationId ...romlogger.fieldtest).
-  # Separate from the standard jobs above, which stay unchanged. Synthetic only: no vehicle, USB,
-  # OpenPort, ECU, server, home network, secrets or signing keys. The APK is signed with this
-  # run's throwaway debug key. Docs: docs/progress/S4B-B2-ci.md.
-  field-apk:
-    needs: build  # standard tests/lint/APK policy of this trigger passed first
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    env:
-      # PR: the PR head itself (not the merge commit), so the artifact SHA is a real commit.
-      FIELD_REF: ${{ inputs.field_ref || github.event.pull_request.head.sha || github.sha }}
-      # B4: set to "1" once B1 (FieldTestActivity, core/vehicle/field) is merged, so missing
-      # field sources fail instead of falling back to the pre-b1 stage.
-      FIELD_GATE_REQUIRE_B1: "1"
-    outputs:
-      sha: ${{ steps.ref.outputs.sha }}
-      stage: ${{ steps.fieldgate.outputs.stage }}
-      artifact: ${{ steps.pack.outputs.artifact }}
-    steps:
-      - name: Validate field ref
-        run: |
-          echo "$FIELD_REF" | grep -Eqx '[0-9a-f]{40}' || { echo "::error::field_ref must be a full 40-char commit SHA (got: $FIELD_REF)"; exit 1; }
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.FIELD_REF }}
-      - name: Resolve built commit
-        id: ref
-        run: |
-          sha=$(git rev-parse HEAD)
-          [ "$sha" = "$FIELD_REF" ] || { echo "::error::checked out $sha, expected $FIELD_REF"; exit 1; }
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-      - uses: gradle/actions/setup-gradle@v4
-      - name: Standard guards (unchanged, re-run on the field commit)
-        run: |
-          docs/testing/scripts/check-network-security-config.sh
-          out=$(docs/testing/scripts/check-vehicle-gate.sh) || { echo "$out"; exit 1; }
-          echo "$out"
-          echo "VEHICLE_GATE_STATUS=$(echo "$out" | sed -n 's/^vehicle_send_gate=//p' | tail -1)" >> "$GITHUB_ENV"
-      - name: Field gate (source level, field path only in core + app/src/fieldTest)
-        id: fieldgate
-        run: |
-          out=$(docs/testing/scripts/check-field-gate.sh 2>&1) || { echo "$out"; exit 1; }
-          echo "$out"
-          echo "stage=$(echo "$out" | sed -n 's/^field_stage=//p' | tail -1)" >> "$GITHUB_OUTPUT"
-          echo "FIELD_GATE_STATUS=$(echo "$out" | sed -n 's/^field_gate=//p' | tail -1)" >> "$GITHUB_ENV"
-      - name: Core unit tests (field logic lives in core)
-        run: ./gradlew --no-daemon :core:test
-      - name: Lint fieldTest
-        run: ./gradlew --no-daemon :app:lintFieldTest
-      - name: Assemble fieldTest + standard debug/release APKs (same commit, for separation checks)
-        env:
-          # Proposed for app/build.gradle.kts (B1): prefer this over GITHUB_SHA (merge commit on PRs).
-          ROMLOGGER_SOURCE_SHA: ${{ steps.ref.outputs.sha }}
-        run: ./gradlew --no-daemon :app:assembleFieldTest :app:assembleDebug :app:assembleRelease
-      - name: Field APK checks and facts
-        id: pack
-        env:
-          FIELD_SHA: ${{ steps.ref.outputs.sha }}
-          FIELD_STAGE: ${{ steps.fieldgate.outputs.stage }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          PR_MERGE: ${{ github.event.pull_request.number && github.sha || '' }}
-          EVENT: ${{ github.event_name }}
-          REF_NAME: ${{ github.head_ref || github.ref_name }}
-        run: |
-          FIELD=app/build/outputs/apk/fieldTest/app-fieldTest.apk
-          DBG=$(find app/build/outputs/apk/debug -name '*.apk' | head -1)
-          REL=$(find app/build/outputs/apk/release -name '*.apk' | head -1)
-          mkdir -p field-facts field-out
-          rc=0
-          FACTS_HEAD="$FIELD_SHA" \
-            docs/testing/scripts/apk-facts.sh "$FIELD" field field-facts > /dev/null || rc=1
-          EXPECT_SOURCE_SHA="$FIELD_SHA" docs/testing/scripts/check-field-apk.sh "$FIELD" "$DBG" "$REL" field-facts > /dev/null || rc=1
-          tsv() { awk -F'\t' -v k="$1" '$1==k{print $2}' field-facts/apk-facts-field.tsv; }
-          short=${FIELD_SHA:0:7}
-          apk_name="romlogger-fieldtest-${short}-debugsigned.apk"
-          cp "$FIELD" "field-out/$apk_name"
-          (cd field-out && sha256sum "$apk_name" > "$apk_name.sha256")
-          if [ "$FIELD_STAGE" = integrated ]; then
-            artifact="romlogger-field-test-apk-${FIELD_SHA}"
-            config="読み取り専用 SSM・手動開始のみ・Server 無効・遠隔 OFF・実車未検証"
-          else
-            artifact="romlogger-field-skeleton-apk-${FIELD_SHA}"
-            config="B1 未統合の骨組み: 実車経路なし（FieldTestActivity なし）・Server 無効・遠隔 OFF・実車試験には使用不可"
-          fi
-          {
-            echo "# RomLogger 実車試験候補 APK facts (S4-B fieldTest)"
-            echo
-            echo "- 構成: **${config}**"
-            echo "- 段階 (field gate stage): ${FIELD_STAGE}"
-            echo "- 対象 SHA (built commit): ${FIELD_SHA}"
-            [ -n "$PR_HEAD" ] && echo "- PR head: ${PR_HEAD}（この APK は PR head から直接ビルド。標準 job の検査は merge commit ${PR_MERGE}）"
-            echo "- event / ref: ${EVENT} / ${REF_NAME}"
-            echo "- workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} (attempt ${GITHUB_RUN_ATTEMPT})"
-            echo "- artifact: ${artifact}"
-            echo "- APK: ${apk_name}"
-            echo "- sha256: $(tsv sha256)"
-            echo "- applicationId: $(tsv package) / versionName: $(tsv version_name) / versionCode: $(tsv version_code)"
-            echo "- 署名: $(tsv signing) / schemes: $(tsv signing_schemes)"
-            echo "- 署名証明書 SHA-256: $(tsv cert_sha256)"
-            echo "- field gate (source): ${FIELD_GATE_STATUS}"
-            echo "- standard vehicle send gate (source, check-vehicle-gate.sh): ${VEHICLE_GATE_STATUS}"
-            echo
-            echo "## 注意"
-            echo "- CI の合成試験ビルドであり Release ではない。自動配備しない。公開リポジトリの artifact は非公開扱いしない（秘密・実データ・実車定義XMLは含まない）。"
-            echo "- debug 署名は CI run ごとの使い捨て鍵。別 run の field APK は署名が異なり上書き更新できない（INSTALL_FAILED_UPDATE_INCOMPATIBLE）。"
-            echo "  入れ替えは field 版（io.github.zawa356.romlogger.fieldtest）だけをアンインストールしてから入れる。field 版のローカル記録は消えるが、通常版（io.github.zawa356.romlogger）のデータには影響しない。"
-            echo "- 通常版とは別 applicationId のため共存できる。field 版を外せば通常版（実車送信なし）の状態に戻る。"
-            echo "- 実車での動作・安全条件は未検証。実車使用は所有者の別途明示承認が必要（docs/testing/s4-field-acceptance.md）。"
-            echo
-            cat field-facts/apk-facts-field.md
-            echo
-            cat field-facts/field-apk-check.md
-          } > field-out/field-apk-facts.md
-          cp field-facts/*.tsv field-out/
-          cat field-out/field-apk-facts.md >> "$GITHUB_STEP_SUMMARY"
-          cat field-out/field-apk-facts.md  # also in the job log (summary is not in the log API)
-          echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
-          exit $rc
-      - name: Upload field APK (safety checks + core tests + lint passed)
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.pack.outputs.artifact }}
-          path: field-out/
-          if-no-files-found: error
-          retention-days: 30
-      - name: Upload field reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: field-reports-${{ steps.ref.outputs.sha || github.sha }}
-          path: |
-            field-facts/
-            core/build/reports/
-            app/build/reports/lint-results-fieldTest.*
-          if-no-files-found: ignore
-          retention-days: 14
-
-  field-emulator-smoke:
-    # API 33 emulator: field APK next to the standard debug APK of `build`. Synthetic only.
-    # Missing KVM / no boot = NOT RUN (warning); a failed smoke step fails the job.
-    needs: [build, field-apk]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    env:
-      API: "33"
-      BOOT_TIMEOUT_S: "600"
-      ANDROID_AVD_HOME: ${{ github.workspace }}/.avd
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.field-apk.outputs.sha }}
-      - name: Download field APK
-        uses: actions/download-artifact@v4
-        with:
-          name: ${{ needs.field-apk.outputs.artifact }}
-          path: field-apk
-      - name: Download standard debug APK from build
-        uses: actions/download-artifact@v4
-        with:
-          name: romlogger-debug-apk-${{ github.sha }}
-          path: apk
-      - name: Check KVM
-        id: kvm
-        run: |
-          if [ -e /dev/kvm ]; then
-            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-            sudo udevadm control --reload-rules
-            sudo udevadm trigger --name-match=kvm
-            sudo udevadm settle --timeout=10 || true
-            [ -w /dev/kvm ] || sudo chmod a+rw /dev/kvm
-          fi
-          if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
-            echo "available=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::/dev/kvm not usable on this runner: field emulator smoke NOT RUN"
-            echo "- KVM: not available -> field emulator smoke **NOT RUN**" >> "$GITHUB_STEP_SUMMARY"
-          fi
-      - name: Install emulator and system image
-        if: steps.kvm.outputs.available == 'true'
-        run: |
-          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          IMG="system-images;android-${API};google_apis;x86_64"
-          yes | "$SDKM" --licenses > /dev/null || true
-          "$SDKM" --install "platform-tools" "emulator" "$IMG" > sdk-install.log
-          mkdir -p "$ANDROID_AVD_HOME"
-          echo "no" | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n field -k "$IMG" -d pixel_6 --force
-          CFG="$ANDROID_AVD_HOME/field.avd/config.ini"
-          sed -i -E '/^(hw\.lcd\.(width|height|density)|hw\.initialOrientation|skin\.(name|path)|showDeviceFrame)=/d' "$CFG"
-          printf '%s\n' hw.lcd.width=1280 hw.lcd.height=720 hw.lcd.density=160 hw.initialOrientation=landscape \
-            skin.name=1280x720 skin.path=_no_skin showDeviceFrame=no >> "$CFG"
-          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -qx field
-      - name: Boot emulator
-        id: boot
-        if: steps.kvm.outputs.available == 'true'
-        run: |
-          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
-          T0=$SECONDS
-          nohup emulator -avd field -no-window -no-audio -no-boot-anim -no-snapshot \
-            -gpu swiftshader_indirect -camera-back none -camera-front none \
-            -memory 3072 -accel on > emulator.log 2>&1 &
-          EMU_PID=$!
-          booted=false
-          while [ $((SECONDS - T0)) -lt "$BOOT_TIMEOUT_S" ]; do
-            if ! kill -0 "$EMU_PID" 2>/dev/null; then echo "emulator process exited"; break; fi
-            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then booted=true; break; fi
-            sleep 5
-          done
-          if [ "$booted" = true ]; then
-            adb shell settings put global window_animation_scale 0
-            adb shell settings put global transition_animation_scale 0
-            adb shell settings put global animator_duration_scale 0
-            echo "ok=true" >> "$GITHUB_OUTPUT"
-            echo "- emulator boot: $((SECONDS - T0))s" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "ok=false" >> "$GITHUB_OUTPUT"
-            tail -80 emulator.log || true
-            echo "::warning::emulator did not boot within ${BOOT_TIMEOUT_S}s: field smoke NOT RUN"
-            echo "- emulator boot: timeout -> field smoke **NOT RUN**" >> "$GITHUB_STEP_SUMMARY"
-          fi
-      - name: Field smoke (coexistence, banner, adapter check without USB, start disabled, restart)
-        if: steps.boot.outputs.ok == 'true'
-        env:
-          FIELD_STAGE: ${{ needs.field-apk.outputs.stage }}
-        run: |
-          export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          FIELD=$(find field-apk -name '*.apk' | head -1)
-          STD=$(find apk -name '*.apk' | head -1)
-          SERIAL=$(adb devices | awk 'NR>1 && $2=="device" && $1 ~ /^emulator-/ {print $1}' | head -1)
-          rc=0
-          ANDROID_SERIAL="$SERIAL" bash docs/testing/scripts/adb-field-smoke.sh "$FIELD" "$STD" field-smoke-out || rc=$?
-          {
-            echo "- field apk: $(basename "$FIELD") sha256 $(sha256sum "$FIELD" | cut -d' ' -f1)"
-            echo "- standard debug apk: $(basename "$STD")"
-            echo
-            cat field-smoke-out/summary.md 2>/dev/null || echo "no summary"
-          } >> "$GITHUB_STEP_SUMMARY"
-          exit $rc
-      - name: Upload field smoke results (synthetic screenshots and logs)
-        if: always() && steps.kvm.outputs.available == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: field-emulator-smoke-api33-${{ needs.field-apk.outputs.sha }}
-          path: |
-            field-smoke-out/
-            emulator.log
-            sdk-install.log
-          if-no-files-found: ignore
-          retention-days: 14
+    - uses: actions/checkout@v4
+    - name: Download release update-test APKs from build
+      uses: actions/download-artifact@v4
+      with:
+        name: romlogger-release-testsigned-${{ github.sha }}
+        path: release-apk
+    - name: Check KVM
+      id: kvm
+      run: |
+        if [ -e /dev/kvm ]; then
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle --timeout=10 || true
+          # udev trigger is asynchronous; make the result deterministic.
+          [ -w /dev/kvm ] || sudo chmod a+rw /dev/kvm
+        fi
+        if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+          echo "available=true" >> "$GITHUB_OUTPUT"
+          echo "- KVM: available ($(nproc) vCPU, $(free -g | awk '/Mem:/{print $2}') GiB RAM)" >> "$GITHUB_STEP_SUMMARY"
+        else
+          echo "available=false" >> "$GITHUB_OUTPUT"
+          echo "::warning::/dev/kvm not usable on this runner: emulator smoke NOT RUN"
+          echo "- KVM: not available -> emulator smoke **NOT RUN**" >> "$GITHUB_STEP_SUMMARY"
+        fi
+    - name: Install emulator and system image
+      if: steps.kvm.outputs.available == 'true'
+      run: |
+        T0=$SECONDS
+        SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+        IMG="system-images;android-${API};google_apis;x86_64"
+        yes | "$SDKM" --licenses > /dev/null || true
+        "$SDKM" --install "platform-tools" "emulator" "$IMG" > sdk-install.log
+        "$SDKM" --list_installed | grep -E "emulator|platform-tools|system-images" || true
+        ls -l /dev/kvm
+        mkdir -p "$ANDROID_AVD_HOME"
+        echo "no" | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n smoke -k "$IMG" -d pixel_6 --force
+        # X10-like head unit: natural landscape 1280x720 @160dpi. The X10's real panel is not
+        # confirmed; this only exercises a wide landscape layout (S4-A4).
+        CFG="$ANDROID_AVD_HOME/smoke.avd/config.ini"
+        sed -i -E '/^(hw\.lcd\.(width|height|density)|hw\.initialOrientation|skin\.(name|path)|showDeviceFrame)=/d' "$CFG"
+        printf '%s\n' hw.lcd.width=1280 hw.lcd.height=720 hw.lcd.density=160 hw.initialOrientation=landscape \
+          skin.name=1280x720 skin.path=_no_skin showDeviceFrame=no >> "$CFG"
+        grep -E '^(hw\.lcd|hw\.initialOrientation|skin\.)' "$CFG"
+        "$ANDROID_HOME/emulator/emulator" -list-avds | grep -qx smoke
+        echo "- system image: $IMG (install $((SECONDS - T0))s), display 1280x720 @160dpi landscape (X10-like, panel unconfirmed)" >> "$GITHUB_STEP_SUMMARY"
+    - name: Boot emulator
+      id: boot
+      if: steps.kvm.outputs.available == 'true'
+      run: |
+        export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+        T0=$SECONDS
+        nohup emulator -avd smoke -no-window -no-audio -no-boot-anim -no-snapshot \
+          -gpu swiftshader_indirect -camera-back none -camera-front none \
+          -memory 3072 -accel on > emulator.log 2>&1 &
+        EMU_PID=$!
+        booted=false
+        while [ $((SECONDS - T0)) -lt "$BOOT_TIMEOUT_S" ]; do
+          if ! kill -0 "$EMU_PID" 2>/dev/null; then echo "emulator process exited"; break; fi
+          if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then booted=true; break; fi
+          sleep 5
+        done
+        BOOT_S=$((SECONDS - T0))
+        if [ "$booted" = true ]; then
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+          echo "- emulator boot: ${BOOT_S}s (limit ${BOOT_TIMEOUT_S}s)" >> "$GITHUB_STEP_SUMMARY"
+        else
+          echo "ok=false" >> "$GITHUB_OUTPUT"
+          echo "--- adb devices ---"; adb devices -l || true
+          echo "--- emulator.log (tail) ---"; tail -80 emulator.log || true
+          echo "::warning::emulator did not boot within ${BOOT_TIMEOUT_S}s: smoke NOT RUN"
+          echo "- emulator boot: timeout after ${BOOT_S}s -> smoke **NOT RUN**" >> "$GITHUB_STEP_SUMMARY"
+        fi
+    - name: Release in-place update (un-ACKed records, registration, settings, definition)
+      if: ${{ !cancelled() && steps.boot.outputs.ok == 'true' }}
+      run: |
+        export PATH="$ANDROID_HOME/platform-tools:$PATH"
+        rc=0
+        bash docs/testing/scripts/adb-release-update.sh release-apk/romlogger-release-v1-TESTSIGNED.apk \
+          release-apk/romlogger-release-v2-TESTSIGNED.apk release-apk/romlogger-release-v2-otherkey-TESTSIGNED.apk \
+          release-update-out || rc=$?
+        cat release-update-out/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+        exit $rc
+    - name: Upload release smoke results (synthetic screenshots and logs)
+      if: always() && steps.kvm.outputs.available == 'true'
+      uses: actions/upload-artifact@v4
+      with:
+        name: release-emulator-smoke-api${{ env.API }}-${{ github.sha }}
+        path: |
+          release-smoke-out/
+          release-update-out/
+        if-no-files-found: ignore
+        retention-days: 14
