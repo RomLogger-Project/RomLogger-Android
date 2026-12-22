@@ -338,8 +338,10 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                 // S8: the source retries these by itself (same classification as the diagnosis screen).
                 val retried = st.status == SourceStatus.ERROR &&
                     ecuIssueOf(st.status, st.detail).let { it == DiagIssue.ECU_INIT_FAILED || it == DiagIssue.ECU_NO_RESPONSE }
-                val settingFailed = if (link.factory?.lastFailedStep == OpenPortSession.SETTINGS_STEP) "OpenPort の通信設定に失敗: " else ""
-                val line = if (waiting && openPort() == null) "アダプター再接続待ち" else if (waiting && a!!.standingBy && st.status != SourceStatus.RUNNING) STANDBY_LINE else when (st.status) {
+                val settingFailed = if (link.adapterOpen.last?.issue == DiagIssue.ADAPTER_SETTING_FAILED) "OpenPort の通信設定に失敗: " else ""
+                val line = if (waiting && openPort() == null) "アダプター再接続待ち"
+                else if (waiting && st.status != SourceStatus.RUNNING && openPort()?.let { usb?.hasPermission(it) } == false) "USB の使用許可待ち"
+                else if (waiting && a!!.standingBy && st.status != SourceStatus.RUNNING) settingFailed + STANDBY_LINE else when (st.status) {
                     SourceStatus.RUNNING -> "読取中" + (if (provenance == Provenance.SYNTHETIC) "（合成）" else "")
                     SourceStatus.CONNECTING -> if ((a?.consecutiveReconnects ?: 0) > 0)
                         "再接続 ${a!!.consecutiveReconnects}/${DailyVehicleLimits.MAX_CONSECUTIVE_RECONNECTS}" else "接続中"

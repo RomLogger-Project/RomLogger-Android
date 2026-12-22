@@ -144,7 +144,7 @@ enum class KLineSetting(internal val id: Int, internal val value: Int, internal 
     P3_MIN(10, 1, AdapterSetting.Name.P3_MIN),
     /**
      * Required: with the default gap between transmitted bytes the ECU of the owner's vehicle does not
-     * answer a 16-byte address read (measured 2026-12-22, docs/vehicle/s3-openport-transport.md §2.3).
+     * answer a 16-byte address read (measured 2026-12-22, docs/vehicle/s3-openport-transport.md §2.4).
      */
     P4_MIN(12, 0, AdapterSetting.Name.P4_MIN),
     /** 0 = 8 bits. */

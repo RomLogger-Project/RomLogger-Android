@@ -378,6 +378,7 @@ class DailyVehicleTransportFactory(
             lastFailedStep = "usb_open"
             throw IOException("adapter not attached")
         }
+        lastFailedStep = null
         val first = opened.compareAndSet(false, true)
         val refusal = when {
             !first -> authorization.claimReconnect(generation)

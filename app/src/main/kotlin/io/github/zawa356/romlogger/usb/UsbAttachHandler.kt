@@ -91,6 +91,8 @@ class UsbAttachHandler(context: Context) {
                     onNoDevice()
                     return false
                 }
+                // An old launch intent replayed after a re-attach (activity recreated) names a device that is gone.
+                if (runCatching { mgr.deviceList.containsKey(dev.deviceName) }.getOrDefault(true).not()) return false
                 val key = UsbDeviceKey(dev.vendorId, dev.productId)
                 onDeviceAttached(key, mgr.hasPermission(dev), dev.deviceName) {
                     requestPermission(mgr, dev)
