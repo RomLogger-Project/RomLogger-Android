@@ -85,8 +85,6 @@ record setup INFO "sdk=$(sh_adb getprop ro.build.version.sdk), throwaway CA inst
 
 adb logcat -c 2>/dev/null; adb logcat -b crash -c 2>/dev/null
 adb shell settings put system screen_off_timeout 1800000 >/dev/null 2>&1
-# No on-screen keyboard: it would cover the fields; `input text` sends key events without it.
-for ime in $(sh_adb ime list -s); do adb shell ime disable "$ime" >/dev/null 2>&1; done
 
 # --- helpers --------------------------------------------------------------------------
 slow_find() { # slow_find <mode> <text>: from the top, small steps that cannot fling past a row
@@ -100,6 +98,17 @@ slow_find() { # slow_find <mode> <text>: from the top, small steps that cannot f
   done
   return 1
 }
+# The on-screen keyboard is not in the uiautomator dump, so taps on fields behind it would type keys.
+# Android re-enables a default keyboard when all are disabled, so close it after each entry instead.
+hide_keyboard() {
+  local i
+  for i in 1 2 3 4 5; do
+    sh_adb dumpsys input_method | grep -q "mInputShown=true" || return 0
+    adb shell input keyevent KEYCODE_BACK; sleep 1
+  done
+  return 1
+}
+type_text() { sleep 1; adb shell input text "$1"; sleep 1; hide_keyboard; }
 tap_slow() { local pos; pos=$(slow_find "$1" "$2") || return 1; adb shell input tap $pos; sleep 1; }
 open_settings() { tap_text exact "設定" 15 && wait_for prefix "← メーター" 10 >/dev/null; }
 to_meter() { tap_text prefix "← メーター" 10; wait_meter 15; }
@@ -133,11 +142,12 @@ slow_find regex "^▶ 項目の対応状況（読取可能 [1-9]" >/dev/null || 
 record setup_v1 PASS "synthetic SSM source and synthetic definition active"
 
 tap_slow exact "Server URL (https://...)" || abort pairing "Server URL field not found"
-adb shell input text "$URL"; sleep 1
+type_text "$URL" || abort pairing "keyboard not closed after the URL"
 dump_ui; find_node exact "$URL" >/dev/null || abort pairing "typed URL not in the field"
 scroll_find exact "ペアリングコード（8桁）" 3 >/dev/null || abort pairing "code field not found"
-tap_text exact "ペアリングコード（8桁）" 5; sleep 1
-adb shell input text 12345678; sleep 1
+tap_text exact "ペアリングコード（8桁）" 5
+type_text 12345678 || abort pairing "keyboard not closed after the code"
+dump_ui; find_node exact "$URL" >/dev/null || abort pairing "URL field changed while typing the code"
 scroll_find exact "登録" 3 >/dev/null || abort pairing "登録 button not found"
 tap_text exact "登録" 5
 sleep 5
