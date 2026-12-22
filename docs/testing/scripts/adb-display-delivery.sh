@@ -5,7 +5,8 @@
 # layout must stay held until it is chosen on the device. The automatic switch after a proven
 # standstill is covered by RemoteDisplayPresetReceiverTest.
 
-display_put() { # display_put <version> <name> <ttl_s> [after_plan]
+display_put() { # display_put <version> <name> <ttl_s> [after_plan]; returns once the app has been offered it
+  local before i; before=$(server_get display_id)
   python3 - "$WORK/display.json" "$@" <<'PY'
 import json, os, sys
 path, version, name, ttl = sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4])
@@ -17,6 +18,9 @@ if name == "BAD":
     spec["preset"]["widgets"][0]["imageUrl"] = "https://example.invalid/a.png"
 open(path + ".tmp", "w").write(json.dumps(spec)); os.replace(path + ".tmp", path)
 PY
+  # The server gives the request its ID at the next claim; until then display_wait would read the previous one.
+  for i in $(seq 1 60); do [ "$(server_get display_id)" != "$before" ] && return 0; sleep 0.5; done
+  return 1
 }
 # display_wait <state> <timeout_s>: prints "state reason shown" of the current request's report.
 display_wait() {

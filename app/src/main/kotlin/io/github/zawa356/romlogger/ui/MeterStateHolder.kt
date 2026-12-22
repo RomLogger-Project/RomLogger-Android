@@ -12,10 +12,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 
 /**
  * Samples the input flows at a fixed period (default 100 ms = at most 10 recompositions
@@ -54,9 +56,12 @@ class MeterStateHolder(
         profileName = profileName.value, runStartedAtMs = runStartedAtMs.value, vehicle = vehicle.value,
     )
 
-    val uiState: StateFlow<MeterUiState> = flow {
+    val uiState: StateFlow<MeterUiState> = channelFlow {
+        // The polled inputs run only while something collects them; reading `.value` alone would leave
+        // them at their initial value for ever. Collected here, so they run exactly while the meter is shown.
+        for (input in listOf(spoolStats, measurement, profileName, runStartedAtMs)) launch { input.collect { } }
         while (true) {
-            emit(current())
+            send(current())
             delay(periodMs)
         }
     }.distinctUntilChanged()
