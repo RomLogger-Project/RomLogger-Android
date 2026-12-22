@@ -112,6 +112,16 @@ class ProductCatalogTest {
         assertTrue(none.statuses.values.none { "5E5E" in it.detail })
     }
 
+    @Test fun ecuSpecificFloatReadsFourConsecutiveBytes() {
+        val ecu = """<ecuparam id="E900" name="Feedback Knock Correction (4-byte)*"><ecu id="5E5E5E5E01"><address length="4">0xFE0100</address></ecu>
+              <conversions><conversion units="degrees" expr="x" storagetype="float"/></conversions></ecuparam>"""
+        val c = catalog(wrap(p("A1", "Engine Speed", """<conversion units="rpm" expr="x"/>"""), ecu))
+        val a = c.bind(listOf("ecu.knock_correction"), init("5E5E5E5E01")).addresses.getValue("ecu.knock_correction")
+        assertEquals(listOf(0xFE0100, 0xFE0101, 0xFE0102, 0xFE0103), a.addresses)
+        assertEquals(4, a.byteLength)
+        assertEquals(-1.5, a.decode(byteArrayOf(0xBF.toByte(), 0xC0.toByte(), 0, 0))) // IEEE 754, big endian
+    }
+
     @Test fun standardItemWinsOverEcuSpecific() {
         val c = catalog(wrap(p("A1", "IAM", """<conversion units="multiplier" expr="x/16"/>"""),
             """<ecuparam id="E1" name="IAM*"><ecu id="5E5E5E5E01"><address>0x000400</address></ecu><conversions><conversion units="multiplier" expr="x"/></conversions></ecuparam>"""))

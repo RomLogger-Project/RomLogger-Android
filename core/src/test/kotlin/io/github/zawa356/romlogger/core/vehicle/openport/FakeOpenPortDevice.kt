@@ -55,12 +55,14 @@ class FakeOpenPortDevice(
      */
     var omitSeq = false
     /** Success reply to `ats` (null = like an unknown command: no reply at all). */
-    var atsReply: ((seq: Int?) -> String)? = { "aro $it" }
+    var atsReply: ((seq: Int?) -> String)? = { if (it == null) "aro" else "aro $it" }
+    /** False: `ats` is answered but has no effect. */
+    var appliesSettings = true
     /** Accepted `ats` values by J2534 parameter id; cleared when the channel closes. */
     val timing = mutableMapOf<Int, Int>()
     /**
-     * ASSUMPTION, not observed on hardware: the ECU ignores a request whose transmission takes longer
-     * than this (inter-byte gap = P4_MIN, J2534 default 5 ms). Null = any request is answered.
+     * The ECU ignores a request whose transmission takes longer than this (null = any is answered). On the
+     * vehicle a 16-byte read was answered after 34 and 64 ms of sending, never after 110 ms (X270, 2026-12-22).
      */
     var ecuGivesUpAfterMs: Double? = null
 
@@ -120,10 +122,10 @@ class FakeOpenPortDevice(
     /** Handles one line; returns how many payload bytes after it were consumed. */
     private fun handle(line: String, bytes: ByteArray, payloadAt: Int): Int {
         val tokens = line.split(' ')
-        val seq = tokens.last().toIntOrNull()
         val head = tokens.first()
+        val seq = if (head.startsWith("ats") && tokens.size == 3) null else tokens.last().toIntOrNull()
         errorFor?.let { (prefix, code) ->
-            if (line.startsWith(prefix)) { errorFor = null; reply("are $code ${seq ?: ""}".trim()); return payloadLen(head, tokens) }
+            if (line.startsWith(prefix)) { errorFor = null; reply("are $code ${seq ?: ""}".trim(), numbered = seq != null); return payloadLen(head, tokens) }
         }
         when {
             head == "ati" -> reply("ari $firmware")
@@ -149,8 +151,8 @@ class FakeOpenPortDevice(
             }
             head.startsWith("ats") -> {
                 val r = atsReply ?: return 0
-                timing[tokens[1].toInt()] = tokens[2].toInt()
-                reply(r(seq))
+                if (appliesSettings) timing[tokens[1].toInt()] = tokens[2].toInt()
+                reply(r(seq), numbered = false)
             }
             head.startsWith("atc") -> { timing.clear(); openChannels.remove(head.substring(3).toInt()); reply("aro $seq") }
             head.startsWith("att") -> {
@@ -207,8 +209,8 @@ class FakeOpenPortDevice(
         emit(byteArrayOf('a'.code.toByte(), 'r'.code.toByte(), ('0'.code + ch).toByte(), (1 + body.size).toByte(), status.toByte()) + body)
     }
 
-    private fun reply(raw: String) {
-        val text = if (omitSeq && !raw.startsWith("ari")) raw.substringBeforeLast(' ') else raw
+    private fun reply(raw: String, numbered: Boolean = true) {
+        val text = if (omitSeq && numbered && !raw.startsWith("ari")) raw.substringBeforeLast(' ') else raw
         val verb = text.substring(2, 3)
         if (dropNextReplyFor.peek() == verb) { dropNextReplyFor.poll(); return }
         if (lateNextReplyFor.peek() == verb) { lateNextReplyFor.poll(); heldReplies.add(text); return }

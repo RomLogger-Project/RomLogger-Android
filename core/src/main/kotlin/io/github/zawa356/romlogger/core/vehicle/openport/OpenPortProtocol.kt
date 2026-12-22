@@ -34,9 +34,6 @@ sealed class OpenPortCommand {
      * (`aro [n]` = 0, `arr 16 <mV> [n]` = 2, `arf3 0 [n]` = 2). Unused when not [numbered].
      */
     internal open val replyArgs: Int = 0
-
-    /** Another reply verb accepted only with the matching command number (documentation is unclear). */
-    internal open val altReplyVerb: Char? = null
     internal abstract fun line(seq: Int): String
     internal open fun payload(): ByteArray = EMPTY
 
@@ -76,14 +73,14 @@ sealed class OpenPortCommand {
     }
 
     /**
-     * `ats3 <id> <value>`: one setting of the open K-line channel (J2534 SET_CONFIG). It is
-     * held by the adapter for this channel only; nothing is written to the ECU or to flash.
+     * `ats3 <id> <value>`: one setting of the open K-line channel (J2534 SET_CONFIG). It is held by
+     * the adapter for this channel only; nothing is written to the ECU or to flash. Sent without a
+     * command number, the form RomRaider's driver uses and both known firmwares answer with `aro`.
      */
-    class SetKLineSetting(val timing: KLineSetting) : OpenPortCommand() {
+    class SetKLineSetting(val setting: KLineSetting) : OpenPortCommand() {
         override val replyVerb = 'o'
-        override val altReplyVerb = 's'
-        override val numbered = true
-        override fun line(seq: Int) = "ats$CHANNEL_ISO9141 ${timing.id} ${timing.value} $seq"
+        override val numbered = false
+        override fun line(seq: Int) = "ats$CHANNEL_ISO9141 ${setting.id} ${setting.value}"
     }
 
     /** `atf3 1 0 1` + mask 00 + pattern 00: a pass-all filter (none = nothing delivered). */
@@ -140,12 +137,15 @@ sealed class OpenPortCommand {
 
 /**
  * The only adapter settings this app sends: J2534 parameter ids, values and order as RomRaider sends
- * them for SSM on K-line (LOOPBACK is left out: the app does not use the echo). With the J2534 default P4_MIN (5 ms between transmitted bytes) a long address read
- * would take well over 100 ms to send.
+ * them for SSM on K-line (LOOPBACK is left out: the app does not use the echo).
  */
-enum class KLineSetting(internal val id: Int, internal val value: Int, internal val setting: AdapterSetting.Name) {
+enum class KLineSetting(internal val id: Int, internal val value: Int, internal val factName: AdapterSetting.Name) {
     P1_MAX(7, 1, AdapterSetting.Name.P1_MAX),
     P3_MIN(10, 1, AdapterSetting.Name.P3_MIN),
+    /**
+     * Required: with the default gap between transmitted bytes the ECU of the owner's vehicle does not
+     * answer a 16-byte address read (measured 2026-12-22, docs/vehicle/s3-openport-transport.md §2.3).
+     */
     P4_MIN(12, 0, AdapterSetting.Name.P4_MIN),
     /** 0 = 8 bits. */
     DATA_BITS(32, 0, AdapterSetting.Name.DATA_BITS),

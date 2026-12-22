@@ -164,12 +164,12 @@ class OpenPortLink(
             }
             if (command.numbered && !isReplyTo(command, n, ev)) { strayReplies++; noteUnmatched(ev); continue }
             // A late numbered reply of an earlier, timed-out command is not ours.
-            if (!command.numbered && ev.verb == 'e' && ev.tokens.size >= 2) { strayReplies++; noteUnmatched(ev); continue }
+            if (!command.numbered && (ev.verb == 'e' && ev.tokens.size >= 2 || ev.verb == 'o' && ev.tokens.isNotEmpty())) { strayReplies++; noteUnmatched(ev); continue }
             if (ev.verb == 'e') {
                 val code = ev.tokens.firstOrNull()?.toIntOrNull()
                 throw OpenPortException("${describe(command)} refused by adapter (J2534 error $code)", code)
             }
-            if (ev.verb != command.replyVerb && ev.verb != command.altReplyVerb) { strayReplies++; noteUnmatched(ev); continue }
+            if (ev.verb != command.replyVerb) { strayReplies++; noteUnmatched(ev); continue }
             return ev
         }
     }
@@ -180,9 +180,6 @@ class OpenPortLink(
      * the adapter has not shown that it numbers replies.
      */
     private fun isReplyTo(command: OpenPortCommand, n: Int, ev: OpenPortEvent.Reply): Boolean {
-        if (ev.verb == command.altReplyVerb) {
-            return (ev.trailingNumber == n).also { if (it) adapterNumbersReplies = true }
-        }
         val args = when (ev.verb) {
             'e' -> 1
             command.replyVerb -> command.replyArgs
@@ -374,16 +371,15 @@ class OpenPortSession(
     private val io: UsbBulkIo,
     private val clock: Clock,
     timeouts: OpenPortTimeouts = OpenPortTimeouts(),
-    /** False: leave the adapter's K-line timing at its defaults (it did not answer the settings before). */
-    private val applyTiming: Boolean = true,
 ) : AutoCloseable {
     private val link = OpenPortLink(io, clock, timeouts)
     private val settings = mutableListOf<AdapterSetting>()
     private var requestsSent = 0
     private var maxSendMs = 0L
 
-    /** The adapter did not answer a timing setting; the session is out of sync and must be closed. */
-    val timingUnanswered: Boolean get() = settings.any { it.result == AdapterSettingResult.NO_REPLY }
+    /** The adapter refused a setting the ECU cannot be read without: trying again gives the same answer. */
+    var requiredSettingRefused = false
+        private set
     private var channelOpen = false
     @Volatile
     private var closed = false
@@ -494,7 +490,7 @@ class OpenPortSession(
         step("open:ato3") { link.execute(OpenPortCommand.OpenSsmKLine) }
         channelOpen = true
         try {
-            step("open:ats3") { applyTiming() }
+            step(SETTINGS_STEP) { applySettings() }
             step("open:atf3") { link.execute(OpenPortCommand.PassAllFilter) }
         } catch (e: OpenPortException) {
             releaseChannel()
@@ -503,22 +499,22 @@ class OpenPortSession(
         link.discardKLineData()
     }
 
-    /** A refusal (`are`) is noted and the default stays; no reply ends the session like any other command. */
-    private fun applyTiming() {
+    /** A refused optional setting is noted; a refused [KLineSetting.P4_MIN] or no reply ends the session. */
+    private fun applySettings() {
         settings.clear()
-        for (t in KLineSetting.entries) {
-            fun note(r: AdapterSettingResult, code: Int? = null) { settings += AdapterSetting(t.setting, r, code) }
-            if (!applyTiming) { note(AdapterSettingResult.SKIPPED); continue }
+        for (s in KLineSetting.entries) {
+            fun note(r: AdapterSettingResult, code: Int? = null) { settings += AdapterSetting(s.factName, r, code) }
             try {
-                link.execute(OpenPortCommand.SetKLineSetting(t))
+                link.execute(OpenPortCommand.SetKLineSetting(s))
                 note(AdapterSettingResult.ACCEPTED)
             } catch (e: OpenPortException) {
                 if (link.gone) throw e
                 if (link.outOfSync) {
                     note(AdapterSettingResult.NO_REPLY)
-                    throw OpenPortException("$t: ${e.message}" + (link.lastStrayShape?.let { "; other reply: $it" } ?: ""))
+                    throw OpenPortException("$s: ${e.message}" + (link.lastStrayShape?.let { "; other reply: $it" } ?: ""))
                 }
                 note(AdapterSettingResult.REFUSED, e.j2534Error)
+                if (s == KLineSetting.P4_MIN) { requiredSettingRefused = true; throw OpenPortException("$s: ${e.message}", e.j2534Error) }
             }
         }
     }
@@ -609,6 +605,9 @@ class OpenPortSession(
     companion object {
         /** Above this, pin 16 looks powered by a vehicle (USB alone reads ~0.1 V publicly). */
         const val VEHICLE_ABSENT_MAX_MV = 3_000
+
+        /** [failedStep] when the K-line settings could not be applied. */
+        const val SETTINGS_STEP = "open:ats3"
         private const val MAX_PLAUSIBLE_MV = 60_000
     }
 }

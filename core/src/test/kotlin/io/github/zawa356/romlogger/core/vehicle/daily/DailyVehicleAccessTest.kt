@@ -19,6 +19,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import java.io.IOException
 import io.github.zawa356.romlogger.core.diagnostics.DiagIssue
+import io.github.zawa356.romlogger.core.diagnostics.adapterIssueOfOpenFailure
 import io.github.zawa356.romlogger.core.diagnostics.ecuIssueOf
 import io.github.zawa356.romlogger.core.vehicle.EcuLinkFailure
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmErrorKind
@@ -191,22 +192,22 @@ class DailyVehicleAccessTest {
         assertEquals(1 + DailyVehicleLimits.MAX_CONSECUTIVE_RECONNECTS, probe.usbOpens)
     }
 
-    @Test fun adapterWithoutTimingSettingsIsReadWithItsDefaultsAfterOneReconnect() = runTest {
-        val probe = Probe { vehicle().also { it.atsReply = null } }
-        val a = auth()
-        val src = source(DailyVehicleTransportFactory(a, clock) { probe.open() })
-        src.start(request) { }
-        runCurrent(); advanceTimeBy(5_000); runCurrent()
-        assertEquals(SourceStatus.RUNNING, src.state.value.status, src.state.value.detail)
-        assertEquals(2, probe.usbOpens)
-        assertTrue(probe.devices[1].lines.none { it.startsWith("ats") })
-        src.stop(); runCurrent()
-        // A remote switch of the same run opens at once instead of spending the reconnect budget again.
-        val ticket = a.grantSwitch()!!.also { it.confirmPreviousLinkHealthy() }
-        val f = DailyVehicleTransportFactory(a, clock, switchTicket = ticket) { probe.open() }
-        f.open().close()
-        assertNull(f.lastFailedStep)
-        assertEquals(1, a.totalReconnects)
+    @Test fun failedKLineSettingsAreNamedAndNeverRetriedForEver() = runTest {
+        // Refused: final at once. Unanswered: within the reconnect budget.
+        for ((silent, opens) in listOf(false to 1, true to 1 + DailyVehicleLimits.MAX_CONSECUTIVE_RECONNECTS)) {
+            val probe = Probe { vehicle().also { d -> if (silent) d.atsReply = null else d.errorFor = "ats3 12" to 15 } }
+            val f = DailyVehicleTransportFactory(auth(), clock) { probe.open() }
+            val src = source(f)
+            src.start(request) { }
+            runCurrent()
+            assertEquals(DiagIssue.ADAPTER_SETTING_FAILED, adapterIssueOfOpenFailure(!silent, f.lastFailedStep, f.lastFirmware))
+            advanceTimeBy(600_000); runCurrent()
+            assertEquals(SourceStatus.ERROR, src.state.value.status)
+            assertEquals(opens, probe.usbOpens)
+            assertTrue((if (silent) "P1_MAX" else "P4_MIN") in src.state.value.detail!!, src.state.value.detail)
+            assertTrue(probe.devices.all { it.closed && it.ecu!!.requests.isEmpty() })
+            src.stop()
+        }
     }
 
     @Test fun spentReconnectBudgetStillShowsWhyTheEcuWasLost() = runTest {

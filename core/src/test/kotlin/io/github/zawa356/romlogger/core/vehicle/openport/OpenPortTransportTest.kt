@@ -13,6 +13,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -23,7 +24,7 @@ private fun rec(ch: Int, status: Int, vararg body: Int) =
         ByteArray(body.size) { body[it].toByte() }
 
 /** Commands the transport is allowed to put on the wire (by line prefix). */
-private val ALLOWED_LINE = Regex("^(ati|atr 16 \\d+|ata \\d+|ato3 512 4800 0 \\d+|ats3 (7 1|10 1|12 0|32 0|22 0) \\d+|atf3 1 0 1 \\d+|att3 \\d+ 0 \\d+ \\d+|atc3 \\d+)$")
+private val ALLOWED_LINE = Regex("^(ati|atr 16 \\d+|ata \\d+|ato3 512 4800 0 \\d+|ats3 (7 1|10 1|12 0|32 0|22 0)|atf3 1 0 1 \\d+|att3 \\d+ 0 \\d+ \\d+|atc3 \\d+)$")
 
 class OpenPortTransportTest {
     private val clock = ManualClock()
@@ -64,8 +65,8 @@ class OpenPortTransportTest {
         val subclasses = OpenPortCommand::class.java.permittedSubclasses.map { it.simpleName }.toSet()
         assertEquals(setOf("Identify", "ReadBatteryVoltage", "CloseAll", "OpenSsmKLine", "PassAllFilter",
             "CloseSsmKLine", "TransmitSsm", "SetKLineSetting"), subclasses)
-        assertEquals(listOf("ats3 7 1 9\r\n", "ats3 10 1 9\r\n", "ats3 12 0 9\r\n",
-            "ats3 32 0 9\r\n", "ats3 22 0 9\r\n"),
+        assertEquals(listOf("ats3 7 1\r\n", "ats3 10 1\r\n", "ats3 12 0\r\n",
+            "ats3 32 0\r\n", "ats3 22 0\r\n"),
             KLineSetting.entries.map { String(OpenPortCommand.SetKLineSetting(it).toBytes(9), Charsets.US_ASCII) })
     }
 
@@ -577,14 +578,16 @@ class OpenPortTransportTest {
 
     @Test
     fun longReadsAreAnsweredOnceTheAdapterSendsWithoutGaps() {
-        dev.ecuGivesUpAfterMs = 60.0 // init: 6 bytes, about 42 ms with the default gap; the read below: 11 bytes or more
+        dev.ecuGivesUpAfterMs = 80.0 // init: 6 bytes, about 42 ms with the default gap; the read below: 16 bytes, about 113 ms
         val plan = listOf(TestParams.rpm, TestParams.coolant)
-        val slow = OpenPortSession(dev, clock, applyTiming = false)
+        dev.appliesSettings = false
+        val slow = OpenPortSession(dev, clock)
         SsmReader(slow.openSsmTransport(), clock).let { r ->
             assertIs<SsmOutcome.Ok<*>>(r.init())
-            assertTrue(r.poll(r.plan(plan)).allFailed, "the fake reproduces the symptom without the settings")
+            assertTrue(r.poll(r.plan(plan)).allFailed, "the symptom of rc.1")
         }
         slow.close()
+        dev.appliesSettings = true
         val s = OpenPortSession(dev, clock)
         val t = s.openSsmTransport()
         val r = SsmReader(t, clock)
@@ -608,13 +611,23 @@ class OpenPortTransportTest {
     }
 
     @Test
-    fun aTimingReplyInTheSettingFormIsAcceptedOnlyWithItsNumber() {
-        dev.atsReply = { "ars3 0 $it" }
-        OpenPortSession(dev, clock).use { assertEquals(5, ackedSettings(it.openSsmTransport()).count { s -> s.second == "ACCEPTED" }) }
-        dev.atsReply = { "ars3 7 1" }
+    fun aRefusedP4MinIsAFailureBecauseTheEcuCannotBeReadWithoutIt() {
+        dev.errorFor = "ats3 12" to 15
+        val s = OpenPortSession(dev, clock)
+        val e = assertFailsWith<OpenPortException> { s.openSsmTransport() }
+        assertTrue("P4_MIN" in e.message!! && "15" in e.message!!, e.message)
+        assertTrue(s.requiredSettingRefused)
+        s.close()
+        assertTrue(s.closeReport!!.confirmed)
+        assertTrue(ecu.requests.isEmpty())
+    }
+
+    @Test
+    fun aLateNumberedReplyIsNotTakenForASetting() {
+        dev.atsReply = { "aro 300" }
         OpenPortSession(dev, clock).use { s ->
             val e = assertFailsWith<OpenPortException> { s.openSsmTransport() }
-            assertTrue("P1_MAX" in e.message!! && e.message!!.endsWith("other reply: ars/3"), e.message)
+            assertTrue("P1_MAX" in e.message!! && e.message!!.endsWith("other reply: aro/1"), e.message)
         }
     }
 
@@ -624,7 +637,7 @@ class OpenPortTransportTest {
         val s = OpenPortSession(dev, clock)
         assertFailsWith<OpenPortException> { s.openSsmTransport() }
         assertEquals("open:ats3", s.failedStep)
-        assertTrue(s.timingUnanswered)
+        assertFalse(s.requiredSettingRefused, "may be tried again")
         s.close()
         assertEquals(listOf("ati", "atr", "ata", "atr", "ato3", "ats3", "atc3", "ata"), dev.lines.map { it.split(' ').first() })
         assertTrue(ecu.requests.isEmpty())

@@ -129,9 +129,6 @@ class DailyRunAuthorization internal constructor(
     @Volatile var pinnedFirmware: String? = null
         private set
 
-    /** The run's adapter left a K-line timing setting unanswered: later opens (switches included) go without them. */
-    @Volatile internal var skipTiming = false
-
     override val isRevoked: Boolean get() = revoked
 
     /** Reconnects used in this run (UI "再接続 n/3"). */
@@ -411,7 +408,7 @@ class DailyVehicleTransportFactory(
             lastFailedStep = "usb_open"
             throw IOException("adapter could not be opened: ${e.javaClass.simpleName}")
         }
-        val session = OpenPortSession(io, clock, timeouts, applyTiming = !authorization.skipTiming)
+        val session = OpenPortSession(io, clock, timeouts)
         try {
             val id = session.identify()
             lastFirmware = id.firmware
@@ -425,10 +422,10 @@ class DailyVehicleTransportFactory(
             return LinkReleasingTransport(AllowlistedSsmTransport(t), releaseLink)
         } catch (e: Exception) {
             lastFailedStep = session.failedStep ?: lastFailedStep
-            if (session.timingUnanswered) authorization.skipTiming = true
             try { session.close() } finally { releaseLink() }
             if (e is VehicleSafetyRefusedException) throw e
             val step = session.failedStep
+            if (session.requiredSettingRefused) throw VehicleSafetyRefusedException("OpenPort K-line setting refused (${e.message})")
             if (step == VOLTAGE_WINDOW_STEP && authorization.automatic &&
                 (session.lastVehicleMillivolts ?: Int.MAX_VALUE) < FieldVehicleLimits.MIN_VEHICLE_MV) {
                 throw IOException("pin 16 below the vehicle window")

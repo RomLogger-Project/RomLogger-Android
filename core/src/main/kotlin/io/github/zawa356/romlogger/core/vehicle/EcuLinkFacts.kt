@@ -3,7 +3,7 @@ package io.github.zawa356.romlogger.core.vehicle
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmErrorKind
 
 /** How the adapter answered one of its own K-line settings. */
-enum class AdapterSettingResult { ACCEPTED, REFUSED, NO_REPLY, SKIPPED }
+enum class AdapterSettingResult { ACCEPTED, REFUSED, NO_REPLY }
 
 /** [name] is a fixed J2534 parameter name; [errorCode] the adapter's J2534 code when refused. */
 data class AdapterSetting(val name: Name, val result: AdapterSettingResult, val errorCode: Int? = null) {
@@ -31,7 +31,6 @@ data class EcuLinkFacts(
                 AdapterSettingResult.ACCEPTED -> "ok"
                 AdapterSettingResult.REFUSED -> "err${s.errorCode ?: ""}"
                 AdapterSettingResult.NO_REPLY -> "noreply"
-                AdapterSettingResult.SKIPPED -> "skipped"
             })
         }
         add("tx=$requestsSent")
