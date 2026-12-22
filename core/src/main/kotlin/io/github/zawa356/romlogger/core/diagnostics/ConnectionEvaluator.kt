@@ -187,7 +187,8 @@ fun ecuIssueOf(status: SourceStatus?, detail: String?): DiagIssue? = when (statu
         EcuReadinessReasons.INIT_FAILED -> DiagIssue.ECU_INIT_FAILED
         EcuReadinessReasons.PLAN_REFUSED -> DiagIssue.ECU_PLAN_REFUSED
         EcuReadinessReasons.NO_RESPONSE -> DiagIssue.ECU_NO_RESPONSE
-        else -> DiagIssue.ECU_LINK_ERROR
+        // Lost while polling: retried like the other two. The Server reason code stays as it is.
+        else -> if (detail.orEmpty().startsWith("ECU polling failed")) DiagIssue.ECU_NO_RESPONSE else DiagIssue.ECU_LINK_ERROR
     }
 }
 

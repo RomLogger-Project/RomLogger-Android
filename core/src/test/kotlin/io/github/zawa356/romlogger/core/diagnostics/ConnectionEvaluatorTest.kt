@@ -270,7 +270,7 @@ class ConnectionEvaluatorTest {
         assertEquals(DiagIssue.ECU_PLAN_REFUSED, error("ECU plan refused after init: x"))
         assertEquals(DiagIssue.ECU_PLAN_REFUSED, error("none of the requested parameters is readable for this ECU"))
         assertEquals(DiagIssue.ECU_NO_RESPONSE, error("ECU stopped responding (TIMEOUT); reconnecting"))
-        assertEquals(DiagIssue.ECU_LINK_ERROR, error("ECU polling failed: IOException"))
+        assertEquals(DiagIssue.ECU_NO_RESPONSE, error("ECU polling failed: IOException"))
         assertEquals(DiagIssue.ECU_LINK_ERROR, error(null))
         assertEquals(DiagIssue.ECU_CONNECTING, ecuIssueOf(SourceStatus.CONNECTING, null))
         assertEquals(DiagIssue.ECU_RECONNECTING, ecuIssueOf(SourceStatus.UNAVAILABLE, "vehicle interface not available: IOException"))

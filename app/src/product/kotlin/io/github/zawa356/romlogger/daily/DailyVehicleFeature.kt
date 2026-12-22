@@ -21,6 +21,7 @@ import io.github.zawa356.romlogger.core.diagnostics.UsbPresence
 import io.github.zawa356.romlogger.core.diagnostics.VehicleDiagFacts
 import io.github.zawa356.romlogger.core.diagnostics.adapterIssueOfIdentity
 import io.github.zawa356.romlogger.core.diagnostics.adapterIssueOfOpenFailure
+import io.github.zawa356.romlogger.core.diagnostics.ecuIssueOf
 import io.github.zawa356.romlogger.core.model.Provenance
 import io.github.zawa356.romlogger.core.model.RawObservation
 import io.github.zawa356.romlogger.core.util.SystemClock
@@ -282,17 +283,20 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
             ssm.state.collect { st ->
                 if (link.stopped || current !== link) return@collect
                 val a = link.auth
+                // S8: the source retries these by itself (same classification as the diagnosis screen).
+                val retried = st.status == SourceStatus.ERROR &&
+                    ecuIssueOf(st.status, st.detail).let { it == DiagIssue.ECU_INIT_FAILED || it == DiagIssue.ECU_NO_RESPONSE }
                 val line = when (st.status) {
                     SourceStatus.RUNNING -> "読取中" + (if (provenance == Provenance.SYNTHETIC) "（合成）" else "")
                     SourceStatus.CONNECTING -> if ((a?.consecutiveReconnects ?: 0) > 0)
                         "再接続 ${a!!.consecutiveReconnects}/${DailyVehicleLimits.MAX_CONSECUTIVE_RECONNECTS}" else "接続中"
                     SourceStatus.UNAVAILABLE -> "再接続待ち（${a?.consecutiveReconnects ?: 0}/${DailyVehicleLimits.MAX_CONSECUTIVE_RECONNECTS}）"
-                    SourceStatus.ERROR -> "ECU 停止: " + (st.detail ?: "エラー") +
+                    SourceStatus.ERROR -> (if (retried) "ECU 再接続待ち: " else "ECU 停止: ") + (st.detail ?: "エラー") +
                         (link.factory?.lastFailedStep?.let { " [$it]" } ?: "")
                     else -> st.status.name
                 }
                 _ui.update { it.copy(linkLine = line) }
-                if (st.status == SourceStatus.ERROR) {
+                if (st.status == SourceStatus.ERROR && !retried) {
                     // ECU stops; GNSS/IMU keep recording (their own channel). No restart from here.
                     _ui.update { it.copy(message = "ECU の読取を停止しました（GNSS/IMU の記録は継続）。再開は記録を停止してから開始し直してください") }
                 }
@@ -442,7 +446,8 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     override fun onUsbDetached() {
         access.endRun()
         checkedDevice = null; checkedFirmware = null; checkedMillivolts = null
-        checkedAdapter = null; current?.adapterOpen?.last = null
+        // Same lock as endRunState, which hands the open result of the run over to checkedAdapter.
+        synchronized(linkLock) { checkedAdapter = null; current?.adapterOpen?.last = null }
         _ui.update {
             it.copy(adapterLine = "アダプターが外されました", adapterOk = false,
                 message = if (current != null && _ui.value.mode == VehicleSourceMode.OPENPORT) "アダプターが外されたため ECU の読取を停止しました" else it.message)
@@ -484,8 +489,8 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         val devices = runCatching { usb?.deviceList?.values?.toList() }.getOrNull().orEmpty()
         val dev = devices.firstOrNull { UsbAdapterCatalog.classify(it.vendorId, it.productId) == VehicleAdapterKind.OPENPORT2 }
         val link = current
-        // The open of the run in progress is newer than a manual check; both only for the attached device.
-        val adapter = (link?.adapterOpen?.last ?: checkedAdapter)?.takeIf { it.deviceName == dev?.deviceName }
+        // In a run only its own open counts (no result of an earlier check or run); only for the attached device.
+        val adapter = (if (link != null) link.adapterOpen.last else checkedAdapter)?.takeIf { it.deviceName == dev?.deviceName }
         val ecuStatus = link?.ssm?.state?.value?.status
         // The stored catalog is parsed at most once per process (by the first refreshUi or here).
         val syntheticDefinition =
