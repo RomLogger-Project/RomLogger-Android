@@ -14,6 +14,12 @@ interface AgentApi {
     fun reconcile(req: WireReconcileRequest): ApiResult<WireReconcileResponse>
     /** IF-004: immutable per [snapshotId]; repeating the same content is accepted. */
     fun putCapabilitySnapshot(snapshotId: String, req: WireCapabilitySnapshotRequest): ApiResult<WireStatusResult>
+
+    // Display delivery v1 (S12): independent of the command calls above.
+    fun claimDisplay(req: WireDisplayClaimRequest): ApiResult<WireDisplayClaimResponse> =
+        ApiResult.NotConfigured("display_delivery_not_supported")
+    fun reportDisplay(req: WireDisplayReportRequest): ApiResult<WireStatusResult> =
+        ApiResult.NotConfigured("display_delivery_not_supported")
 }
 
 sealed class ApiResult<out T> {

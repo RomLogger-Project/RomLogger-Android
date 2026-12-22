@@ -36,6 +36,11 @@ import io.github.zawa356.romlogger.core.remote.RemoteActions
 import io.github.zawa356.romlogger.core.remote.RemoteCommandProcessor
 import io.github.zawa356.romlogger.core.remote.RemoteFlags
 import io.github.zawa356.romlogger.core.remote.SuspendAiChangesHandler
+import io.github.zawa356.romlogger.core.remote.display.DisplayReceiverHost
+import io.github.zawa356.romlogger.core.remote.display.RemoteDisplayPresetReceiver
+import io.github.zawa356.romlogger.core.remote.display.RemoteDisplayStatus
+import io.github.zawa356.romlogger.core.config.display.BuiltInDisplayPresets
+import io.github.zawa356.romlogger.core.config.display.DisplayPreset
 import io.github.zawa356.romlogger.core.spool.Spool
 import io.github.zawa356.romlogger.core.spool.SqliteSpool
 import io.github.zawa356.romlogger.core.sync.GnssUploadGate
@@ -69,7 +74,10 @@ import io.github.zawa356.romlogger.variant.VariantPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -372,7 +380,50 @@ class AppGraph(context: Context) {
         val rev = snap.profileRevisionId?.let { runCatching { spool.profileRevision(it) }.getOrNull() }
         val summary = runCatching { remotePlan.summary() }.getOrNull()
         return MeasurementStatusText.chips(summary, AppliedMeasurementView.build(snap, rev, nowMs), remoteTestSession.remainingMs(),
-            remotePermissionActive = remotePlan.permissionActive(), aiChangesSuspended = remoteFlags.aiChangesSuspended)
+            remotePermissionActive = remotePlan.permissionActive(), aiChangesSuspended = remoteFlags.aiChangesSuspended) +
+            listOfNotNull(displayReceiver.status.value.heldReason?.let { MeasurementChip("表示変更を保留中（停車後に反映）", false) })
+    }
+
+    /**
+     * S12: display presets from the Server. Same stored owner permission as measurement changes, but a
+     * separate path: it only changes AppSettings.activeDisplayPresetId (what the meter shows).
+     */
+    val displayReceiver: RemoteDisplayPresetReceiver by lazy {
+        RemoteDisplayPresetReceiver(api, sqlDriver, SystemClock, UuidGenerator, DisplayReceiverHost(
+            scope = { settings.settings.value.let { it.deviceId to it.vehicleId } },
+            permitted = { VariantPolicy.REMOTE_PERSISTENT_PERMISSION_ALLOWED && runtimePrefs.remoteChangesAllowed.value },
+            stopReason = {
+                when {
+                    loggingStoppedByUser -> "logging_stopped_by_user"
+                    remoteFlags.aiChangesSuspended -> "ai_changes_suspended"
+                    else -> null
+                }
+            },
+            appliedPlan = { remotePlan.handler.currentAppliedPlan() },
+            snapshot = { session.snapshot.value },
+            selectedPresetId = { settings.settings.value.activeDisplayPresetId },
+            selectPreset = { id -> runCatching { settings.update { it.copy(activeDisplayPresetId = id) } }.isSuccess },
+            lookup = productVocabulary::find,
+        )).also { receiver ->
+            if (VariantPolicy.REMOTE_PERSISTENT_PERMISSION_ALLOWED) appScope.launch(Dispatchers.IO) {
+                // Once a second while recording (vehicle standstill), rarely otherwise (expiry only).
+                session.snapshot.map { it.loggerState == io.github.zawa356.romlogger.core.acquisition.LoggerState.LOGGING }
+                    .distinctUntilChanged()
+                    .collectLatest { logging ->
+                        while (true) {
+                            runCatching { receiver.tick() }
+                            delay(if (logging) 1_000 else 30_000)
+                        }
+                    }
+            }
+        }
+    }
+
+    /** Built-in presets plus the received one (the shown one, else the newest of this vehicle), as id -> preset. */
+    fun displayPresetChoices(selectedId: String, status: RemoteDisplayStatus): List<Pair<String, DisplayPreset>> {
+        val shown = displayReceiver.resolve(selectedId)?.let { selectedId to it }
+        val received = shown ?: status.customPreset?.let { p -> status.customPresetId?.let { it to p } }
+        return BuiltInDisplayPresets.all.map { it.presetId to it } + listOfNotNull(received)
     }
 
     private val statusReporter by lazy {
@@ -392,6 +443,7 @@ class AppGraph(context: Context) {
             statusReport = { statusReporter.report(snapshotForCurrentAssignment(), spool.stats()) },
             remoteReconcile = { remote.reconcile() },
             remotePoll = { remote.pollOnce() },
+            displayPoll = { displayReceiver.pollOnce() },
             // S5: 2 s claim polling only while recording with remote changes enabled.
             remoteFast = {
                 session.snapshot.value.loggerState == io.github.zawa356.romlogger.core.acquisition.LoggerState.LOGGING &&

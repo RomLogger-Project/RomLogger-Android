@@ -33,6 +33,12 @@ class BackgroundCycle(
     private val remoteScheduler: RemotePollScheduler = RemotePollScheduler(slowMs = remoteIntervalMs),
     /** S11: sends the capability snapshot when it changed; owns its backoff. Last, so it delays nothing else of the cycle. */
     private val capabilitySync: () -> CapabilitySyncResult = { CapabilitySyncResult.NOTHING },
+    /**
+     * S12: display delivery, same cadence as the measurement claim but its own backoff and always
+     * last, so it can delay neither a measurement change nor telemetry.
+     */
+    private val displayPoll: () -> Any? = { },
+    private val displayScheduler: RemotePollScheduler = RemotePollScheduler(slowMs = remoteIntervalMs),
 ) : SyncRunner {
     override val status: StateFlow<SyncStatus> get() = telemetry.status
 
@@ -50,6 +56,8 @@ class BackgroundCycle(
             runCatching { statusReport() }
         }
         if (!fast) remoteStep(fast)
+        val displayNow = clock.nowMs()
+        if (displayScheduler.due(displayNow, fast)) displayScheduler.onPolled(displayNow, runCatching(displayPoll).getOrNull())
         if (now - lastPurgeMs >= purgeIntervalMs) {
             lastPurgeMs = now
             runCatching { purgeAcked() }

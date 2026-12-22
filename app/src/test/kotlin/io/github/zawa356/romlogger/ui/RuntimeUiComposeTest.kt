@@ -96,7 +96,7 @@ class RuntimeUiComposeTest {
 
     @Test fun remotePermissionIsHiddenUnlessTheBuildOffersIt() {
         compose.setContent { RomLoggerTheme { RuntimeSection(RuntimeUi(), RuntimeCallbacks()) } }
-        compose.onNodeWithText("遠隔からの計測変更を許可").assertDoesNotExist()
+        compose.onNodeWithText("遠隔からの計測・表示の変更を許可").assertDoesNotExist()
     }
 
     @Test fun remotePermissionSwitchForwardsTheChoice() {
@@ -104,10 +104,33 @@ class RuntimeUiComposeTest {
         compose.setContent {
             RomLoggerTheme { RemotePermissionSection(RuntimeUi(remotePermissionAvailable = true), RuntimeCallbacks(onSetRemotePermission = { set += it })) }
         }
-        compose.onNodeWithText("遠隔からの計測変更を許可").assertExists()
+        compose.onNodeWithText("遠隔からの計測・表示の変更を許可").assertExists()
         compose.onNodeWithText("この記録で試験を開始").assertDoesNotExist()
         compose.onNode(androidx.compose.ui.test.isToggleable()).performClick()
         org.junit.Assert.assertEquals(listOf(true), set)
+    }
+
+    @Test fun heldDisplayOffersApplyOnlyWhenNotKnownToMove() {
+        val calls = mutableListOf<String>()
+        val ui = androidx.compose.runtime.mutableStateOf(RuntimeUi(remotePermissionAvailable = true, remotePermission = true,
+            remoteDisplay = io.github.zawa356.romlogger.core.remote.display.RemoteDisplayStatus("合成の表示", "vehicle_moving")))
+        compose.setContent {
+            RomLoggerTheme {
+                RemotePermissionSection(ui.value, RuntimeCallbacks(onApplyHeldDisplay = { calls += "apply" }, onDismissHeldDisplay = { calls += "dismiss" }))
+            }
+        }
+        compose.onNodeWithText("保留中の表示変更: 合成の表示（走行中のため停車待ち）").assertExists()
+        compose.onNodeWithText("停車中なので反映する").performClick() // disabled
+        assertEquals(emptyList<String>(), calls)
+        ui.value = ui.value.copy(remoteDisplay = ui.value.remoteDisplay.copy(heldReason = "stop_state_unknown"))
+        compose.waitForIdle()
+        compose.onNodeWithText("停車中なので反映する").performClick()
+        compose.onNodeWithText("この変更を使わない").performClick()
+        assertEquals(listOf("apply", "dismiss"), calls)
+        ui.value = ui.value.copy(remoteDisplay = io.github.zawa356.romlogger.core.remote.display.RemoteDisplayStatus(lastProblem = "expired_while_held"))
+        compose.waitForIdle()
+        compose.onNodeWithText("前回の表示変更は反映していません（期限切れ）").assertExists()
+        compose.onNodeWithText("停車中なので反映する").assertDoesNotExist()
     }
 
     @Test fun deviceSensorSwitchIsHiddenUnlessTheBuildAllowsIt() {

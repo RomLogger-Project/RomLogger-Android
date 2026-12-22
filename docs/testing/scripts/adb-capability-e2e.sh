@@ -123,10 +123,10 @@ check snapshot_device "$DEVICE" "$(sql "SELECT DISTINCT device_id FROM v1_capabi
 # --- 2. the owner's two permissions: the device on the Server (once), the switch in the app ------
 bash "$STATE/admin.sh" product_v1.measurement.cli --operator synthetic-e2e simulated-device --device-id "$DEVICE" --on >/dev/null ||
   abort permit_device "Server CLI refused"
-slow_find exact "遠隔からの計測変更を許可" >/dev/null || abort permission "switch not found"
-sw=$(find_switch "遠隔からの計測変更を許可") || abort permission "switch not on the row"
+slow_find exact "遠隔からの計測・表示の変更を許可" >/dev/null || abort permission "switch not found"
+sw=$(find_switch "遠隔からの計測・表示の変更を許可") || abort permission "switch not on the row"
 adb shell input tap ${sw% *}; sleep 2; dump_ui
-sw=$(find_switch "遠隔からの計測変更を許可"); check permission true "${sw##* }" "遠隔からの計測変更を許可 is ON"
+sw=$(find_switch "遠隔からの計測・表示の変更を許可"); check permission true "${sw##* }" "遠隔からの計測・表示の変更を許可 is ON"
 screenshot permission
 
 # --- 3. run; the AI lists, requests, and the app changes the running measurement -------------------

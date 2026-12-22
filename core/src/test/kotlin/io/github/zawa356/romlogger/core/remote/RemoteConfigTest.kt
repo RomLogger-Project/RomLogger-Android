@@ -1,9 +1,6 @@
 package io.github.zawa356.romlogger.core.remote
 
 import io.github.zawa356.romlogger.core.config.AppSettings
-import io.github.zawa356.romlogger.core.config.display.BuiltInDisplayPresets
-import io.github.zawa356.romlogger.core.config.display.DisplayPreset
-import io.github.zawa356.romlogger.core.config.display.DisplayPresetValidator
 import io.github.zawa356.romlogger.core.config.profile.BuiltInProfiles
 import io.github.zawa356.romlogger.core.config.profile.MeasurementProfile
 import io.github.zawa356.romlogger.core.config.profile.ProfileRevisionFactory
@@ -26,9 +23,9 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 /**
- * S2-D / S4-A3: Server-driven measurement plan / display preset receiving. All plans here are
+ * S2-D / S4-A3: Server-driven measurement plan receiving. All plans here are
  * SYNTHETIC fixtures in the wire v1.2 lease shape (RomRaiderServer main b2c46fc,
- * measurement_plan_v1.md §4). Display presets still have no Server contract.
+ * measurement_plan_v1.md §4). Display presets: RemoteDisplayPresetReceiverTest.
  */
 class RemoteConfigTest {
     private val dbFile: File = File.createTempFile("remote-config", ".db").also { it.deleteOnExit() }
@@ -74,17 +71,10 @@ class RemoteConfigTest {
 
     class ProcessDeath : Error("simulated process death")
 
-    private class FakeDisplay(var preset: DisplayPreset?) : DisplayPresetSink {
-        var applied = 0
-        override fun active(): DisplayPreset? = preset
-        override fun apply(preset: DisplayPreset): Boolean { applied++; this.preset = preset; return true }
-    }
-
     private val factory = ProfileRevisionFactory(UuidGenerator, clock)
     private val defFp = "romlogger-standard-parameters-v1"
     private val logger = FakeLogger(factory.create(BuiltInProfiles.byId("standard")!!, defFp))
-    private val display = FakeDisplay(BuiltInDisplayPresets.byId("standard"))
-    private val applier = RemoteConfigApplier(factory, { defFp }, logger, display)
+    private val applier = RemoteConfigApplier(factory, { defFp }, logger)
 
     // ------------------------------------------------------------ fixtures
 
@@ -223,42 +213,6 @@ class RemoteConfigTest {
     @Test fun identicalMeasurementKeepsRevision() {
         val r = assertIs<RemoteApplyResult.MeasurementUnchanged>(applier.applyMeasurement(BuiltInProfiles.byId("standard")!!))
         assertEquals(logger.active.profileRevisionId, r.profileRevisionId)
-        assertEquals(0, logger.switches)
-    }
-
-    @Test fun displayOnlyChangeKeepsMeasurementProfile() {
-        val before = logger.active
-        val r = applier.applyDisplayPreset(BuiltInDisplayPresets.byId("engine")!!)
-        assertIs<RemoteApplyResult.DisplayApplied>(r)
-        assertEquals("engine", display.preset!!.presetId)
-        assertEquals(before, logger.active)
-        assertEquals(0, logger.switches)
-        assertEquals(1, logger.segments.size)
-    }
-
-    @Test fun displayDuplicateOrOlderVersionRejected() {
-        val std = BuiltInDisplayPresets.byId("standard")!!
-        assertEquals(RemoteApplyResult.Rejected("display_preset_already_active"), applier.applyDisplayPreset(std))
-        val changedSameVersion = std.copy(name = "Standard X")
-        assertEquals(RemoteApplyResult.Rejected("display_preset_version_not_newer"), applier.applyDisplayPreset(changedSameVersion))
-        assertIs<RemoteApplyResult.DisplayApplied>(applier.applyDisplayPreset(std.copy(name = "Standard X", version = 2)))
-    }
-
-    @Test fun displayReceiverFlagsAndLocalGate() {
-        val json = DisplayPresetValidator.encode(BuiltInDisplayPresets.byId("driving")!!)
-        val off = RemoteDisplayPresetReceiver(RemoteConfigFlags.PRODUCTION, applier, { false }, { false })
-        assertEquals(RemoteApplyResult.Rejected("display_preset_remote_disabled"), off.receive(json))
-        assertEquals(0, display.applied)
-
-        var p = true
-        var s = false
-        val on = RemoteDisplayPresetReceiver(RemoteConfigFlags(applyDisplayPreset = true), applier, { p }, { s })
-        assertEquals("local_safety_gate:remote_changes_paused_by_user", (on.receive(json) as RemoteApplyResult.Rejected).code)
-        p = false; s = true
-        assertEquals("local_safety_gate:ai_changes_suspended", (on.receive(json) as RemoteApplyResult.Rejected).code)
-        s = false
-        assertEquals("display_preset_invalid", (on.receive("""{"schemaVersion":1}""") as RemoteApplyResult.Rejected).code)
-        assertIs<RemoteApplyResult.DisplayApplied>(on.receive(json))
         assertEquals(0, logger.switches)
     }
 
