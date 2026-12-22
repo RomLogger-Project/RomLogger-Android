@@ -353,6 +353,9 @@ class DailyVehicleTransportFactory(
     private val generation = authorization.newGeneration()
     private val opened = AtomicBoolean(false)
 
+    /** This adapter left a K-line timing setting unanswered: later opens of this link go without them. */
+    @Volatile private var skipTiming = false
+
     @Volatile var lastFirmware: String? = null
         private set
     @Volatile var lastMillivolts: Int? = null
@@ -408,7 +411,7 @@ class DailyVehicleTransportFactory(
             lastFailedStep = "usb_open"
             throw IOException("adapter could not be opened: ${e.javaClass.simpleName}")
         }
-        val session = OpenPortSession(io, clock, timeouts)
+        val session = OpenPortSession(io, clock, timeouts, applyTiming = !skipTiming)
         try {
             val id = session.identify()
             lastFirmware = id.firmware
@@ -422,6 +425,7 @@ class DailyVehicleTransportFactory(
             return LinkReleasingTransport(AllowlistedSsmTransport(t), releaseLink)
         } catch (e: Exception) {
             lastFailedStep = session.failedStep ?: lastFailedStep
+            if (session.timingUnanswered) skipTiming = true
             try { session.close() } finally { releaseLink() }
             if (e is VehicleSafetyRefusedException) throw e
             val step = session.failedStep

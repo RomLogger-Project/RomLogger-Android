@@ -122,7 +122,7 @@ class LoggerDefinitionParser(private val limits: DefinitionLimits = DefinitionLi
             val enc = ENCODING_RE.find(xmlDecl.value)?.groupValues?.get(1)?.uppercase()
             if (enc != null && enc !in ALLOWED_ENCODINGS) throw DefinitionParseException("unsupported encoding $enc")
         }
-        val decls = DOCTYPE_RE.findAll(text).toList()
+        val decls = DOCTYPE_RE.findAll(text).take(2).toList()
         if (decls.isEmpty()) return bytes
         val from = decls[0].range.first
         val simple = SIMPLE_DOCTYPE_RE.find(text, from)?.takeIf { it.range.first == from }
@@ -141,7 +141,7 @@ class LoggerDefinitionParser(private val limits: DefinitionLimits = DefinitionLi
     /**
      * End (exclusive) of a `<!DOCTYPE logger [ ... ]>` at [from], or null when it is anything but
      * whitespace and ELEMENT/ATTLIST declarations without quotes, `%`, `&` or brackets. No quotes
-     * means no default or fixed attribute value, so dropping the subset loses no data. One forward
+     * means no default or fixed attribute value, so dropping the subset loses no attribute. One forward
      * pass by hand: a repeated regex group could overflow the stack on a long subset.
      */
     private fun internalSubsetDoctypeEnd(text: String, from: Int): Int? {

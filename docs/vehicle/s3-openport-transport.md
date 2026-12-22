@@ -9,7 +9,7 @@
 
 ## 1. 結論
 
-- `core/vehicle/openport/` に OpenPort 2.0 の**ホスト側プロトコルを Kotlin で独自実装**した【実装済】。送れるアダプタコマンドは 7 種（`ati` / `atr 16` / `ata` / `ato3 4608 4800 0` / `atf3 1 0 1`＋pass-all / `atc3` / `att3`＋読取専用 SSM 要求）に**構造的に限定**し、ファームウェア更新・電圧設定・K-line init・定期送信・設定書込みは組み立てる手段がない。
+- `core/vehicle/openport/` に OpenPort 2.0 の**ホスト側プロトコルを Kotlin で独自実装**した【実装済】。送れるアダプタコマンドは 8 種（`ati` / `atr 16` / `ata` / `ato3 4608 4800 0` / `ats3` の固定値 3 つ（§2.2、rc.2 で追加） / `atf3 1 0 1`＋pass-all / `atc3` / `att3`＋読取専用 SSM 要求）に**構造的に限定**し、ファームウェア更新・電圧設定・K-line init・定期送信・それ以外の設定変更は組み立てる手段がない。
 - `att3` の中身は既存の SSM allowlist（`0xBF` 追加データなし / `0xA8` 単発応答・1〜84 アドレス）を**コマンド生成時と transport の write 時の二重に**再検査する。
 - **車両未接続を確認できないと K-line チャネルを開かない**。`ato3` の直前に毎回 `atr 16` を読み直し、応答が `arr 16 <mV> [<seq>]` の形でない・値が不自然・3,000 mV 超のいずれかなら拒否する。車両接続用のモードは実装しておらず（S4 の許可後に追加）、S3 の承認範囲を transport 側で強制する。
 - USB `0403:CC4D` だけを OpenPort として扱う。`CC4B`（ブートローダー）と `CC4C`（SD カード時のストレージ）は公開資料上別モードのため UNKNOWN（fail closed）にした（S2 で OPENPORT2 扱いだったのを変更）。
@@ -42,7 +42,7 @@
 | F8 | **フィルタ設定前は受信が届かない**。pass-all は mask 0 / pattern 0、`atf3 1 0 1` + `00 00` | roffe §4、bisak §7.9 の実例 [V] | `PassAllFilter` |
 | F9 | `att<ch> <len> <txflags> <budget_us> <seq>` + payload。budget 0 は即タイムアウト、DLL 既定は 1 s | bisak §4 [V/P]、roffe §4 | `TransmitSsm`（1,000,000 µs） |
 | F10 | K-line 受信レコード: status 0x00 はデータ（timestamp なし）、0x80/0x40 は 4 B timestamp のみ、0x20 はループバック、0x10 は送信通知 | bisak §7.9 **[P]（エコーは実測、受信フレームは未実測）** | `OpenPortKLineRecords.dataOf`: 実機で確認できるまで **status がちょうど 0x00 のレコードだけ**をデータとし、それ以外（未知ビット・本体付き END を含む）は破棄して計数 |
-| F11 | LOOPBACK 既定 off ではエコーなし | bisak §7.9 [V] | `ats` を送らない（エコーが来ても破棄、`SsmExchanger` もエコー除去可） |
+| F11 | LOOPBACK 既定 off ではエコーなし | bisak §7.9 [V] | LOOPBACK は設定しない（エコーが来ても破棄、`SsmExchanger` もエコー除去可） |
 | F12 | `atr 16` → `arr 16 <mV> <seq>`（fw 1.15.4340 は `<seq>` なし、F15）（bisak §3 の実例 `atr 16 3 -> arr 16 108 3`）。USB 給電のみで 130–152 mV | bisak §3・§8.2 [V] | 車両未接続判定（3,000 mV 以下）。形が違えば読めない扱い |
 | F13 | `ata` は全チャネルを閉じ出力を off にする | bisak §4 [V] | 開始時・終了時 |
 | F14 | `atx` はブートローダー（フラッシュ消去につながる）、`atv`/`atp` は電圧・アプリサービス | bisak §4・§12、roffe §4 | **生成不能**（`commandSetIsClosed` 試験で固定） |
@@ -50,7 +50,11 @@
 
 ### 2.2 確証がなく、送らない／決め打ちしないもの
 - **4800 bps が実際に設定されるか**: bisak §5「baud は検査されない」、`ato3 512 5 0` が DATA_RATE 10400 を返した例がある【P】。所有者は Windows の RomRaider（ベンダー DLL 経由）で 4800 の SSM を約 7Hz で読めている（指示書 §3 S2-A、所有者報告）ため、ファームウェアが 4800 を受け付ける可能性は高い【推測】。**確認には `atg3 1`（DATA_RATE 読出し）が要るが、本実装の allowlist には入れていない**。S3-A で必要と判断したら、読取専用として追加を統括に提案する。
-- P1_MAX / P3_MIN / P4_MIN / PARITY / DATA_BITS の設定（`ats`）は送らない。ISO 9141 での対応は資料で未確認。J2534 既定（8N1）に依存【未検証】。
+- PARITY / DATA_BITS / LOOPBACK の設定（`ats`）は送らない。J2534 既定（8N1、LOOPBACK off）に依存【未検証】。
+- **P1_MAX=1 / P3_MIN=1 / P4_MIN=0 は rc.2 から送る**（`ato3` の直後に `ats3 7 1` / `ats3 10 1` / `ats3 12 0`。`KLineTiming`、この 3 組以外は組み立てられない）。
+  - 理由: rc.1 の X10 確認（2026-12-22、fw 1.17.4877 の互換機）で、init（`0xBF`、6 バイト）には応答があり、アドレス読取（`0xA8`、16 バイト）だけが TIMEOUT になった。P4_MIN（送信バイト間隔）の J2534 既定が 5 ms とされるため、長い要求ほど送信が間延びし、ECU が打ち切ったという説明が付く【推測、実車で未確認】。RomRaider は同じ 3 値を設定している。
+  - アダプタの K-line チャネルの一時設定で、ECU やアダプタのフラッシュには書かない。
+  - `ats` の応答の形は資料で未確認。`aro <seq>`、または番号が一致する `ars … <seq>` を受理とする。`are` は記録して既定のまま続行。**無応答なら §3 の規則どおりリンクを閉じ**、同じ計測中の次の再接続からは `ats` を省いて既定の動作（rc.1 と同じ）で開く。
 - 5-baud init / fast init（`atw` / `aty`）は SSM に不要で、送らない。
 - K-line 受信レコードの実際の分割（1 応答が何レコードに分かれるか）は未実測。transport は data レコードを連結したバイト列を返し、SSM フレームの境界は既存 `SsmFrameDecoder` が決めるので、分割方法に依存しない。
 - 互換機（所有者の機材）が純正と同じ応答をするかは不明。
@@ -59,7 +63,7 @@
 
 | ファイル | 役割 |
 | --- | --- |
-| `core/vehicle/openport/OpenPortProtocol.kt` | `OpenPortCommand`（閉じた 7 コマンド）、`OpenPortStreamDecoder`（任意分割・ゴミ混入に耐える増分デコーダ、行長 256 上限、非印字文字の行は破棄）、`OpenPortKLineRecords`（K-line data だけを通す） |
+| `core/vehicle/openport/OpenPortProtocol.kt` | `OpenPortCommand`（閉じた 8 コマンド）、`OpenPortStreamDecoder`（任意分割・ゴミ混入に耐える増分デコーダ、行長 256 上限、非印字文字の行は破棄）、`OpenPortKLineRecords`（K-line data だけを通す） |
 | `core/vehicle/openport/OpenPortTransport.kt` | `UsbBulkIo`（bulk pipe 抽象）、`OpenPortLink`（番号付け・応答照合・待ち時間・抜去検出、待機中に届いた K-line data を保持）、`OpenPortSession`（identify → 車両未接続確認 → open/filter → `VehicleTransport` → close で `atc3`/`ata`） |
 | `core/vehicle/adapter/VehicleAdapters.kt` | SSM allowlist を `SsmRequestAllowlist` に切り出し、`AllowlistedSsmTransport` と `TransmitSsm` が共用 |
 | `app/usb/AndroidUsbBulkIo.kt` | `UsbDeviceConnection` 上の `UsbBulkIo`。`BulkPipeSelector` が選んだ interface だけを claim、標準 CDC SET_CONTROL_LINE_STATE（DTR/RTS）だけを送る。`bulkTransfer` の負値はタイムアウトと失敗を区別できないため、機器一覧に残っていればタイムアウト扱い |
@@ -69,6 +73,7 @@
 挙動の要点:
 - write: allowlist 再検査 → `att3` を1回の bulk write → `aro` を待つ（budget 1 s ＋ 0.5 s）。`are 9` 等は `IOException` → 既存 `SsmExchanger` が TRANSPORT エラー → 欠測（0 埋めしない）。
 - read: 受信済み K-line data を返す。なければ指定時間 bulk IN を待つ。0 = タイムアウト、-1 = 抜去後。
+- 診断（rc.2）: `VehicleTransport.linkFacts()` が、設定の受理結果、送信回数、受信データ長、破棄したレコードの status 別件数と長さを返す（中身は含まない）。ECU の無応答時に `SsmEcuSource` の詳細へ付け、再接続上限で止まったときも直前のエラーを残す。診断の共有テキストにも 1 行で出る。例: `POLL TIMEOUT partial=0 P1_MAX=ok P3_MIN=ok P4_MIN=ok tx=6 rx=57 drop=80x6(4)`（`drop` は status 16進 x 件数(長さ)）。
 - 抜去: bulk IN/OUT の失敗で `gone`。以後の write は例外、read は -1。`SsmEcuSource` が既存の再接続ループで新しいセッションを開く。
 - **部分書込み**（行だけ届いて payload が欠けた等）でも `gone` にし、以後一切書かない（`close()` の `atc3`/`ata` も送らない）。アダプタが次の行を payload として K-line に流すのを防ぐため。
 - スレッド: リンクは単一の所有スレッド（ポーリングループ）からだけ使う。USB 抜去の通知を受けた別スレッドから `close()` を呼ばない。
@@ -80,8 +85,8 @@
 
 ## 4. 試験（`core/src/test/.../vehicle/openport/`、合成のみ）
 
-`OpenPortTransportTest` 42 件、`FakeOpenPortDevice`（公開記述から自作した合成アダプタ。実装は参照していない）:
-- 符号化: 7 コマンドのバイト列、`TransmitSsm` が書込み系 SSM・ASCII・空・budget 0 を拒否、コマンド集合が閉じていること。
+`OpenPortTransportTest`、`FakeOpenPortDevice`（公開記述から自作した合成アダプタ。実装は参照していない）:
+- 符号化: 8 コマンドのバイト列、`TransmitSsm` が書込み系 SSM・ASCII・空・budget 0 を拒否、コマンド集合が閉じていること。
 - 復号: 1/3/7/64 バイト分割での応答とレコードの分離、payload 中の "ar"、ゴミ、過長行・非印字行、K-line レコードの選別（loopback / START / END / 送信通知 / 他チャネル / 空）。
 - セッション: identify はチャネルを開かない、エコー・`aro` 前のデータ・3 バイト分割レコード・START/END・5 バイト USB パケットでも SsmReader の init/read が正しい値を返す、**送信された全行が allowlist の正規表現に一致**。
 - 安全: VBATT 12.4 V や読取不可でチャネルを開かない、`ati` 無応答で停止、`ato3` 失敗で送信しない、`atf3` 失敗でチャネル解放。

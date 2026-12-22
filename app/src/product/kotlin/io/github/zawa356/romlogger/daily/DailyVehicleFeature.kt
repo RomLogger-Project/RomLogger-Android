@@ -50,6 +50,7 @@ import io.github.zawa356.romlogger.core.vehicle.daily.SwitchEvidence
 import io.github.zawa356.romlogger.core.vehicle.daily.SwitchRestoreRule
 import io.github.zawa356.romlogger.core.vehicle.daily.SwitchTicket
 import io.github.zawa356.romlogger.core.vehicle.field.FieldVehicleLimits
+import io.github.zawa356.romlogger.core.vehicle.EcuLinkFailure
 import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortSession
 import io.github.zawa356.romlogger.core.vehicle.product.CatalogItemKind
 import io.github.zawa356.romlogger.core.vehicle.product.ImportResult
@@ -148,6 +149,9 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     /** S11: what the connected ECU showed, for the capability snapshot (memory only). */
     private val capabilities = EcuCapabilityObserver()
 
+    /** The last ECU link failure of the run that ended; the running link holds its own. */
+    @Volatile private var lastEcuFailure: EcuLinkFailure? = null
+
     private inner class Link(val ssm: SsmEcuSource, val factory: DailyVehicleTransportFactory?, val auth: DailyRunAuthorization?,
         val adapterOpen: AdapterOpenResult, targetHz: Double) {
         @Volatile var stopped = false
@@ -161,6 +165,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
             !stopped && auth?.automatic == true && auth.mayReconnect && !SsmEcuSource.isFinal(st)
 
         fun started() {
+            lastEcuFailure = null
             synchronized(linkLock) { current = this }
             linkRunId = graph.session.snapshot.value.runId
         }
@@ -525,6 +530,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
             watches.forEach { it.cancel() }; watches.clear()
             // S8: the open of the ended run is the newest evidence about the adapter (null again after a detach).
             current?.adapterOpen?.last?.let { checkedAdapter = it }
+            current?.ssm?.lastFailure?.let { lastEcuFailure = it }
             current = null; pendingTicket = null
             beforeSwitch = null; switched = null; restored = null
         }
@@ -572,6 +578,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                 (ecuStatus == SourceStatus.CONNECTING || ecuStatus == SourceStatus.UNAVAILABLE),
             standingBy = link != null && link.keepsWaiting(link.ssm.state.value) &&
                 (link.auth?.standingBy == true || link.adapterOpen.last?.issue == DiagIssue.ADAPTER_VOLTAGE_OUT_OF_RANGE),
+            lastEcuFailure = link?.ssm?.lastFailure ?: lastEcuFailure,
         )
     }
 

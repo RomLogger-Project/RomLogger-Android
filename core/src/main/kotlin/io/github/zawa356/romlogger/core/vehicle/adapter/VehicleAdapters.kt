@@ -139,6 +139,8 @@ class AllowlistedSsmTransport(private val delegate: VehicleTransport) : VehicleT
 
     override fun read(buffer: ByteArray, timeoutMs: Int): Int = delegate.read(buffer, timeoutMs)
 
+    override fun linkFacts() = delegate.linkFacts()
+
     override fun close() = delegate.close()
 }
 

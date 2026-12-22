@@ -57,7 +57,8 @@ class DiagnosticsSource(private val graph: AppGraph) {
             lastRun = lastRun,
             devicePending = pending,
             shareText = lastRun?.let {
-                DiagnosticsShareText.build(ShareAppInfo(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE), connection, it, pending)
+                DiagnosticsShareText.build(ShareAppInfo(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE), connection, it, pending,
+                    vehicle?.lastEcuFailure)
             },
         )
     }

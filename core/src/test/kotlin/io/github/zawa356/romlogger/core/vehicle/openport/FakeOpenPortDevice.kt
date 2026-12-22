@@ -52,6 +52,18 @@ class FakeOpenPortDevice(
      * adapter on firmware 1.15.4340 seen in the Lab (`arr 16 283`, `aro`).
      */
     var omitSeq = false
+    /** Success reply to `ats` (null = like an unknown command: no reply at all). */
+    var atsReply: ((seq: Int?) -> String)? = { "aro $it" }
+    /** Accepted `ats` values by J2534 parameter id; cleared when the channel closes. */
+    val timing = mutableMapOf<Int, Int>()
+    /**
+     * ASSUMPTION, not observed on hardware: the ECU ignores a request whose transmission takes longer
+     * than this (inter-byte gap = P4_MIN, J2534 default 5 ms). Null = any request is answered.
+     */
+    var ecuGivesUpAfterMs: Double? = null
+
+    private fun transmitMs(bytes: Int) = bytes * (10_000.0 / 4_800 + (timing[12]?.let { it * 0.5 } ?: 5.0))
+
     /** bulkOut calls made after [unplug]. */
     var writesAfterUnplug = 0
         private set
@@ -133,7 +145,12 @@ class FakeOpenPortDevice(
                 reply("arf${head.substring(3)} 0 $seq")
                 return 2 * n
             }
-            head.startsWith("atc") -> { openChannels.remove(head.substring(3).toInt()); reply("aro $seq") }
+            head.startsWith("ats") -> {
+                val r = atsReply ?: return 0
+                timing[tokens[1].toInt()] = tokens[2].toInt()
+                reply(r(seq))
+            }
+            head.startsWith("atc") -> { timing.clear(); openChannels.remove(head.substring(3).toInt()); reply("aro $seq") }
             head.startsWith("att") -> {
                 val len = tokens[1].toInt()
                 val payload = bytes.copyOfRange(payloadAt, payloadAt + len)
@@ -153,7 +170,8 @@ class FakeOpenPortDevice(
 
     private fun transmit(ch: Int, payload: ByteArray, seq: Int?) {
         if (ch !in openChannels) { reply("are 2 $seq"); return }
-        val answer = ecu?.let { e ->
+        val tooSlow = ecuGivesUpAfterMs?.let { transmitMs(payload.size) > it } == true
+        val answer = ecu?.takeUnless { tooSlow }?.let { e ->
             e.write(payload, 100)
             val buf = ByteArray(1024)
             val n = e.read(buf, 1)

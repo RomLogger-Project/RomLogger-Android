@@ -1,5 +1,6 @@
 package io.github.zawa356.romlogger.core.vehicle.openport
 
+import io.github.zawa356.romlogger.core.vehicle.AdapterSetting
 import io.github.zawa356.romlogger.core.vehicle.adapter.SsmKLineLink
 import io.github.zawa356.romlogger.core.vehicle.adapter.SsmRequestAllowlist
 
@@ -19,7 +20,8 @@ import io.github.zawa356.romlogger.core.vehicle.adapter.SsmRequestAllowlist
 /**
  * The complete set of adapter commands this app can encode. There is no public way to
  * build any other line: no firmware/bootloader (`atx`), programming voltage (`atv`/`atp`),
- * K-line init (`atw`/`aty`), periodic message (`atm`) or configuration write (`ats`).
+ * K-line init (`atw`/`aty`) or periodic message (`atm`). `ats` exists only as the three fixed
+ * K-line timing settings of [KLineTiming]; no other setting or value can be built.
  * Every channel argument is fixed to ISO 9141 K-line (channel 3) at [SsmKLineLink.BAUD].
  */
 sealed class OpenPortCommand {
@@ -32,6 +34,9 @@ sealed class OpenPortCommand {
      * (`aro [n]` = 0, `arr 16 <mV> [n]` = 2, `arf3 0 [n]` = 2). Unused when not [numbered].
      */
     internal open val replyArgs: Int = 0
+
+    /** Another reply verb accepted only with the matching command number (documentation is unclear). */
+    internal open val altReplyVerb: Char? = null
     internal abstract fun line(seq: Int): String
     internal open fun payload(): ByteArray = EMPTY
 
@@ -68,6 +73,17 @@ sealed class OpenPortCommand {
         override val replyVerb = 'o'
         override val numbered = true
         override fun line(seq: Int) = "ato$CHANNEL_ISO9141 $CONNECT_FLAGS ${SsmKLineLink.BAUD} 0 $seq"
+    }
+
+    /**
+     * `ats3 <id> <value>`: one timing setting of the open K-line channel (J2534 SET_CONFIG). It is
+     * held by the adapter for this channel only; nothing is written to the ECU or to flash.
+     */
+    class SetKLineTiming(val timing: KLineTiming) : OpenPortCommand() {
+        override val replyVerb = 'o'
+        override val altReplyVerb = 's'
+        override val numbered = true
+        override fun line(seq: Int) = "ats$CHANNEL_ISO9141 ${timing.id} ${timing.value} $seq"
     }
 
     /** `atf3 1 0 1` + mask 00 + pattern 00: a pass-all filter (none = nothing delivered). */
@@ -120,6 +136,17 @@ sealed class OpenPortCommand {
         const val MAX_TX_BUDGET_US = 5_000_000
         private val EMPTY = ByteArray(0)
     }
+}
+
+/**
+ * The only adapter settings this app sends: J2534 parameter ids with the values RomRaider uses for
+ * SSM on K-line. With the J2534 default P4_MIN (5 ms between transmitted bytes) a long address read
+ * would take well over 100 ms to send.
+ */
+enum class KLineTiming(internal val id: Int, internal val value: Int, internal val setting: AdapterSetting.Name) {
+    P1_MAX(7, 1, AdapterSetting.Name.P1_MAX),
+    P3_MIN(10, 1, AdapterSetting.Name.P3_MIN),
+    P4_MIN(12, 0, AdapterSetting.Name.P4_MIN),
 }
 
 /** Something decoded from the adapter's byte stream. */

@@ -148,7 +148,8 @@ class SsmExchanger(
                 "no valid response; ${decoder.checksumErrors} frame(s) with bad checksum")
             decoder.discardedBytes > 0 && err != null -> failed(SsmErrorKind.GARBAGE,
                 "no valid response; ${decoder.discardedBytes} bytes discarded (${err.detail})")
-            else -> failed(SsmErrorKind.TIMEOUT, "no response before deadline (${decoder.bufferedBytes} partial bytes)")
+            else -> SsmOutcome.Failed(SsmError(SsmErrorKind.TIMEOUT,
+                "no response before deadline (${decoder.bufferedBytes} partial bytes)", decoder.bufferedBytes))
         }
     }
 

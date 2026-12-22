@@ -18,6 +18,10 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import java.io.IOException
+import io.github.zawa356.romlogger.core.diagnostics.DiagIssue
+import io.github.zawa356.romlogger.core.diagnostics.ecuIssueOf
+import io.github.zawa356.romlogger.core.vehicle.EcuLinkFailure
+import io.github.zawa356.romlogger.core.vehicle.ssm.SsmErrorKind
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -185,6 +189,34 @@ class DailyVehicleAccessTest {
         runCurrent(); advanceTimeBy(600_000); runCurrent()
         assertEquals(SourceStatus.ERROR, src.state.value.status)
         assertEquals(1 + DailyVehicleLimits.MAX_CONSECUTIVE_RECONNECTS, probe.usbOpens)
+    }
+
+    @Test fun adapterWithoutTimingSettingsIsReadWithItsDefaultsAfterOneReconnect() = runTest {
+        val probe = Probe { vehicle().also { it.atsReply = null } }
+        val a = auth()
+        val src = source(DailyVehicleTransportFactory(a, clock) { probe.open() })
+        src.start(request) { }
+        runCurrent(); advanceTimeBy(5_000); runCurrent()
+        assertEquals(SourceStatus.RUNNING, src.state.value.status, src.state.value.detail)
+        assertEquals(2, probe.usbOpens)
+        assertTrue(probe.devices[1].lines.none { it.startsWith("ats") })
+        src.stop()
+    }
+
+    @Test fun spentReconnectBudgetStillShowsWhyTheEcuWasLost() = runTest {
+        // Init answered, every address read ignored: what rc.1 showed on the vehicle.
+        val probe = Probe { vehicle().also { d -> d.ecu!!.silentWhen = { it[4] == 0xA8.toByte() } } }
+        val src = source(DailyVehicleTransportFactory(auth(), clock) { probe.open() })
+        src.start(request) { }
+        runCurrent(); advanceTimeBy(600_000); runCurrent()
+        val detail = src.state.value.detail!!
+        assertEquals(DiagIssue.ECU_LINK_REFUSED, ecuIssueOf(src.state.value.status, detail))
+        assertTrue("reconnect limit" in detail && "last: ECU stopped responding (TIMEOUT: " in detail && "P4_MIN=ok" in detail, detail)
+        src.stop()
+        val f = assertNotNull(src.lastFailure, "kept after the stop")
+        assertEquals(EcuLinkFailure.Phase.POLL, f.phase)
+        assertEquals(SsmErrorKind.TIMEOUT, f.kind)
+        assertEquals(0, f.partialBytes)
     }
 
     // ---- S10: automatic runs wait for the ECU ------------------------------------------------

@@ -338,6 +338,6 @@ class LiveEcuPathTest {
 
     companion object {
         /** Every adapter line the app may emit: identify, pin 16 read, close, K-line open/filter/close, SSM transmit. */
-        val ALLOWED_LINE = Regex("^(ati|atr 16 \\d+|ata \\d+|ato3 4608 4800 0 \\d+|atf3 1 0 1 \\d+|atc3 \\d+|att3 \\d+ 0 \\d+ \\d+)$")
+        val ALLOWED_LINE = Regex("^(ati|atr 16 \\d+|ata \\d+|ato3 4608 4800 0 \\d+|ats3 (7 1|10 1|12 0) \\d+|atf3 1 0 1 \\d+|atc3 \\d+|att3 \\d+ 0 \\d+ \\d+)$")
     }
 }

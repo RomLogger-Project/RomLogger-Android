@@ -84,6 +84,7 @@ class SyncEngine(
     private var consecutiveFailures = 0
     private var nextAttemptAtMs: Long? = null
     private var lastAckAtMs: Long? = null
+    private var ackedBatch = false
 
     /** Fingerprint (token+settings) under which auth failed / server was incompatible. */
     private var blockedFingerprint: String? = null
@@ -116,7 +117,11 @@ class SyncEngine(
         return Step.Stop(SyncCycleResult.PROGRESS)
     }
 
+    @Volatile override var lastBatchFull = false
+        private set
+
     override fun runOnce(): SyncCycleResult {
+        lastBatchFull = false
         val now = clock.nowMs()
         val ctx = context() ?: run {
             publish(SyncPhase.NOT_CONFIGURED, "server URL, token, device or vehicle not configured")
@@ -275,7 +280,10 @@ class SyncEngine(
         val fitted = fitToBudget(ctx, runId, mapped)
         if (!current(ctx)) return scopeChanged()
         // A GNSS upload OFF waits on this permit, so it never lands between the check and the send.
-        return gnssGate.withSendPermit { allowed -> postChecked(ctx, runId, fitted, fromBisect, allowed) }
+        ackedBatch = false
+        val step = gnssGate.withSendPermit { allowed -> postChecked(ctx, runId, fitted, fromBisect, allowed) }
+        lastBatchFull = ackedBatch && !fromBisect && candidates.size >= batchLimit
+        return step
     }
 
     private fun isGnssObservation(r: StoredRecord) = r.kind == RecordKind.OBSERVATION && r.channel == ChannelKind.GNSS
@@ -321,6 +329,7 @@ class SyncEngine(
                     val at = clock.nowMs()
                     spool.markAcked(sent.map { it.recordId }, at)
                     lastAckAtMs = at
+                    ackedBatch = true
                     unknownProfileStreak = 0
                     Step.Continue(true)
                 } else {

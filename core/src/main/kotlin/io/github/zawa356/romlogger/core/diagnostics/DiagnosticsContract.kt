@@ -1,5 +1,6 @@
 package io.github.zawa356.romlogger.core.diagnostics
 
+import io.github.zawa356.romlogger.core.vehicle.EcuLinkFailure
 import io.github.zawa356.romlogger.core.acquisition.LoggerState
 import io.github.zawa356.romlogger.core.acquisition.SourceStatus
 import io.github.zawa356.romlogger.core.model.ChannelKind
@@ -77,6 +78,8 @@ data class VehicleDiagFacts(
     val reconnecting: Boolean,
     /** S10: an automatically started run keeps retrying (engine not started yet, low voltage while cranking). */
     val standingBy: Boolean = false,
+    /** How the ECU link failed last in the current or the just ended run (counters only); null = it did not. */
+    val lastEcuFailure: EcuLinkFailure? = null,
 )
 
 /** Everything the evaluator needs. [vehicle] null = build without the vehicle path. */

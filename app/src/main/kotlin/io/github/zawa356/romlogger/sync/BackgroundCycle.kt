@@ -26,7 +26,7 @@ class BackgroundCycle(
     private val remoteIntervalMs: Long = RemotePollScheduler.DEFAULT_SLOW_MS,
     /**
      * S5 addendum: true while recording with remote measurement changes enabled. Then claim is
-     * polled every 2 s (the service loop's SYNC_INTERVAL_MS) and BEFORE telemetry, so an upload
+     * polled every 2 s (SyncPacing of the service loop) and BEFORE telemetry, so an upload
      * backlog cannot delay an approved plan; failures back off (RemotePollScheduler).
      */
     private val remoteFast: () -> Boolean = { false },
@@ -43,6 +43,7 @@ class BackgroundCycle(
     private val displayScheduler: RemotePollScheduler = RemotePollScheduler(slowMs = remoteIntervalMs),
 ) : SyncRunner {
     override val status: StateFlow<SyncStatus> get() = telemetry.status
+    override val lastBatchFull: Boolean get() = telemetry.lastBatchFull
 
     private var lastStatusMs = Long.MIN_VALUE / 2
     private var lastPurgeMs = Long.MIN_VALUE / 2

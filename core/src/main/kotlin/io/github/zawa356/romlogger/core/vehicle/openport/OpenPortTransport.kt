@@ -2,6 +2,10 @@ package io.github.zawa356.romlogger.core.vehicle.openport
 
 import io.github.zawa356.romlogger.core.vehicle.field.FieldVehicleLimits
 import io.github.zawa356.romlogger.core.util.Clock
+import io.github.zawa356.romlogger.core.vehicle.AdapterSetting
+import io.github.zawa356.romlogger.core.vehicle.AdapterSettingResult
+import io.github.zawa356.romlogger.core.vehicle.DroppedRecords
+import io.github.zawa356.romlogger.core.vehicle.EcuLinkFacts
 import io.github.zawa356.romlogger.core.vehicle.VehicleTransport
 import io.github.zawa356.romlogger.core.vehicle.adapter.SsmRequestAllowlist
 import java.io.IOException
@@ -86,6 +90,15 @@ class OpenPortLink(
     var droppedRecords = 0
         private set
 
+    private val droppedByStatus = LinkedHashMap<Int, DroppedRecords>()
+
+    /** [droppedRecords] by status byte with body lengths (no content), most frequent first. */
+    fun droppedByStatus(): List<DroppedRecords> = droppedByStatus.values.sortedByDescending { it.count }
+
+    /** ECU data bytes received on this link. */
+    var receivedDataBytes = 0L
+        private set
+
     private val unmatched = ArrayDeque<String>()
 
     /** A command went unanswered; only cleanup may be sent (see class doc). */
@@ -151,7 +164,7 @@ class OpenPortLink(
                 val code = ev.tokens.firstOrNull()?.toIntOrNull()
                 throw OpenPortException("${describe(command)} refused by adapter (J2534 error $code)", code)
             }
-            if (ev.verb != command.replyVerb) { strayReplies++; noteUnmatched(ev); continue }
+            if (ev.verb != command.replyVerb && ev.verb != command.altReplyVerb) { strayReplies++; noteUnmatched(ev); continue }
             return ev
         }
     }
@@ -162,6 +175,9 @@ class OpenPortLink(
      * the adapter has not shown that it numbers replies.
      */
     private fun isReplyTo(command: OpenPortCommand, n: Int, ev: OpenPortEvent.Reply): Boolean {
+        if (ev.verb == command.altReplyVerb) {
+            return (ev.trailingNumber == n).also { if (it) adapterNumbersReplies = true }
+        }
         val args = when (ev.verb) {
             'e' -> 1
             command.replyVerb -> command.replyArgs
@@ -250,9 +266,16 @@ class OpenPortLink(
         val ev = decoder.next() ?: return null
         if (ev is OpenPortEvent.Frame) {
             val data = OpenPortKLineRecords.dataOf(ev)
-            if (data == null) droppedRecords++ else data.forEach { kLineData.add(it) }
+            if (data == null) noteDropped(ev) else { receivedDataBytes += data.size; data.forEach { kLineData.add(it) } }
         }
         return ev
+    }
+
+    private fun noteDropped(ev: OpenPortEvent.Frame) {
+        droppedRecords++
+        val n = ev.body.size
+        val old = droppedByStatus[ev.status] ?: DroppedRecords(ev.status, 0, n, n)
+        droppedByStatus[ev.status] = DroppedRecords(ev.status, old.count + 1, minOf(old.minLength, n), maxOf(old.maxLength, n))
     }
 
     private fun send(bytes: ByteArray) {
@@ -346,8 +369,15 @@ class OpenPortSession(
     private val io: UsbBulkIo,
     clock: Clock,
     timeouts: OpenPortTimeouts = OpenPortTimeouts(),
+    /** False: leave the adapter's K-line timing at its defaults (it did not answer the settings before). */
+    private val applyTiming: Boolean = true,
 ) : AutoCloseable {
     private val link = OpenPortLink(io, clock, timeouts)
+    private val settings = mutableListOf<AdapterSetting>()
+    private var requestsSent = 0
+
+    /** The adapter did not answer a timing setting; the session is out of sync and must be closed. */
+    val timingUnanswered: Boolean get() = settings.any { it.result == AdapterSettingResult.NO_REPLY }
     private var channelOpen = false
     @Volatile
     private var closed = false
@@ -416,15 +446,7 @@ class OpenPortSession(
             failedStep = "open:vbatt_too_high"
             throw OpenPortException("pin 16 reads $mv mV: a vehicle may be connected; refusing (adapter-only)")
         }
-        step("open:ato3") { link.execute(OpenPortCommand.OpenSsmKLine) }
-        channelOpen = true
-        try {
-            step("open:atf3") { link.execute(OpenPortCommand.PassAllFilter) }
-        } catch (e: OpenPortException) {
-            releaseChannel()
-            throw e
-        }
-        link.discardKLineData()
+        openChannel()
         return Transport()
     }
 
@@ -457,16 +479,43 @@ class OpenPortSession(
             failedStep = "open:vbatt_out_of_vehicle_range"
             throw OpenPortException("pin 16 reads $mv mV: outside the vehicle window; refusing")
         }
+        openChannel()
+        return Transport(authorization)
+    }
+
+    /** `ato3`, the timing settings, then the pass-all filter; any failure releases the channel. */
+    private fun openChannel() {
         step("open:ato3") { link.execute(OpenPortCommand.OpenSsmKLine) }
         channelOpen = true
         try {
+            step("open:ats3") { applyTiming() }
             step("open:atf3") { link.execute(OpenPortCommand.PassAllFilter) }
         } catch (e: OpenPortException) {
             releaseChannel()
             throw e
         }
         link.discardKLineData()
-        return Transport(authorization)
+    }
+
+    /** A refusal (`are`) is noted and the default stays; no reply ends the session like any other command. */
+    private fun applyTiming() {
+        settings.clear()
+        for (t in KLineTiming.entries) {
+            fun note(r: AdapterSettingResult, code: Int? = null) { settings += AdapterSetting(t.setting, r, code) }
+            if (!applyTiming) { note(AdapterSettingResult.SKIPPED); continue }
+            try {
+                link.execute(OpenPortCommand.SetKLineTiming(t))
+                note(AdapterSettingResult.ACCEPTED)
+            } catch (e: OpenPortException) {
+                if (link.gone) throw e
+                if (link.outOfSync) {
+                    note(AdapterSettingResult.NO_REPLY)
+                    val seen = link.recentUnmatched().takeLast(2)
+                    throw OpenPortException("$t: ${e.message}" + if (seen.isEmpty()) "" else "; unmatched: ${seen.joinToString(" | ")}")
+                }
+                note(AdapterSettingResult.REFUSED, e.j2534Error)
+            }
+        }
     }
 
     /**
@@ -531,6 +580,7 @@ class OpenPortSession(
             if (authorization?.isRevoked == true) throw IOException("field authorization revoked; not sent")
             SsmRequestAllowlist.check(bytes)?.let { throw IOException("refused: $it") }
             link.execute(OpenPortCommand.TransmitSsm(bytes))
+            requestsSent++
             return bytes.size
         }
 
@@ -543,6 +593,8 @@ class OpenPortSession(
                 -1
             }
         }
+
+        override fun linkFacts() = EcuLinkFacts(settings.toList(), requestsSent, link.receivedDataBytes, link.droppedByStatus())
 
         override fun close() = this@OpenPortSession.close()
     }
