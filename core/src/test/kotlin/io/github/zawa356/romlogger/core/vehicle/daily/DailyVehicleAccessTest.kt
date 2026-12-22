@@ -200,7 +200,13 @@ class DailyVehicleAccessTest {
         assertEquals(SourceStatus.RUNNING, src.state.value.status, src.state.value.detail)
         assertEquals(2, probe.usbOpens)
         assertTrue(probe.devices[1].lines.none { it.startsWith("ats") })
-        src.stop()
+        src.stop(); runCurrent()
+        // A remote switch of the same run opens at once instead of spending the reconnect budget again.
+        val ticket = a.grantSwitch()!!.also { it.confirmPreviousLinkHealthy() }
+        val f = DailyVehicleTransportFactory(a, clock, switchTicket = ticket) { probe.open() }
+        f.open().close()
+        assertNull(f.lastFailedStep)
+        assertEquals(1, a.totalReconnects)
     }
 
     @Test fun spentReconnectBudgetStillShowsWhyTheEcuWasLost() = runTest {

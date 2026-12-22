@@ -149,8 +149,12 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     /** S11: what the connected ECU showed, for the capability snapshot (memory only). */
     private val capabilities = EcuCapabilityObserver()
 
-    /** The last ECU link failure of the run that ended; the running link holds its own. */
-    @Volatile private var lastEcuFailure: EcuLinkFailure? = null
+    /** Run generation and ECU link failure of a link that ended or was replaced; the current link holds its own. */
+    @Volatile private var pastEcuFailure: Pair<Long, EcuLinkFailure>? = null
+
+    private fun keepEcuFailure(link: Link?) {
+        link?.ssm?.lastFailure?.let { pastEcuFailure = graph.runSequencer.currentGeneration to it }
+    }
 
     private inner class Link(val ssm: SsmEcuSource, val factory: DailyVehicleTransportFactory?, val auth: DailyRunAuthorization?,
         val adapterOpen: AdapterOpenResult, targetHz: Double) {
@@ -165,8 +169,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
             !stopped && auth?.automatic == true && auth.mayReconnect && !SsmEcuSource.isFinal(st)
 
         fun started() {
-            lastEcuFailure = null
-            synchronized(linkLock) { current = this }
+            synchronized(linkLock) { keepEcuFailure(current); current = this }
             linkRunId = graph.session.snapshot.value.runId
         }
 
@@ -530,7 +533,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
             watches.forEach { it.cancel() }; watches.clear()
             // S8: the open of the ended run is the newest evidence about the adapter (null again after a detach).
             current?.adapterOpen?.last?.let { checkedAdapter = it }
-            current?.ssm?.lastFailure?.let { lastEcuFailure = it }
+            keepEcuFailure(current)
             current = null; pendingTicket = null
             beforeSwitch = null; switched = null; restored = null
         }
@@ -578,7 +581,8 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                 (ecuStatus == SourceStatus.CONNECTING || ecuStatus == SourceStatus.UNAVAILABLE),
             standingBy = link != null && link.keepsWaiting(link.ssm.state.value) &&
                 (link.auth?.standingBy == true || link.adapterOpen.last?.issue == DiagIssue.ADAPTER_VOLTAGE_OUT_OF_RANGE),
-            lastEcuFailure = link?.ssm?.lastFailure ?: lastEcuFailure,
+            lastEcuFailure = link?.ssm?.lastFailure
+                ?: pastEcuFailure?.takeIf { it.first == graph.runSequencer.currentGeneration }?.second,
         )
     }
 

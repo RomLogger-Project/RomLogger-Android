@@ -90,6 +90,10 @@ class OpenPortLink(
     var droppedRecords = 0
         private set
 
+    /** Form of the last reply that matched nothing (verb and number of tokens, no text), e.g. `ars/3`. */
+    var lastStrayShape: String? = null
+        private set
+
     private val droppedByStatus = LinkedHashMap<Int, DroppedRecords>()
 
     /** [droppedRecords] by status byte with body lengths (no content), most frequent first. */
@@ -124,6 +128,7 @@ class OpenPortLink(
     val discardedBytes: Long get() = decoder.discardedBytes
 
     private fun noteUnmatched(ev: OpenPortEvent) {
+        if (ev is OpenPortEvent.Reply) lastStrayShape = "ar${ev.verb}/${ev.tokens.size}"
         val text = when (ev) {
             is OpenPortEvent.Reply -> "ar${ev.verb}${ev.rest}"
             is OpenPortEvent.Frame -> "record ch=${ev.channel} status=0x%02X len=${ev.body.size}".format(ev.status)
@@ -510,8 +515,7 @@ class OpenPortSession(
                 if (link.gone) throw e
                 if (link.outOfSync) {
                     note(AdapterSettingResult.NO_REPLY)
-                    val seen = link.recentUnmatched().takeLast(2)
-                    throw OpenPortException("$t: ${e.message}" + if (seen.isEmpty()) "" else "; unmatched: ${seen.joinToString(" | ")}")
+                    throw OpenPortException("$t: ${e.message}" + (link.lastStrayShape?.let { "; other reply: $it" } ?: ""))
                 }
                 note(AdapterSettingResult.REFUSED, e.j2534Error)
             }

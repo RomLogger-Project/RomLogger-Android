@@ -612,7 +612,7 @@ class OpenPortTransportTest {
         dev.atsReply = { "ars3 7 1" }
         OpenPortSession(dev, clock).use { s ->
             val e = assertFailsWith<OpenPortException> { s.openSsmTransport() }
-            assertTrue("P1_MAX" in e.message!! && "unmatched: ars3 7 1" in e.message!!, e.message)
+            assertTrue("P1_MAX" in e.message!! && e.message!!.endsWith("other reply: ars/3"), e.message)
         }
     }
 

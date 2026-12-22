@@ -129,6 +129,9 @@ class DailyRunAuthorization internal constructor(
     @Volatile var pinnedFirmware: String? = null
         private set
 
+    /** The run's adapter left a K-line timing setting unanswered: later opens (switches included) go without them. */
+    @Volatile internal var skipTiming = false
+
     override val isRevoked: Boolean get() = revoked
 
     /** Reconnects used in this run (UI "再接続 n/3"). */
@@ -353,9 +356,6 @@ class DailyVehicleTransportFactory(
     private val generation = authorization.newGeneration()
     private val opened = AtomicBoolean(false)
 
-    /** This adapter left a K-line timing setting unanswered: later opens of this link go without them. */
-    @Volatile private var skipTiming = false
-
     @Volatile var lastFirmware: String? = null
         private set
     @Volatile var lastMillivolts: Int? = null
@@ -373,7 +373,7 @@ class DailyVehicleTransportFactory(
 
     override fun open(): VehicleTransport {
         lastOpenOk = false
-        return openLink().also { lastOpenOk = true }
+        return openLink().also { lastOpenOk = true; lastFailedStep = null }
     }
 
     private fun openLink(): VehicleTransport {
@@ -411,7 +411,7 @@ class DailyVehicleTransportFactory(
             lastFailedStep = "usb_open"
             throw IOException("adapter could not be opened: ${e.javaClass.simpleName}")
         }
-        val session = OpenPortSession(io, clock, timeouts, applyTiming = !skipTiming)
+        val session = OpenPortSession(io, clock, timeouts, applyTiming = !authorization.skipTiming)
         try {
             val id = session.identify()
             lastFirmware = id.firmware
@@ -425,7 +425,7 @@ class DailyVehicleTransportFactory(
             return LinkReleasingTransport(AllowlistedSsmTransport(t), releaseLink)
         } catch (e: Exception) {
             lastFailedStep = session.failedStep ?: lastFailedStep
-            if (session.timingUnanswered) skipTiming = true
+            if (session.timingUnanswered) authorization.skipTiming = true
             try { session.close() } finally { releaseLink() }
             if (e is VehicleSafetyRefusedException) throw e
             val step = session.failedStep

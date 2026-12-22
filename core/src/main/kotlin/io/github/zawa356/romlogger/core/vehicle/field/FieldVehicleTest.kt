@@ -237,7 +237,7 @@ class FieldVehicleTransportFactory(
             // Missing device / no permission: still final for this authorization (no retry loop).
             throw VehicleSafetyRefusedException("adapter could not be opened: ${e.javaClass.simpleName}")
         }
-        val session = OpenPortSession(io, clock, timeouts)
+        val session = OpenPortSession(io, clock, timeouts, applyTiming = false)
         try {
             val id = session.identify()
             lastFirmware = id.firmware

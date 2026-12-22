@@ -35,7 +35,7 @@ object SsmResponses {
     fun parseInit(frame: SsmFrame): SsmOutcome<SsmInitResponse> {
         if (frame.direction != SsmDirection.ECU_TO_TESTER) return failed(SsmErrorKind.BAD_DIRECTION, "not an ECU response")
         if (frame.command != SsmProtocol.RESP_INIT) {
-            return failed(SsmErrorKind.UNEXPECTED_RESPONSE, "expected 0xFF, got 0x%02X".format(frame.command))
+            return failed(SsmErrorKind.UNEXPECTED_RESPONSE, "not an init response")
         }
         val d = frame.data()
         val min = 1 + SsmProtocol.SSM_ID_LENGTH + SsmProtocol.ROM_ID_LENGTH
@@ -51,7 +51,7 @@ object SsmResponses {
     fun parseRead(frame: SsmFrame, expectedAddressCount: Int): SsmOutcome<ByteArray> {
         if (frame.direction != SsmDirection.ECU_TO_TESTER) return failed(SsmErrorKind.BAD_DIRECTION, "not an ECU response")
         if (frame.command != SsmProtocol.RESP_READ_ADDRESSES) {
-            return failed(SsmErrorKind.UNEXPECTED_RESPONSE, "expected 0xE8, got 0x%02X".format(frame.command))
+            return failed(SsmErrorKind.UNEXPECTED_RESPONSE, "not an address read response")
         }
         val d = frame.data()
         if (d.size - 1 != expectedAddressCount) {
