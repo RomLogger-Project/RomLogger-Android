@@ -1,0 +1,48 @@
+package io.github.zawa356.romlogger.core.diagnostics
+
+/** App build facts of the shared text. [versionName] is printed only when it looks like a version. */
+data class ShareAppInfo(val versionName: String, val versionCode: Int)
+
+/**
+ * Short text the user previews and shares explicitly (S8-B). Allow-list by construction: every line is made of
+ * fixed Japanese labels, enum names, integers and durations. The only strings that reach this object are the
+ * app version, which must match [VERSION], and [RunSummary.runId], which is never read.
+ */
+object DiagnosticsShareText {
+    /** 0.1.0, 0.1.0-daily, 0.1.0-updatetest-daily (app/build.gradle.kts). */
+    private val VERSION = Regex("[0-9]{1,4}\\.[0-9]{1,4}\\.[0-9]{1,4}(-[a-z]{1,16}){0,2}")
+
+    fun build(app: ShareAppInfo, connection: ConnectionDiagnostics, lastRun: LastRun, devicePending: Long?): String =
+        buildList {
+            add("RomLogger 診断メモ")
+            add("アプリ版: ${app.versionName.takeIf(VERSION::matches) ?: "不明"}（${app.versionCode}）")
+            add("現在の入力: ${if (connection.synthetic) "合成" else "実測"}")
+            add("最初に確認する段階: ${connection.firstBlocked?.let(::stage) ?: "なし"}")
+            add("[接続の段階]")
+            connection.stages.forEach { add(stage(it)) }
+            add("[直近の記録]")
+            RunSummaryText.lines(lastRun, devicePending).forEach { (label, value) -> add("$label: $value") }
+            add("※位置、日時、車両や端末の識別子、接続先、計測値は含みません。")
+        }.joinToString("\n")
+
+    private fun stage(s: DiagStage): String =
+        "${label(s.id)}: ${label(s.status)}" + (s.issue?.let { "（${it.name}）" } ?: "")
+
+    private fun label(id: DiagStageId) = when (id) {
+        DiagStageId.USB_DETECTED -> "USB検出"
+        DiagStageId.USB_PERMISSION -> "USB許可"
+        DiagStageId.ADAPTER -> "アダプター"
+        DiagStageId.DEFINITION -> "定義"
+        DiagStageId.ECU_FIRST_RESPONSE -> "ECU初回応答"
+        DiagStageId.RECORDING -> "記録"
+        DiagStageId.SYNC -> "同期"
+    }
+
+    private fun label(status: DiagStatus) = when (status) {
+        DiagStatus.NOT_RUN -> "未実施"
+        DiagStatus.NOT_APPLICABLE -> "対象外"
+        DiagStatus.WAITING -> "待機"
+        DiagStatus.OK -> "完了"
+        DiagStatus.FAILED -> "失敗"
+    }
+}
