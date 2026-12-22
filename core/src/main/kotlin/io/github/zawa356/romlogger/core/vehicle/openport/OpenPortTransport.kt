@@ -1,5 +1,7 @@
 package io.github.zawa356.romlogger.core.vehicle.openport
 
+import io.github.zawa356.romlogger.core.vehicle.field.FieldVehicleAuthorization
+import io.github.zawa356.romlogger.core.vehicle.field.FieldVehicleLimits
 import io.github.zawa356.romlogger.core.util.Clock
 import io.github.zawa356.romlogger.core.vehicle.VehicleTransport
 import io.github.zawa356.romlogger.core.vehicle.adapter.SsmRequestAllowlist
@@ -413,6 +415,46 @@ class OpenPortSession(
     }
 
     /**
+     * S4-B field vehicle test only (docs/vehicle/s4b-field-test-design.md): opens the same
+     * ISO 9141 K-line channel as [openSsmTransport], but for an adapter that IS connected to
+     * a vehicle. Separate from the S3 adapter-only path, whose pin 16 rule is unchanged.
+     *
+     * Requires a live, unrevoked [authorization] (claimed by the caller's factory) and pin 16
+     * read right before opening inside [FieldVehicleLimits.MIN_VEHICLE_MV]..[FieldVehicleLimits
+     * .MAX_VEHICLE_MV]. Unreadable or out-of-window voltage fails closed (`open:vbatt_*`).
+     * The returned transport keeps the read-only SSM allowlist.
+     */
+    fun openSsmTransportForVehicle(
+        authorization: FieldVehicleAuthorization,
+    ): VehicleTransport {
+        if (closed) throw OpenPortException("session closed")
+        if (authorization.isRevoked) {
+            failedStep = "open:field_authorization"
+            throw OpenPortException("field authorization revoked")
+        }
+        if (identity == null) identify()
+        val mv = step("open:atr16") { readBatteryMillivolts() }
+        if (mv == null) {
+            failedStep = "open:vbatt_unreadable"
+            throw OpenPortException("pin 16 voltage unreadable; refusing to open K-line (vehicle mode fails closed)")
+        }
+        if (!FieldVehicleLimits.isVehicleVoltage(mv)) {
+            failedStep = "open:vbatt_out_of_vehicle_range"
+            throw OpenPortException("pin 16 reads $mv mV: outside the vehicle window; refusing")
+        }
+        step("open:ato3") { link.execute(OpenPortCommand.OpenSsmKLine) }
+        channelOpen = true
+        try {
+            step("open:atf3") { link.execute(OpenPortCommand.PassAllFilter) }
+        } catch (e: OpenPortException) {
+            releaseChannel()
+            throw e
+        }
+        link.discardKLineData()
+        return Transport(authorization)
+    }
+
+    /**
      * Pin 16 voltage from `arr 16 <mV> [<seq>]`, or null if the reply has any other shape or
      * an implausible value (the caller then refuses to open the channel). The link has
      * already checked the token count and the number, if any.
@@ -465,9 +507,13 @@ class OpenPortSession(
      * (checked again here) and returns after the adapter's `aro`; read() returns received
      * K-line bytes only (no loopback, no indications), 0 on timeout, -1 once disconnected.
      */
-    private inner class Transport : VehicleTransport {
+    private inner class Transport(
+        /** Field vehicle sessions only: once revoked (stop/detach/error) nothing more is sent. */
+        private val authorization: FieldVehicleAuthorization? = null,
+    ) : VehicleTransport {
         override fun write(bytes: ByteArray, timeoutMs: Int): Int {
             if (closed) throw IOException("session closed")
+            if (authorization?.isRevoked == true) throw IOException("field authorization revoked; not sent")
             SsmRequestAllowlist.check(bytes)?.let { throw IOException("refused: $it") }
             link.execute(OpenPortCommand.TransmitSsm(bytes))
             return bytes.size

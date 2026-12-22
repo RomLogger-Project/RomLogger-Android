@@ -16,6 +16,8 @@ data class LoggerDefinition(
     val version: String?,
     val protocols: List<DefinedProtocol>,
     val parameters: List<DefinedParameter>,
+    /** Entries skipped because they could not be read (the rest of the definition stays usable). */
+    val skippedParameters: Int = 0,
 ) {
     private val byKey = parameters.associateBy { it.protocolId to it.id }
 

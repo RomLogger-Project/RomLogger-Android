@@ -72,6 +72,12 @@ object SsmDefinitionBinder {
         init: SsmInitResponse? = null,
         ecuId: String? = null,
         protocolId: String = PROTOCOL_SSM,
+        /**
+         * S4-B: conversion to use per definition ID, by unit (e.g. "C" for a parameter whose
+         * definition lists C and F). Null = the primary (first) conversion. A requested unit
+         * the definition does not offer is a DEFINITION_MISMATCH (never a silently wrong unit).
+         */
+        preferredUnit: (String) -> String? = { null },
     ): SsmDefinitionBinding {
         val effectiveEcuId = ecuId ?: init?.romIdHex()
         val addresses = LinkedHashMap<String, SsmParameterAddress>()
@@ -82,9 +88,12 @@ object SsmDefinitionBinder {
                 statuses[id] = EcuParameterStatus(id, EcuParameterSupport.NOT_IN_DEFINITION, "not in definition protocol $protocolId")
                 continue
             }
-            val unit = p.primaryUnit
+            val want = preferredUnit(id)
+            val convIndex = if (want == null) 0 else p.conversions.indexOfFirst { unitsMatch(it.units, want) }
+            val unit = if (convIndex >= 0) p.conversions.getOrNull(convIndex)?.units ?: p.primaryUnit else p.primaryUnit
             fun status(s: EcuParameterSupport, d: String) = EcuParameterStatus(id, s, d, unit)
-            val bound = when (val r = toAddress(p, effectiveEcuId)) {
+            if (convIndex < 0) { statuses[id] = status(EcuParameterSupport.DEFINITION_MISMATCH, "no conversion in unit $want"); continue }
+            val bound = when (val r = toAddress(p, effectiveEcuId, convIndex)) {
                 is Bound.Mismatch -> { statuses[id] = status(EcuParameterSupport.DEFINITION_MISMATCH, r.detail); continue }
                 is Bound.Ok -> r.address
             }
@@ -110,7 +119,15 @@ object SsmDefinitionBinder {
         return init.capabilityBit(idx - CAPABILITY_BYTE_INDEX_BASE, bit)
     }
 
-    private fun toAddress(p: DefinedParameter, ecuId: String?): Bound {
+    /** Unit names compared loosely: case, spaces, degree sign and "deg" prefix ignored. */
+    fun unitsMatch(a: String, b: String): Boolean {
+        // A blank unit never matches anything (an unlabeled conversion is not assumed to be degrees).
+        if (a.isBlank() || b.isBlank()) return false
+        fun n(x: String) = x.lowercase().replace("°", "").replace(" ", "").removePrefix("degrees").removePrefix("deg")
+        return n(a) == n(b)
+    }
+
+    private fun toAddress(p: DefinedParameter, ecuId: String?, convIndex: Int = 0): Bound {
         if (p.isCalculated) return Bound.Mismatch("calculated parameter (depends) is not read directly")
         val defined = when (p.kind) {
             DefinedParameterKind.STANDARD -> p.addresses
@@ -127,7 +144,7 @@ object SsmDefinitionBinder {
             bytes += addr.toInt()
         }
         if (bytes.size !in 1..MAX_BYTES) return Bound.Mismatch("parameter wider than $MAX_BYTES bytes")
-        val conv = p.conversions.first()
+        val conv = p.conversions.getOrNull(convIndex) ?: return Bound.Mismatch("no conversion")
         val expr = conv.expression ?: return Bound.Mismatch("primary conversion not evaluable")
         val little = when (conv.endian?.lowercase()) {
             null, "big" -> false

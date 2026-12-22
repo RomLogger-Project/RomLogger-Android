@@ -28,7 +28,10 @@ class SessionProfileSwitcher(
 
     override fun switchTo(profile: MeasurementProfile, revision: ProfileRevision): Boolean {
         if (session.snapshot.value.loggerState != LoggerState.LOGGING) return false
-        session.switchProfile(revision, bindings(profile, revision))
+        // A binding that cannot be built (e.g. the field vehicle session cannot read the requested
+        // parameters) refuses the switch; the current profile keeps recording unchanged.
+        val sources = try { bindings(profile, revision) } catch (e: RuntimeException) { return false }
+        session.switchProfile(revision, sources)
         val snap = session.snapshot.value
         return snap.loggerState == LoggerState.LOGGING && snap.profileRevisionId == revision.profileRevisionId
     }

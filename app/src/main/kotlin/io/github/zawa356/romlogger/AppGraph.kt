@@ -65,6 +65,7 @@ import io.github.zawa356.romlogger.service.RuntimePrefs
 import io.github.zawa356.romlogger.usb.UsbAttachHandler
 import io.github.zawa356.romlogger.usb.UsbAutoStartController
 import io.github.zawa356.romlogger.usb.AlarmStopTimer
+import io.github.zawa356.romlogger.variant.VariantPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -103,12 +104,17 @@ class AppGraph(context: Context) {
     fun saveSettings(newSettings: AppSettings) = credentials.saveSettings(newSettings)
 
     /** Live connection target: URL + token bound to it + assignment, one consistent snapshot. */
-    fun connectionScope(): ConnectionScope? = credentials.current()
+    fun connectionScope(): ConnectionScope? =
+        // S4-B: the field test candidate never talks to a Server (local recording only).
+        if (VariantPolicy.SERVER_SYNC_ALLOWED) credentials.current() else null
 
     /** Pairing enrollment (Issue #27): one exchange, then an atomic switch; refused while recording. */
     val enrollment: io.github.zawa356.romlogger.core.enrollment.EnrollmentController by lazy {
         io.github.zawa356.romlogger.core.enrollment.EnrollmentController(
-            io.github.zawa356.romlogger.core.enrollment.OkHttpEnrollmentApi(),
+            if (VariantPolicy.SERVER_SYNC_ALLOWED) io.github.zawa356.romlogger.core.enrollment.OkHttpEnrollmentApi()
+            else io.github.zawa356.romlogger.core.enrollment.EnrollmentApi { _, _ ->
+                throw java.io.IOException("Server connection is disabled in the field test build")
+            },
             { c -> credentials.applyEnrollment(c.baseUrl, c.deviceId, c.vehicleId, c.vehicleDisplayName, c.deviceToken) },
             isRecording = {
                 session.snapshot.value.loggerState.let {
@@ -134,7 +140,8 @@ class AppGraph(context: Context) {
     val usbAutoStart: UsbAutoStartController by lazy {
         UsbAutoStartController(
             appScope,
-            enabled = { runtimePrefs.usbAutoStart.value },
+            // S4-B: never in the field test candidate (vehicle reads start only by hand).
+            enabled = { VariantPolicy.USB_AUTO_START_ALLOWED && runtimePrefs.usbAutoStart.value },
             // Never auto-start after a user stop; the flag is also the remote safety gate's
             // input, so only a manual start (MainActivity) clears it.
             userStopped = { loggingStoppedByUser },
@@ -205,13 +212,28 @@ class AppGraph(context: Context) {
 
     @Volatile var loggingStoppedByUser: Boolean = false
 
+    /** Server wire extensions: M3 (Server #147, Wire v1.3) in the Field Test build, LEGACY otherwise. */
+    private val contractFeatures =
+        if (VariantPolicy.REMOTE_CONTRACT_M3) io.github.zawa356.romlogger.core.remote.RemoteContractFeatures.M3
+        else RemoteCommandPolicy.CONTRACT_FEATURES
+
+    /**
+     * Set only by the fieldTest build's vehicle session while it runs (S4-B): source bindings for a
+     * remote profile switch. Null in standard builds (nothing sets it there).
+     */
+    @Volatile var externalSourceBindings: ((MeasurementProfile, ProfileRevision) -> List<SourceBinding>)? = null
+
+    /** Fingerprint of the owner's definition XML while a field session runs (recorded in remote revisions). */
+    @Volatile var externalDefinitionFingerprint: String? = null
+
     /**
      * S5-A1: owner-enabled remote measurement test session. Only a build with
      * [RemoteCommandPolicy.REMOTE_TEST_SESSION_ALLOWED] (none of the standard builds) can enable
      * it, from the device UI, for the current run only.
      */
     val remoteTestSession: RemoteTestSession by lazy {
-        RemoteTestSession(RemoteCommandPolicy.REMOTE_TEST_SESSION_ALLOWED, SystemClock::nowMs, {
+        // S4-B: true only in the integrated Field Test build (VariantPolicy of src/fieldTest).
+        RemoteTestSession(RemoteCommandPolicy.REMOTE_TEST_SESSION_ALLOWED || VariantPolicy.REMOTE_TEST_SESSION_ALLOWED, SystemClock::nowMs, {
             session.snapshot.value.let { if (it.loggerState == io.github.zawa356.romlogger.core.acquisition.LoggerState.LOGGING) it.runId else null }
         })
     }
@@ -230,11 +252,12 @@ class AppGraph(context: Context) {
             spool = spool,
             translator = MeasurementPlanTranslator(StandardParameterCatalog),
             revisions = revisionFactory,
-            definitionFingerprint = { definitionFingerprint },
-            bindings = { p, r -> sourcesFor(r, p) },
+            definitionFingerprint = { externalDefinitionFingerprint ?: definitionFingerprint },
+            // A field vehicle session supplies its own (definition-bound) ECU source; else the product sources.
+            bindings = { p, r -> externalSourceBindings?.invoke(p, r) ?: sourcesFor(r, p) },
             scope = { settings.settings.value.let { it.deviceId to it.vehicleId } },
-            measuredSourcesBound = { effectiveAcquisitionMode() != AcquisitionMode.MOCK },
-            features = RemoteCommandPolicy.CONTRACT_FEATURES,
+            measuredSourcesBound = { externalSourceBindings != null || effectiveAcquisitionMode() != AcquisitionMode.MOCK },
+            features = contractFeatures,
         )
     }
 
@@ -258,7 +281,7 @@ class AppGraph(context: Context) {
             },
             enabled = { RemoteCommandPolicy.CLAIM_RECONCILE_ENABLED || remotePlan.remoteTrafficAllowed() },
             // Server #144-#146 extensions stay off until the Server publishes the confirmed contract.
-            features = RemoteCommandPolicy.CONTRACT_FEATURES,
+            features = contractFeatures,
         )
     }
 
