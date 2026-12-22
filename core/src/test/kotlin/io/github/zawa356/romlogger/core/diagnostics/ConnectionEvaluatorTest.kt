@@ -54,6 +54,8 @@ class ConnectionEvaluatorTest {
         standby.check(DiagStageId.ECU_FIRST_RESPONSE, DiagStatus.WAITING, DiagIssue.ECU_STANDBY)
         lowVoltage.check(DiagStageId.ADAPTER, DiagStatus.FAILED, DiagIssue.ADAPTER_VOLTAGE_OUT_OF_RANGE)
         standby.copy(loggerState = LoggerState.STOPPED).check(DiagStageId.ADAPTER, DiagStatus.FAILED, DiagIssue.ADAPTER_VOLTAGE_OUT_OF_RANGE)
+        // Another adapter fault keeps its own reason.
+        standby.vehicle { copy(adapterIssue = DiagIssue.ADAPTER_IDENTIFY_FAILED) }.check(DiagStageId.ADAPTER, DiagStatus.FAILED, DiagIssue.ADAPTER_IDENTIFY_FAILED)
         // Unplugged: the USB stage names it.
         standby.vehicle { copy(usb = UsbPresence.NONE) }.check(DiagStageId.USB_DETECTED, DiagStatus.FAILED, DiagIssue.USB_NO_DEVICE)
     }

@@ -9,8 +9,8 @@ data class ShareAppInfo(val versionName: String, val versionCode: Int)
  * app version, which must match [VERSION], and [RunSummary.runId], which is never read.
  */
 object DiagnosticsShareText {
-    /** 0.1.0, 0.1.0-rc.1 (check-version.sh), each also with build type suffixes: 0.1.0-rc.1-daily (app/build.gradle.kts). */
-    private val VERSION = Regex("[0-9]{1,4}\\.[0-9]{1,4}\\.[0-9]{1,4}(-rc\\.[1-9][0-9]{0,2})?(-[a-z]{1,16}){0,2}")
+    /** 0.1.0, 0.1.0-rc.1 (check-version.sh), each also with build type suffixes: 0.1.0-rc.1-daily, 0.1.0-updatetest1 (app/build.gradle.kts). */
+    private val VERSION = Regex("[0-9]{1,4}\\.[0-9]{1,4}\\.[0-9]{1,4}(-rc\\.[1-9][0-9]{0,2})?(-updatetest[1-9][0-9]{0,2})?(-[a-z]{1,16})?")
 
     fun build(app: ShareAppInfo, connection: ConnectionDiagnostics, lastRun: LastRun, devicePending: Long?): String =
         buildList {

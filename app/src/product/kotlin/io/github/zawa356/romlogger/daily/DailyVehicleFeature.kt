@@ -539,7 +539,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
             reconnecting = link != null && !link.stopped && (link.auth?.consecutiveReconnects ?: 0) > 0 &&
                 (ecuStatus == SourceStatus.CONNECTING || ecuStatus == SourceStatus.UNAVAILABLE),
             standingBy = link != null && link.keepsWaiting(link.ssm.state.value) &&
-                (link.auth?.standingBy == true || (link.auth?.consecutiveReconnects ?: 0) > 0 || link.adapterOpen.last?.issue != null),
+                (link.auth?.standingBy == true || link.adapterOpen.last?.issue == DiagIssue.ADAPTER_VOLTAGE_OUT_OF_RANGE),
         )
     }
 

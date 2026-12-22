@@ -82,8 +82,8 @@ object ConnectionEvaluator {
         return when {
             ecuReading(i, v) -> DiagStage(id, DiagStatus.OK)
             issue == DiagIssue.ADAPTER_CHECKING -> DiagStage(id, DiagStatus.WAITING, issue)
-            // S10: this open is retried by itself (e.g. low voltage before the engine runs): not a failure yet.
-            issue != null && issue != DiagIssue.ADAPTER_NOT_CHECKED && running(i) && v.standingBy ->
+            // S10: retried by itself while below the window (engine not running yet): not a failure. Too high is final.
+            issue == DiagIssue.ADAPTER_VOLTAGE_OUT_OF_RANGE && running(i) && v.standingBy ->
                 DiagStage(id, DiagStatus.WAITING, DiagIssue.ECU_STANDBY)
             issue != null && issue != DiagIssue.ADAPTER_NOT_CHECKED -> DiagStage(id, DiagStatus.FAILED, issue)
             v.adapterAccepted -> DiagStage(id, DiagStatus.OK)
