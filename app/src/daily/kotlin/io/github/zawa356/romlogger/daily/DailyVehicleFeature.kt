@@ -425,7 +425,12 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     /** Review P1-1: the new link (started by the switch) must deliver an ECU value; else it is stopped. */
     override fun awaitSwitchReady(timeoutMs: Long, aborted: () -> Boolean): String? {
         val link = current ?: return EcuReadinessReasons.NO_LINK
-        val r = link.readiness.await(link.ssm.state, timeoutMs, { aborted() || link.stopped })
+        // The switch is done: the session's current run/revision is the one the new link records into.
+        val snap = graph.session.snapshot.value
+        val run = snap.runId
+        val rev = snap.profileRevisionId
+        val r = link.readiness.await(link.ssm.state, timeoutMs, { aborted() || link.stopped },
+            persisted = { run != null && rev != null && graph.session.ecuValuePersisted(run, rev) })
         if (r != null) {
             // Explicit safe state: the new ECU link stops (GNSS/IMU keep recording, nothing is deleted).
             link.stopped = true

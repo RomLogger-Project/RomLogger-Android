@@ -11,7 +11,9 @@ import kotlinx.coroutines.flow.StateFlow
  * A switch is only reported `verified` after the new link opened (adapter identify, firmware,
  * pin 16), the ECU init and the post-init rebind/capacity check passed and at least one
  * observation with at least one ECU value arrived ([onObservation]: polling only begins after
- * all of those). A final link failure, no value within the bound or a local stop is a failure
+ * all of those) AND (review a67efd1) such a value of the new revision was actually written to the
+ * spool ([await]'s `persisted`): a value that was only seen, queued, dropped or failed to write is
+ * never success. A final link failure, no value within the bound or a local stop is a failure
  * with a reason ([EcuReadinessReasons]); the caller then stops the ECU (explicit safe state).
  */
 class EcuLinkReadiness {
@@ -35,20 +37,28 @@ class EcuLinkReadiness {
      * waiting; `ERROR` is final for the switch (the source stopped or is about to reconnect after a
      * failed init: never reported as success).
      */
-    fun await(state: StateFlow<SourceState>, timeoutMs: Long, aborted: () -> Boolean, pollMs: Long = 20): String? {
+    fun await(
+        state: StateFlow<SourceState>,
+        timeoutMs: Long,
+        aborted: () -> Boolean,
+        persisted: () -> Boolean,
+        pollMs: Long = 20,
+    ): String? {
         val end = System.nanoTime() + timeoutMs * 1_000_000
         while (true) {
+            // Stop / link failure are checked before any success (a seen value alone never wins).
             if (aborted()) return EcuReadinessReasons.STOPPED
-            if (valueSeen) return null
             val st = state.value
             when (st.status) {
                 SourceStatus.ERROR -> return EcuReadinessReasons.forError(st.detail)
                 SourceStatus.IDLE -> if (startedSeen) return EcuReadinessReasons.STOPPED
                 else -> startedSeen = true
             }
+            if (valueSeen && persisted()) return null
             val left = (end - System.nanoTime()) / 1_000_000
-            if (left <= 0) return EcuReadinessReasons.NO_VALUE
-            synchronized(lock) { if (!valueSeen) lock.wait(minOf(pollMs, left).coerceAtLeast(1)) }
+            if (left <= 0) return if (valueSeen) EcuReadinessReasons.NOT_PERSISTED else EcuReadinessReasons.NO_VALUE
+            val waitMs = minOf(pollMs, left).coerceAtLeast(1)
+            if (valueSeen) Thread.sleep(waitMs) else synchronized(lock) { if (!valueSeen) lock.wait(waitMs) }
         }
     }
 
@@ -67,6 +77,8 @@ object EcuReadinessReasons {
     const val NO_RESPONSE = "ecu_not_ready:ecu_no_response"
     const val LINK_ERROR = "ecu_not_ready:link_error"
     const val NO_VALUE = "ecu_not_ready:no_ecu_value_within_timeout"
+    /** A value was read but none of the new revision was written to the spool within the bound. */
+    const val NOT_PERSISTED = "ecu_not_ready:ecu_value_not_persisted"
     const val STOPPED = "ecu_not_ready:stopped_before_ready"
 
     /** Maps the [io.github.zawa356.romlogger.core.vehicle.SsmEcuSource] ERROR detail to a code (no IDs/addresses). */

@@ -18,6 +18,13 @@ interface MeasurementSession {
 
     /** Stops sources, flushes the queue, writes logging_stop, ends the run. */
     fun stop()
+
+    /**
+     * S6 review (a67efd1): true once at least one ECU observation with a value of [runId] /
+     * [profileRevisionId] was actually written to the spool (append succeeded). Queued, dropped or
+     * failed writes do not count. Implementations that cannot tell answer false (never success).
+     */
+    fun ecuValuePersisted(runId: String, profileRevisionId: String): Boolean = false
 }
 
 data class SourceBinding(val source: AcquisitionSource, val request: AcquisitionRequest)

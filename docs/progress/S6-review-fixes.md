@@ -89,3 +89,18 @@ fieldTest（#63）の経路は変更していない（`vehicle == null` の buil
 - 失敗後に ECU を再開するには記録の停止→開始が必要（同 run 内の自動復帰はしない。安全側の仕様）。
 - 停止処理中に来た開始要求は無視（従来どおり）。開始ボタンを押し直す必要がある。
 - 新しい readiness/sequencer の app 側配線は CI の compile/smoke のみで確認（daily の app unit test はない）。
+
+## 再レビュー（a67efd1）残 P1: VERIFIED が spool 保存を保証していなかった
+
+- 原因: readiness は `LinkSource` の tap で ECU 値を「見た」時点（`valueSeen`）で成功していた。`SessionManager.onObservation` は非同期キュー投入のみで、キュー満杯の破棄・gate 閉鎖・writer の batch 遅延（既定 100 ms）・append 失敗を呼出元から判別できない。また `valueSeen` が link `ERROR` の確認より先に評価されていた。既存の成功試験は `session.flush()` 後に spool を見ていたため、VERIFIED 時点の保存を確認できていなかった。
+- 修正:
+  - `SessionManager` は `spool.append` が成功した batch のうち、値を持つ ECU 観測の `run|revision` を記録し、`MeasurementSession.ecuValuePersisted(runId, revisionId)` で答える（既定実装は false = 成功にしない）。append 失敗の batch は数えない。新 run で消去。
+  - `EcuLinkReadiness.await` に必須引数 `persisted` を追加。毎回 停止 → link `ERROR`/`IDLE` → (`valueSeen` かつ `persisted()`) の順に判定し、値を見ただけでは成功にしない。値を見たが bound 内に保存されなければ `ecu_not_ready:ecu_value_not_persisted`。logger ERROR（書込失敗）は既存の abort（`loggerState != LOGGING`）で `stopped_before_ready`。
+  - daily `awaitSwitchReady` は切替後のセッションの run/revision を渡す。待機上限（8 s）、失敗時の安全停止・未 ACK 保持は従来どおり。Server ACK は待たない。
+- 試験（`DailySyntheticE2ETest`、`session.flush()` を使わず spool を直接確認）:
+
+| ケース | 修正前 | 修正後 |
+| --- | --- | --- |
+| 成功: VERIFIED 時点で新 revision の ECU 値が spool にある | FAIL | PASS |
+| 新 revision 最初の append を 1.5 s 遅延 | FAIL（遅延前に VERIFIED） | PASS: VERIFIED は 1,637 ms、保存後 |
+| 新 revision の append 失敗 | FAIL（VERIFIED） | PASS: FAILED `ecu_not_ready:stopped_before_ready`（120 ms）、applied-plan なし |

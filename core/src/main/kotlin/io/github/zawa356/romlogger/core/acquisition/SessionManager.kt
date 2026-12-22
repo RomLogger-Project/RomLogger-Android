@@ -142,6 +142,9 @@ class SessionManager(
     private val suppressedMissing = HashMap<ChannelKind, Long>()
     private var lastHzRefreshNanos = 0L
 
+    /** "run|revision" keys with at least one persisted ECU value (written by the writer thread after append). */
+    private val persistedEcu = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
     private val writer = Thread({ writerLoop() }, "romlogger-session-writer").apply { isDaemon = true; start() }
 
     // ------------------------------------------------------------------ public API
@@ -162,6 +165,7 @@ class SessionManager(
             val now = clock.nowMs()
             val settings = settingsProvider()
             val newRun = ids.newId()
+            persistedEcu.clear()
             spool.saveRun(RunInfo(newRun, now, null, settings.deviceId, settings.vehicleId))
             runId = newRun
             segmentId = null
@@ -238,6 +242,9 @@ class SessionManager(
     fun flush() {
         submit { emitPendingDrops(); flushBuffer() }
     }
+
+    override fun ecuValuePersisted(runId: String, profileRevisionId: String): Boolean =
+        "$runId|$profileRevisionId" in persistedEcu
 
     /** Stops logging and the writer thread. */
     override fun close() {
@@ -516,6 +523,12 @@ class SessionManager(
             spool.append(batch)
         } catch (e: Exception) {
             onWriteFailure(e, batch)
+            return
+        }
+        for (r in batch) {
+            if (r.kind == RecordKind.OBSERVATION && r.channel == ChannelKind.ECU && r.profileRevisionId != null &&
+                r.values.any { it.value != null }
+            ) persistedEcu += r.runId + "|" + r.profileRevisionId
         }
     }
 

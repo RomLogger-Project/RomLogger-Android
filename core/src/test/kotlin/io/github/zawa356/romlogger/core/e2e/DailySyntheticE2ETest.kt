@@ -86,7 +86,17 @@ class DailySyntheticE2ETest {
     private val telemetry = FakeAgentServer()
     private val settings = AppSettings(serverBaseUrl = telemetry.baseUrl.trimEnd('/'),
         deviceId = telemetry.deviceId, vehicleId = telemetry.vehicleId)
-    private val session = SessionManager(spool, clock, UuidGenerator, { settings })
+    /** Review (a67efd1): delays / fails spool appends that carry an ECU value of the given revision. */
+    @Volatile private var ecuAppendFault: Pair<String, (List<io.github.zawa356.romlogger.core.model.StoredRecord>) -> Unit>? = null
+    private val faultySpool = object : io.github.zawa356.romlogger.core.spool.Spool by spool {
+        override fun append(records: List<io.github.zawa356.romlogger.core.model.StoredRecord>) {
+            ecuAppendFault?.let { (rev, fault) ->
+                if (records.any { it.channel == ChannelKind.ECU && it.profileRevisionId == rev }) fault(records)
+            }
+            spool.append(records)
+        }
+    }
+    private val session = SessionManager(faultySpool, clock, UuidGenerator, { settings })
     private val revisions = ProfileRevisionFactory(UuidGenerator, clock)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val access = DailyVehicleAccess(DailySafetyAcknowledgement(InMemorySafetyAckStore()), clock) { UUID.randomUUID().toString() }
@@ -213,8 +223,10 @@ class DailySyntheticE2ETest {
         if (profile.ecuParameters.isEmpty()) return null
         val link = current ?: return io.github.zawa356.romlogger.core.vehicle.daily.EcuReadinessReasons.NO_LINK
         val run = session.snapshot.value.runId
+        val rev = session.snapshot.value.profileRevisionId
         val r = link.readiness.await(link.ssm.state, io.github.zawa356.romlogger.core.vehicle.daily.EcuReadinessReasons.SWITCH_READY_TIMEOUT_MS,
-            { userStopped || session.snapshot.value.loggerState != LoggerState.LOGGING || session.snapshot.value.runId != run || link.stopped })
+            { userStopped || session.snapshot.value.loggerState != LoggerState.LOGGING || session.snapshot.value.runId != run || link.stopped },
+            persisted = { run != null && rev != null && session.ecuValuePersisted(run, rev) })
         if (r != null) { link.stopped = true; link.ssm.stop() }
         return r
     }
@@ -444,9 +456,68 @@ class DailySyntheticE2ETest {
         assertEquals(CommandState.VERIFIED, out.state, out.reason)
         val rev = session.snapshot.value.profileRevisionId!!
         assertTrue(current!!.readiness.valueSeen)
-        assertTrue(ecuObs(rev).any { o -> o.values.any { it.value != null } }, "a new-revision ECU value is recorded when verified is reported")
+        assertTrue(persistedEcuValues(rev).isNotEmpty(), "a new-revision ECU value is in the spool when verified is reported (no flush)")
         assertEquals(l.planRevisionId, rt.handler.currentAppliedPlan())
         session.stop(); access.endRun()
+    }
+
+    /** Spool contents as they are now: no [SessionManager.flush] (review a67efd1). */
+    private fun persistedEcuValues(revId: String) = spool.records(session.snapshot.value.runId!!, 100_000, -1).filter {
+        it.kind == RecordKind.OBSERVATION && it.channel == ChannelKind.ECU && it.profileRevisionId == revId && it.values.any { v -> v.value != null }
+    }
+
+    /** Review (a67efd1): a slow spool write delays VERIFIED until the new-revision value is stored. */
+    @Test fun verifiedWaitsForTheWriterToStoreTheFirstNewValue() {
+        val (rt, p) = readyRemoteRun()
+        val oldRev = session.snapshot.value.profileRevisionId!!
+        // The first spool append carrying an ECU record of the new revision is delayed by 1.5 s.
+        val slow = object : (List<io.github.zawa356.romlogger.core.model.StoredRecord>) -> Unit {
+            @Volatile var delayed = 0
+            override fun invoke(r: List<io.github.zawa356.romlogger.core.model.StoredRecord>) { if (delayed++ == 0) Thread.sleep(1_500) }
+        }
+        val watcher = Thread {
+            while (session.snapshot.value.profileRevisionId == oldRev) Thread.sleep(1)
+            ecuAppendFault = session.snapshot.value.profileRevisionId!! to slow
+        }.apply { isDaemon = true; start() }
+        val l = lease(ecuIds.take(4).map { ecuParam(it, 2.0) })
+        commands.queue += l
+        val t0 = System.nanoTime()
+        val out = assertIs<PollOutcome.Processed>(p.pollOnce())
+        val ms = (System.nanoTime() - t0) / 1_000_000
+        watcher.join(1_000)
+        println("S6REVIEW_PERSIST slow_writer state=${out.state} reason=${out.reason} ms=$ms delayed=${slow.delayed}")
+        assertEquals(CommandState.VERIFIED, out.state, out.reason)
+        assertTrue(slow.delayed >= 1, "the first new-revision write was delayed")
+        assertTrue(ms >= 1_000, "verified only after the delayed write ($ms ms)")
+        assertTrue(ms <= 10_000, "within the 10 s target ($ms ms)")
+        assertTrue(persistedEcuValues(session.snapshot.value.profileRevisionId!!).isNotEmpty(), "stored when verified (no flush)")
+        assertEquals(l.planRevisionId, rt.handler.currentAppliedPlan())
+        ecuAppendFault = null
+        session.stop(); access.endRun()
+    }
+
+    /** Review (a67efd1): the first new-revision value is read but its spool write fails -> never VERIFIED. */
+    @Test fun failedSpoolWriteOfTheFirstNewValueIsNeverVerified() {
+        val (rt, p) = readyRemoteRun()
+        val oldRev = session.snapshot.value.profileRevisionId!!
+        val watcher = Thread {
+            while (session.snapshot.value.profileRevisionId == oldRev) Thread.sleep(1)
+            ecuAppendFault = session.snapshot.value.profileRevisionId!! to { _ ->
+                throw io.github.zawa356.romlogger.core.spool.SpoolWriteException("synthetic append failure", null)
+            }
+        }.apply { isDaemon = true; start() }
+        val l = lease(ecuIds.take(4).map { ecuParam(it, 2.0) })
+        commands.queue += l
+        val t0 = System.nanoTime()
+        val out = assertIs<PollOutcome.Processed>(p.pollOnce())
+        val ms = (System.nanoTime() - t0) / 1_000_000
+        watcher.join(1_000)
+        println("S6REVIEW_PERSIST append_failure state=${out.state} reason=${out.reason} ms=$ms")
+        assertEquals(CommandState.FAILED, out.state, out.reason)
+        assertTrue(ms <= 10_000, "answered within the 10 s target ($ms ms)")
+        assertEquals(null, rt.handler.currentAppliedPlan(), "plan never persisted as applied")
+        assertNotEquals(l.planRevisionId, journal.appliedPlanRevisionId)
+        ecuAppendFault = null
     }
 
     @Test fun newLinkInitFailureIsReportedFailed() {
