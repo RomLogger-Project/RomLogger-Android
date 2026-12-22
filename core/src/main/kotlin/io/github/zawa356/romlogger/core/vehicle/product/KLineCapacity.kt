@@ -1,0 +1,128 @@
+package io.github.zawa356.romlogger.core.vehicle.product
+
+import io.github.zawa356.romlogger.core.config.profile.ProfileLimits
+import io.github.zawa356.romlogger.core.util.Clock
+import io.github.zawa356.romlogger.core.vehicle.SsmDefinitionBinding
+import io.github.zawa356.romlogger.core.vehicle.SsmParameterAddress
+import io.github.zawa356.romlogger.core.vehicle.SsmReader
+import io.github.zawa356.romlogger.core.vehicle.VehicleTransport
+import io.github.zawa356.romlogger.core.vehicle.ssm.SsmProtocol
+
+/**
+ * Time model of one SSM2 exchange on K-Line (ISO 9141, 8N1 = [bitsPerByte] bits per byte).
+ * All values are ASSUMPTIONS for estimates and the synthetic ECU, not measured on a vehicle:
+ * - the request is on the wire once; the half-duplex echo is received while it is sent (no extra time);
+ * - the ECU starts answering [ecuLatencyMs] after the request's last byte;
+ * - the tester needs [interRequestGapMs] between the response and the next request
+ *   (USB/adapter turnaround; the app does not sleep between chunks).
+ */
+data class KLineTiming(
+    val baud: Int = 4800,
+    val bitsPerByte: Int = 10,
+    val ecuLatencyMs: Double = 20.0,
+    val interRequestGapMs: Double = 5.0,
+) {
+    init {
+        require(baud > 0 && bitsPerByte > 0 && ecuLatencyMs >= 0 && interRequestGapMs >= 0) { "invalid KLineTiming" }
+    }
+
+    fun byteMs(bytes: Int): Double = bytes * bitsPerByte * 1000.0 / baud
+
+    /** Wall time of one exchange with [requestBytes] and [responseBytes] whole frames. */
+    fun exchangeMs(requestBytes: Int, responseBytes: Int): Double =
+        byteMs(requestBytes) + ecuLatencyMs + byteMs(responseBytes) + interRequestGapMs
+
+    companion object {
+        /** 0xA8 request frame for [addresses] addresses: overhead + command + mode + 3 bytes each. */
+        fun readRequestFrameBytes(addresses: Int) = SsmProtocol.FRAME_OVERHEAD + 2 + 3 * addresses
+
+        /** 0xE8 response frame: overhead + response code + one byte per address. */
+        fun readResponseFrameBytes(addresses: Int) = SsmProtocol.FRAME_OVERHEAD + 1 + addresses
+    }
+}
+
+/** Estimated cost of one polling cycle (all requests of a plan). */
+data class KLineEstimate(
+    val parameters: Int,
+    val requests: Int,
+    val addresses: Int,
+    val bytesPerCycle: Int,
+    val cycleMs: Double,
+    /** 1000 / [cycleMs]. */
+    val maxHz: Double,
+    /** [maxHz] × [KLineCapacity.MARGIN]: the highest rate the app accepts. */
+    val recommendedMaxHz: Double,
+)
+
+/**
+ * S6-B: K-Line capacity estimate and refusal for the daily logger. S6-C calls [refusal] before
+ * starting and before every (remote) profile switch. Never clamps or drops items: an
+ * over-capacity plan is refused with a Japanese reason that names a rate that would fit.
+ */
+object KLineCapacity {
+    /** Accepted share of the estimated maximum rate (headroom for retries, ECU jitter, USB). */
+    const val MARGIN = 0.8
+
+    /** Chunks [parameters] exactly like [SsmReader.plan] (same splitting code) and prices each request. */
+    fun estimate(parameters: List<SsmParameterAddress>, timing: KLineTiming = KLineTiming()): KLineEstimate {
+        require(parameters.isNotEmpty()) { "no parameters" }
+        val reader = SsmReader(NoTransport, Clock { 0L }, maxParameters = SsmReader.MAX_PARAMETERS_HARD_LIMIT)
+        val plan = reader.plan(parameters)
+        var bytes = 0
+        var ms = 0.0
+        for (chunk in plan.chunks) {
+            val n = chunk.sumOf { it.byteLength }
+            val req = KLineTiming.readRequestFrameBytes(n)
+            val resp = KLineTiming.readResponseFrameBytes(n)
+            bytes += req + resp
+            ms += timing.exchangeMs(req, resp)
+        }
+        val maxHz = 1000.0 / ms
+        return KLineEstimate(parameters.size, plan.requestCount, parameters.sumOf { it.byteLength }, bytes, ms, maxHz, maxHz * MARGIN)
+    }
+
+    /**
+     * Refusal reason (Japanese, for the user and the remote-plan failure report) or null when
+     * [ids] can be polled at [targetHz]. Rules:
+     * - 1..[ProfileLimits.maxEcuParameters] distinct IDs, rate within [ProfileLimits.ecuHz];
+     * - at least one ID must be bound in [binding] (unbound IDs are not a refusal: they are
+     *   recorded as missing with their reason, never zero-filled);
+     * - [targetHz] must not exceed [KLineEstimate.recommendedMaxHz] of the bound items.
+     */
+    fun refusal(
+        binding: SsmDefinitionBinding,
+        ids: List<String>,
+        targetHz: Double,
+        limits: ProfileLimits = ProfileLimits(),
+        timing: KLineTiming = KLineTiming(),
+    ): String? {
+        if (ids.isEmpty()) return "ECU 項目が選択されていません"
+        if (ids.distinct().size != ids.size) return "ECU 項目が重複しています"
+        if (ids.size > limits.maxEcuParameters) {
+            return "ECU 項目が多すぎます（${ids.size} 件 > 上限 ${limits.maxEcuParameters} 件）。間引かずに拒否しました"
+        }
+        if (!targetHz.isFinite() || targetHz !in limits.ecuHz) {
+            return "ECU 取得周期 $targetHz Hz は範囲外です（${limits.ecuHz.start}〜${limits.ecuHz.endInclusive} Hz）"
+        }
+        val bound = ids.mapNotNull { binding.addresses[it] }
+        if (bound.isEmpty()) {
+            return "読み取れる ECU 項目がありません: " + ids.joinToString { "$it=${binding.statuses[it]?.support?.wire ?: "unknown"}" }
+        }
+        val e = estimate(bound, timing)
+        if (targetHz > e.recommendedMaxHz) {
+            return "K-Line 容量超過: ${bound.size} 項目（${e.addresses} アドレス、${e.requests} 要求）の推定周期 " +
+                "${fmt(e.cycleMs)} ms、推定上限 ${fmt(e.maxHz)} Hz（余裕 ${(MARGIN * 100).toInt()}% で ${fmt(e.recommendedMaxHz)} Hz）。" +
+                "要求 ${fmt(targetHz)} Hz は受け付けません。${fmt(floor1(e.recommendedMaxHz))} Hz 以下にするか項目を減らしてください"
+        }
+        return null
+    }
+
+    private fun floor1(v: Double) = kotlin.math.floor(v * 10) / 10
+    private fun fmt(v: Double) = String.format(java.util.Locale.ROOT, "%.1f", v)
+
+    private object NoTransport : VehicleTransport {
+        override fun write(bytes: ByteArray, timeoutMs: Int): Int = throw UnsupportedOperationException("estimate only")
+        override fun read(buffer: ByteArray, timeoutMs: Int): Int = throw UnsupportedOperationException("estimate only")
+        override fun close() {}
+    }
+}

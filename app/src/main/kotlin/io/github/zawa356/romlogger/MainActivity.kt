@@ -47,6 +47,19 @@ class MainActivity : ComponentActivity() {
         refreshPermissions()
     }
 
+    /** S6: the owner picks a logger definition XML (SAF); only the vehicle feature reads it. */
+    private val definitionPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val vehicle = graph.vehicle
+        if (uri != null && vehicle != null) vehicleAction("importDefinition") { vehicle.importDefinition(uri) }
+    }
+
+    /** Vehicle feature actions run off the main thread (file/USB I/O); a failure never crashes the UI. */
+    private fun vehicleAction(name: String, block: () -> Unit) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            runCatching(block).onFailure { android.util.Log.w("RomLogger", "vehicle $name failed: ${it.javaClass.simpleName}") }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         graph.usbAutoStart // bind attach -> auto start before the first attach intent is handled
@@ -86,9 +99,11 @@ class MainActivity : ComponentActivity() {
                 gnssUpload = gnss.first,
                 gnssUploadPending = gnss.second,
                 gnssUploadFailed = gnss.third,
-                deviceSensorModeAvailable = graph.deviceSensorModeAllowed,
+                // S6 daily: GNSS/IMU are always measured with the vehicle path; the Lab switch does not apply.
+                deviceSensorModeAvailable = graph.deviceSensorModeAllowed && graph.vehicle == null,
                 deviceSensorMode = graph.effectiveAcquisitionMode(s) == AcquisitionMode.REAL_ECU_UNSUPPORTED,
-                remoteTestAvailable = io.github.zawa356.romlogger.sync.RemoteCommandPolicy.REMOTE_TEST_SESSION_ALLOWED,
+                remoteTestAvailable = io.github.zawa356.romlogger.sync.RemoteCommandPolicy.REMOTE_TEST_SESSION_ALLOWED ||
+                    io.github.zawa356.romlogger.variant.VariantPolicy.REMOTE_TEST_SESSION_ALLOWED,
             )
         }.stateIn(lifecycleScope, SharingStarted.Eagerly, RuntimeUi())
         val holder = MeterStateHolder(
@@ -100,6 +115,16 @@ class MainActivity : ComponentActivity() {
             usbAttach = usbFlow,
             cautions = cautions,
             measurement = pollingStateFlowMeasurement(),
+            // S6 review P2: daily shows the revision actually in use while recording (remote plan or
+            // the resolved preset) and the next run's resolved preset otherwise; other builds unchanged.
+            profileName = if (graph.vehicle == null) settingsFlow.map { profileName(it.activeMeasurementProfileId) }
+                .stateIn(lifecycleScope, SharingStarted.Eagerly, profileName(settingsFlow.value.activeMeasurementProfileId))
+            else io.github.zawa356.romlogger.ui.pollingStateFlow(lifecycleScope, 1_000) { dailyProfileName() },
+            runStartedAtMs = io.github.zawa356.romlogger.ui.pollingStateFlow(lifecycleScope, 1_000) {
+                graph.session.snapshot.value.runId?.let { graph.spool.run(it)?.startedAtMs }
+            },
+            // S6: null in builds without the vehicle feature (standard/fieldTest): no vehicle UI at all.
+            vehicle = graph.vehicle?.ui ?: MutableStateFlow<io.github.zawa356.romlogger.vehicle.VehicleUi?>(null),
         )
         // Only "configured or not" reaches the UI, never the token itself.
         val tokenConfigured = MutableStateFlow(graph.tokenStore.getToken() != null)
@@ -114,7 +139,8 @@ class MainActivity : ComponentActivity() {
                 holder.uiState,
                 settingsFlow,
                 tokenConfigured,
-                BuiltInProfiles.IDS.toList(),
+                // S6 daily: only the product presets are recordable with the vehicle path.
+                (if (graph.vehicle != null) BuiltInProfiles.PRODUCT_IDS else BuiltInProfiles.IDS).toList(),
                 RomLoggerCallbacks(
                     // A failed commit (StorageWriteException) keeps the previous values live; never crash the UI.
                     onSaveSettings = { s ->
@@ -165,8 +191,35 @@ class MainActivity : ComponentActivity() {
                     },
                 ),
                 enrollment = enrollmentUi,
+                vehicleCallbacks = graph.vehicle?.let { v ->
+                    io.github.zawa356.romlogger.ui.VehicleCallbacks(
+                        onPickDefinition = {
+                            runCatching { definitionPicker.launch(arrayOf("text/xml", "application/xml", "*/*")) }
+                                .onFailure { android.widget.Toast.makeText(this, "ファイル選択を開けませんでした", android.widget.Toast.LENGTH_SHORT).show() }
+                        },
+                        onLoadSyntheticDefinition = { vehicleAction("loadSyntheticDefinition") { v.loadSyntheticDefinition() } },
+                        onCheckAdapter = { vehicleAction("checkAdapter") { v.checkAdapter() } },
+                        onAcknowledgeSafety = { vehicleAction("setSafetyAcknowledged") { v.setSafetyAcknowledged(true) } },
+                        onSetSourceMode = { m -> vehicleAction("setSourceMode") { v.setSourceMode(m) } },
+                    )
+                } ?: io.github.zawa356.romlogger.ui.VehicleCallbacks(),
+                profileLabel = ::profileName,
             )
         }
+    }
+
+    private fun profileName(id: String): String = BuiltInProfiles.byId(id)?.name ?: id
+
+    /** Daily meter: "<in use>（記録中）" from the session's revision, else "次回 <resolved preset>". Off the main thread. */
+    private fun dailyProfileName(): String {
+        val snap = graph.session.snapshot.value
+        val revId = snap.profileRevisionId
+        if (snap.loggerState == io.github.zawa356.romlogger.core.acquisition.LoggerState.LOGGING && revId != null) {
+            val rev = graph.spool.profileRevision(revId)
+            val name = rev?.profileId?.let { id -> BuiltInProfiles.byId(id)?.name ?: if (id.startsWith("remote.")) "遠隔計画" else id } ?: "不明"
+            return "$name（記録中）"
+        }
+        return "次回 " + graph.activeProfile().name
     }
 
     /** S5: measurement chips (journal/spool reads) once per second, off the main thread. */

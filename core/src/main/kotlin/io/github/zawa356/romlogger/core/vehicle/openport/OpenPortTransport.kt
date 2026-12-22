@@ -1,6 +1,5 @@
 package io.github.zawa356.romlogger.core.vehicle.openport
 
-import io.github.zawa356.romlogger.core.vehicle.field.FieldVehicleAuthorization
 import io.github.zawa356.romlogger.core.vehicle.field.FieldVehicleLimits
 import io.github.zawa356.romlogger.core.util.Clock
 import io.github.zawa356.romlogger.core.vehicle.VehicleTransport
@@ -13,6 +12,17 @@ import java.util.ArrayDeque
  * [bulkIn] returns the number of bytes read, 0 on timeout, -1 when the device is gone.
  * [bulkOut] returns the number of bytes written or -1 on failure.
  */
+/**
+ * Permission to keep a vehicle-connected K-line open (S6: generalized from the S4-B field
+ * authorization). Implemented by [io.github.zawa356.romlogger.core.vehicle.field.FieldVehicleAuthorization]
+ * (fieldTest) and [io.github.zawa356.romlogger.core.vehicle.daily.DailyRunAuthorization] (daily).
+ * Once [isRevoked] is true (stop/detach/error/run end), [OpenPortSession.openSsmTransportForVehicle]
+ * refuses and the open transport sends nothing more.
+ */
+interface VehicleOpenAuthorization {
+    val isRevoked: Boolean
+}
+
 interface UsbBulkIo : AutoCloseable {
     fun bulkOut(bytes: ByteArray, timeoutMs: Int): Int
     fun bulkIn(buffer: ByteArray, timeoutMs: Int): Int
@@ -425,7 +435,7 @@ class OpenPortSession(
      * The returned transport keeps the read-only SSM allowlist.
      */
     fun openSsmTransportForVehicle(
-        authorization: FieldVehicleAuthorization,
+        authorization: VehicleOpenAuthorization,
     ): VehicleTransport {
         if (closed) throw OpenPortException("session closed")
         if (authorization.isRevoked) {
@@ -509,7 +519,7 @@ class OpenPortSession(
      */
     private inner class Transport(
         /** Field vehicle sessions only: once revoked (stop/detach/error) nothing more is sent. */
-        private val authorization: FieldVehicleAuthorization? = null,
+        private val authorization: VehicleOpenAuthorization? = null,
     ) : VehicleTransport {
         override fun write(bytes: ByteArray, timeoutMs: Int): Int {
             if (closed) throw IOException("session closed")

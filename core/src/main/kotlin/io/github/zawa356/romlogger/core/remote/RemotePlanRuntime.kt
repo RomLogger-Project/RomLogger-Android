@@ -40,6 +40,15 @@ class RemotePlanRuntime(
     private val measuredSourcesBound: () -> Boolean,
     /** Server wire extensions in use (M3 enables GNSS/IMU-only plans via the multi-revision report). */
     features: RemoteContractFeatures = RemoteContractFeatures.LEGACY,
+    /**
+     * S6 review P1-4: GNSS/IMU-only plans (M3 #145). Default = the contract feature. The daily
+     * vehicle build passes false: such a plan would stop the ECU link and could not switch back
+     * to an ECU plan within the run, so it is refused before applying
+     * (`plan_rejected:sensor_only_plan_unsupported`).
+     */
+    sensorOnlyPlansAllowed: Boolean = features.multiObservedRevisions,
+    /** S6 review P1-1: optional readiness of the new sources before `verified` (see [ApplyMeasurementPlanHandler]). */
+    switchReadiness: ((MeasurementProfile) -> String?)? = null,
 ) {
     private val flagEnabled = flags.applyMeasurementPlan
 
@@ -56,7 +65,8 @@ class RemotePlanRuntime(
         sessionEnabled = { testSession.isActive() },
         environmentCheck = ::environmentProblem,
         currentRunId = { session.snapshot.value.let { if (it.loggerState == LoggerState.LOGGING) it.runId else null } },
-        sensorOnlyPlansAllowed = features.multiObservedRevisions,
+        sensorOnlyPlansAllowed = sensorOnlyPlansAllowed,
+        switchReadiness = switchReadiness,
     )
 
     /** Claim/reconcile may run for this feature (OR-ed by the app with the build constant). */

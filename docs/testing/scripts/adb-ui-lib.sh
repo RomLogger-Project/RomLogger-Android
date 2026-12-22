@@ -140,6 +140,8 @@ wait_meter() {
 launch() { adb shell am start -W -n "$ACT" >/dev/null 2>&1; wait_meter "${1:-30}"; }
 
 # start_logging / stop_logging: from the meter (or settings top) through the settings screen.
+# S6: the settings 記録 section keeps 記録開始/記録停止/「状態: …」 so the same path drives the
+# baseline (pre-S6) and the candidate; the S6 meter start/stop button is covered by adb-smoke.sh.
 start_logging() {
   tap_text exact "設定" 10 || return 1
   tap_text exact "記録開始" 10 || return 1

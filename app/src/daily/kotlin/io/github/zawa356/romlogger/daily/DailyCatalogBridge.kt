@@ -1,0 +1,38 @@
+package io.github.zawa356.romlogger.daily
+
+import io.github.zawa356.romlogger.core.util.Clock
+import io.github.zawa356.romlogger.core.vehicle.SsmDefinitionBinding
+import io.github.zawa356.romlogger.core.vehicle.VehicleTransportFactory
+import io.github.zawa356.romlogger.core.vehicle.adapter.AllowlistedSsmTransport
+import io.github.zawa356.romlogger.core.vehicle.product.DefinitionCatalogStore
+import io.github.zawa356.romlogger.core.vehicle.product.DefinitionFiles
+import io.github.zawa356.romlogger.core.vehicle.product.KLineCapacity
+import io.github.zawa356.romlogger.core.vehicle.product.KLineTiming
+import io.github.zawa356.romlogger.core.vehicle.product.ProductCatalogStore
+import io.github.zawa356.romlogger.core.vehicle.product.SyntheticProductDefinition
+import io.github.zawa356.romlogger.core.vehicle.product.SyntheticSsmEcu
+
+/** The only place the daily wiring touches S6-B's concrete classes (catalog store, synthetic ECU, K-line capacity). */
+internal object DailyCatalogBridge {
+    /** Size cap of an imported definition XML (the store checks it again). */
+    const val MAX_IMPORT_BYTES = DefinitionCatalogStore.MAX_DEFINITION_BYTES
+
+    fun catalogStore(files: DefinitionFiles, clock: Clock): ProductCatalogStore = DefinitionCatalogStore(files, clock)
+
+    /** Bundled self-made SYNTHETIC definition (core resource). */
+    fun syntheticDefinitionBytes(): ByteArray? = runCatching { SyntheticProductDefinition.bytes() }.getOrNull()
+
+    /**
+     * Transport to the in-process SYNTHETIC SSM ECU (data labelled SYNTHETIC by the caller), behind
+     * the same read-only allowlist as the adapter path. The K-line time model makes the synthetic
+     * poll rate realistic (each exchange sleeps its estimated wire time).
+     */
+    fun syntheticTransportFactory(clock: Clock): VehicleTransportFactory? {
+        val inner = SyntheticSsmEcu.transportFactory(clock, KLineTiming()) { ms -> if (ms > 0) Thread.sleep(ms) }
+        return VehicleTransportFactory { AllowlistedSsmTransport(inner.open()) }
+    }
+
+    /** K-line capacity refusal (Japanese, user facing) for [ids] at [targetHz], or null. */
+    fun kLineRefusal(binding: SsmDefinitionBinding, ids: List<String>, targetHz: Double): String? =
+        KLineCapacity.refusal(binding, ids, targetHz)
+}

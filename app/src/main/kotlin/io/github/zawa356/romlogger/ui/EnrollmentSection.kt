@@ -54,11 +54,13 @@ fun EnrollmentSection(
     var url by remember(currentServerUrl) { mutableStateOf(currentServerUrl.orEmpty()) }
     var code by remember { mutableStateOf("") }
     var confirmReplace by remember { mutableStateOf(false) }
+    // S6: once registered, the URL/code fields stay hidden until the owner asks to re-register.
+    var reEnroll by remember { mutableStateOf(false) }
     val inProgress = ui.state == EnrollmentState.InProgress
     val alreadyConfigured = ui.connectionConfigured || ui.vehicleDisplayName != null
 
     LaunchedEffect(ui.state) {
-        if (ui.state is EnrollmentState.Succeeded) { code = ""; confirmReplace = false }
+        if (ui.state is EnrollmentState.Succeeded) { code = ""; confirmReplace = false; reEnroll = false }
     }
 
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -71,29 +73,35 @@ fun EnrollmentSection(
             Text(if (ui.connectionConfigured) "接続設定: 有効" else "接続設定: 未完了（再登録が必要）",
                 color = if (ui.connectionConfigured) MeterColors.Ok else MeterColors.Caution)
         }
-        OutlinedTextField(url, { url = it }, label = { Text("Server URL (https://...)") }, singleLine = true,
-            enabled = !inProgress,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
-            modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(code, { if (it.length <= 32) code = it }, label = { Text("ペアリングコード（8桁）") }, singleLine = true,
-            enabled = !inProgress,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false),
-            modifier = Modifier.fillMaxWidth())
-        if (logging) Text("記録中は登録できません。記録を停止してから登録してください", color = MeterColors.Caution, fontSize = 13.sp)
-
-        if (confirmReplace) {
-            Text(replaceWarning(ui), color = MeterColors.Warn, fontSize = 14.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(onClick = { confirmReplace = false; callbacks.onEnroll(url, code) }, enabled = !inProgress && !logging) {
-                    Text("置き換えて登録")
-                }
-                OutlinedButton(onClick = { confirmReplace = false }) { Text("キャンセル") }
-            }
+        val showForm = !alreadyConfigured || reEnroll || inProgress || ui.state is EnrollmentState.Failed
+        if (!showForm) {
+            Text("登録は完了しています。通常は再入力の必要はありません。", color = MeterColors.Dim, fontSize = 13.sp)
+            OutlinedButton(onClick = { reEnroll = true }) { Text("別のServer・車両で登録し直す") }
         } else {
-            Button(
-                onClick = { if (alreadyConfigured) confirmReplace = true else callbacks.onEnroll(url, code) },
-                enabled = !inProgress && !logging && code.isNotBlank() && url.isNotBlank(),
-            ) { Text(if (alreadyConfigured) "登録し直す" else "登録") }
+            OutlinedTextField(url, { url = it }, label = { Text("Server URL (https://...)") }, singleLine = true,
+                enabled = !inProgress,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+                modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(code, { if (it.length <= 32) code = it }, label = { Text("ペアリングコード（8桁）") }, singleLine = true,
+                enabled = !inProgress,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false),
+                modifier = Modifier.fillMaxWidth())
+            if (logging) Text("記録中は登録できません。記録を停止してから登録してください", color = MeterColors.Caution, fontSize = 13.sp)
+
+            if (confirmReplace) {
+                Text(replaceWarning(ui), color = MeterColors.Warn, fontSize = 14.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(onClick = { confirmReplace = false; callbacks.onEnroll(url, code) }, enabled = !inProgress && !logging) {
+                        Text("置き換えて登録")
+                    }
+                    OutlinedButton(onClick = { confirmReplace = false }) { Text("キャンセル") }
+                }
+            } else {
+                Button(
+                    onClick = { if (alreadyConfigured) confirmReplace = true else callbacks.onEnroll(url, code) },
+                    enabled = !inProgress && !logging && code.isNotBlank() && url.isNotBlank(),
+                ) { Text(if (alreadyConfigured) "登録し直す" else "登録") }
+            }
         }
         EnrollmentMessages.text(ui.state)?.let { msg ->
             val color = when (ui.state) {

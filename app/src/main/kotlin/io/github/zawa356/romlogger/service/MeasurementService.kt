@@ -18,6 +18,8 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import io.github.zawa356.romlogger.MainActivity
 import io.github.zawa356.romlogger.RomLoggerApplication
+import io.github.zawa356.romlogger.core.vehicle.daily.RunStartTrigger
+import io.github.zawa356.romlogger.vehicle.VehicleStartRefused
 import io.github.zawa356.romlogger.sync.SyncCoordinator
 import io.github.zawa356.romlogger.sync.SyncScheduler
 import kotlinx.coroutines.CancellationException
@@ -29,7 +31,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * Foreground measurement service.
@@ -43,9 +44,7 @@ import kotlinx.coroutines.withContext
  */
 class MeasurementService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private var syncJob: Job? = null
-    @Volatile private var running = false
-    @Volatile private var stopping = false
+    @Volatile private var syncJob: Job? = null
 
     private val graph get() = (application as RomLoggerApplication).graph
 
@@ -74,31 +73,62 @@ class MeasurementService : Service() {
         return START_STICKY
     }
 
+    /**
+     * S6 review P1-2: start and stop are serialized by [io.github.zawa356.romlogger.core.acquisition.RunSequencer]
+     * (one worker, one generation per run). A stop during the start cancels it before it binds or
+     * opens anything; the queued stop then ends what the start began (session + vehicle link).
+     */
     private fun startMeasurement(restarted: Boolean) {
-        if (running || stopping) return
-        running = true
         if (restarted) Log.i(TAG, "sticky restart: starting a new run")
-        scope.launch(Dispatchers.IO) {
-            try {
+        val seq = graph.runSequencer
+        val callbacks = object : io.github.zawa356.romlogger.core.acquisition.RunSequencer.Callbacks {
+            override fun start(attempt: io.github.zawa356.romlogger.core.acquisition.RunSequencer.Attempt) {
                 val g = graph
-                val rev = g.activeProfileRevision()
-                g.session.start(rev, g.sourcesFor(rev))
+                // S6: the daily vehicle path opens the ECU on an automatic start only when allowed.
+                g.runStartTrigger = when {
+                    restarted -> RunStartTrigger.PROCESS_RESTART
+                    g.runtimePrefs.usbStartedRun -> RunStartTrigger.USB_ATTACH
+                    else -> RunStartTrigger.MANUAL
+                }
+                val rev = g.activeProfileRevision()   // definition load / validation (may be slow)
+                attempt.ensureActive()
+                val sources = g.sourcesFor(rev)       // daily: creates the run's vehicle authorization
+                attempt.ensureActive()                // stop meanwhile: nothing started, authorization revoked below
+                g.session.start(rev, sources)
                 startSyncLoop()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "session start failed: ${e.javaClass.simpleName}")
-                failAndStop()
-            } catch (e: NotImplementedError) {
-                Log.e(TAG, "session not wired (pre-integration build)")
-                failAndStop()
             }
+
+            override fun cancelled(attempt: io.github.zawa356.romlogger.core.acquisition.RunSequencer.Attempt) {
+                Log.i(TAG, "start cancelled by a stop")
+                runCatching { graph.vehicle?.onRunEnded(attempt.generation) }
+            }
+
+            override fun failed(attempt: io.github.zawa356.romlogger.core.acquisition.RunSequencer.Attempt, error: Throwable) {
+                when (error) {
+                    // Never a silent fallback to synthetic data: the run does not start, the user sees why.
+                    is VehicleStartRefused -> { Log.w(TAG, "vehicle start refused"); notifyStartRefused(error.userMessage) }
+                    is NotImplementedError -> Log.e(TAG, "session not wired (pre-integration build)")
+                    else -> Log.e(TAG, "session start failed: ${error.javaClass.simpleName}")
+                }
+                runCatching { graph.vehicle?.onRunEnded(attempt.generation) }
+                leaveForegroundLater()
+            }
+        }
+        when (seq.requestStart(callbacks) { attempt ->
+            val m = "アダプター確認または定義ファイルの読込中のため開始できませんでした。終わってから開始し直してください"
+            notifyStartRefused(m)
+            runCatching { graph.vehicle?.onStartRefused(m) }
+            runCatching { graph.vehicle?.onRunEnded(attempt.generation) }
+            leaveForegroundLater()
+        }) {
+            is io.github.zawa356.romlogger.core.acquisition.RunSequencer.StartDecision.Accepted -> Unit
+            // Already starting/recording (keeps running) or still stopping (the stop releases the service).
+            io.github.zawa356.romlogger.core.acquisition.RunSequencer.StartDecision.Busy -> Unit
         }
     }
 
-    private suspend fun failAndStop() {
-        running = false
-        withContext(Dispatchers.Main) { leaveForegroundAndStop() }
+    private fun leaveForegroundLater() {
+        scope.launch(Dispatchers.Main) { leaveForegroundAndStop() }
     }
 
     private fun startSyncLoop() {
@@ -121,23 +151,32 @@ class MeasurementService : Service() {
     }
 
     private fun stopMeasurement() {
-        if (stopping) return
-        stopping = true
         syncJob?.cancel()
-        scope.launch(Dispatchers.IO) {
-            try {
-                if (running) graph.session.stop()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "session stop failed: ${e.javaClass.simpleName}")
-            } catch (e: NotImplementedError) {
-                Log.e(TAG, "session not wired (pre-integration build)")
-            }
-            running = false
+        val requested = graph.runSequencer.requestStop { generation, _ ->
+            syncJob?.cancel()
+            endSession(generation)
             requestSyncAfterStop()
-            withContext(Dispatchers.Main) { leaveForegroundAndStop() }
+            leaveForegroundLater()
         }
+        if (!requested) {
+            // Nothing starting or recording (or a stop already queued, which releases the service itself).
+            if (graph.runSequencer.currentPhase == io.github.zawa356.romlogger.core.acquisition.RunSequencer.Phase.IDLE) {
+                requestSyncAfterStop()
+                leaveForegroundAndStop()
+            }
+        }
+    }
+
+    /** session.stop() (no-op when not started) + the vehicle end of exactly this run. Worker thread. */
+    private fun endSession(generation: Long) {
+        try {
+            graph.session.stop()
+        } catch (e: Exception) {
+            Log.e(TAG, "session stop failed: ${e.javaClass.simpleName}")
+        } catch (e: NotImplementedError) {
+            Log.e(TAG, "session not wired (pre-integration build)")
+        }
+        runCatching { graph.vehicle?.onRunEnded(generation) }
     }
 
     /**
@@ -160,16 +199,9 @@ class MeasurementService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
-        if (running && !stopping) {
-            // Destroyed without an explicit stop (e.g. system / task removal): close the run
-            // off the main thread; a later restart begins a new run anyway.
-            running = false
-            Thread({
-                try { graph.session.stop() } catch (e: Exception) {
-                    Log.w(TAG, "session stop on destroy failed: ${e.javaClass.simpleName}")
-                } catch (e: NotImplementedError) { /* not wired */ }
-            }, "measurement-stop").start()
-        }
+        // Destroyed without an explicit stop (e.g. system / task removal): close the run on the
+        // sequencer worker (after any start in progress); a later restart begins a new run anyway.
+        runCatching { graph.runSequencer.requestStop { generation, _ -> endSession(generation) } }
         super.onDestroy()
     }
 
@@ -193,6 +225,27 @@ class MeasurementService : Service() {
             // e.g. ForegroundServiceStartNotAllowedException (API 31+) or SecurityException.
             Log.e(TAG, "startForeground failed: ${e.javaClass.simpleName}")
             false
+        }
+    }
+
+    /** S6: separate, dismissible notification for a refused start (the FGS notification goes away). */
+    private fun notifyStartRefused(message: String) {
+        try {
+            val nm = getSystemService(NotificationManager::class.java) ?: return
+            if (Build.VERSION.SDK_INT >= 33 && !hasPermission(this, Manifest.permission.POST_NOTIFICATIONS)) return
+            val open = PendingIntent.getActivity(this, 2,
+                Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            nm.notify(REFUSED_NOTIFICATION_ID, NotificationCompat.Builder(this, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_notify_error)
+                .setContentTitle("記録を開始できません")
+                .setContentText(message)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+                .setAutoCancel(true)
+                .setContentIntent(open)
+                .build())
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "refusal notification failed: ${e.javaClass.simpleName}")
         }
     }
 
@@ -221,6 +274,7 @@ class MeasurementService : Service() {
         const val ACTION_STOP = "io.github.zawa356.romlogger.action.STOP_MEASUREMENT"
         const val CHANNEL_ID = "measurement"
         const val NOTIFICATION_ID = 1001
+        const val REFUSED_NOTIFICATION_ID = 1002
         const val SYNC_INTERVAL_MS = 2_000L
 
         fun startIntent(context: Context): Intent =
