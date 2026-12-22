@@ -1,8 +1,9 @@
 package io.github.zawa356.romlogger.sync
 
 /**
- * Product wiring of Server-driven commands (S4-A3, Issue #36). Code constants only: there is
- * no persistent setting and no remote command that can change them.
+ * Product wiring of Server-driven commands (S4-A3, Issue #36). Code constants only: no
+ * setting and no remote command can change them. (S10: the product builds have a separate stored
+ * owner permission, `VariantPolicy.REMOTE_PERSISTENT_PERMISSION_ALLOWED` + `RuntimePrefs`.)
  *
  * - [CLAIM_RECONCILE_ENABLED]: device-side stop switch for `commands/claim`, `reconcile` and
  *   command reports. OFF: RomRaiderServer production keeps `ROMLOGGER_ENABLE_COMMAND_CLAIM`

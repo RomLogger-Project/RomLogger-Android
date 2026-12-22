@@ -69,10 +69,10 @@ class RemotePlanRuntimeTest {
     }
 
     private fun runtime(flags: RemoteConfigFlags = RemoteConfigFlags.PRODUCTION, buildAllowed: Boolean = true,
-                        features: RemoteContractFeatures = RemoteContractFeatures.LEGACY, onApply: () -> Unit = {}): Pair<RemotePlanRuntime, RemoteCommandProcessor> {
+                        features: RemoteContractFeatures = RemoteContractFeatures.LEGACY, permission: () -> Boolean = { false }, onApply: () -> Unit = {}): Pair<RemotePlanRuntime, RemoteCommandProcessor> {
         val ts = RemoteTestSession(buildAllowed, { clock.now }, { session.snapshot.value.runId.takeIf { session.snapshot.value.loggerState == io.github.zawa356.romlogger.core.acquisition.LoggerState.LOGGING } })
         val rt = RemotePlanRuntime(flags, ts, journal, session, spool, MeasurementPlanTranslator(StandardParameterCatalog),
-            factory, { fp }, { pr, r -> onApply(); bindings(pr, r) }, { settings.deviceId to settings.vehicleId }, { measured }, features)
+            factory, { fp }, { pr, r -> onApply(); bindings(pr, r) }, { settings.deviceId to settings.vehicleId }, { measured }, features, ownerPermission = permission)
         val p = RemoteCommandProcessor(server, journal, { settings }, clock, UuidGenerator,
             mapOf(RemoteActions.SUSPEND_AI_CHANGES to SuspendAiChangesHandler(RemoteFlags(journal)),
                 RemoteActions.APPLY_MEASUREMENT_PLAN to rt.handler),
@@ -200,6 +200,84 @@ class RemotePlanRuntimeTest {
         assertEquals("local_safety_gate:logging_stopped_by_user", out.reason)
         assertEquals(first.profileRevisionId, session.snapshot.value.profileRevisionId)
         assertNull(rt.summary().appliedPlanRevisionId)
+    }
+
+    // ------------------------------------------------------------ S10 addendum: stored owner permission
+
+    private fun appliedState(p: RemoteCommandProcessor): Pair<CommandState, String?> =
+        assertIs<PollOutcome.Processed>(p.pollOnce()).let { it.state to it.reason }
+
+    @Test fun storedPermissionHoldsAcrossRunsWithoutATimeLimit() {
+        var allowed = true
+        measured = true
+        val (rt, p) = runtime(buildAllowed = false, features = RemoteContractFeatures.M3, permission = { allowed })
+        assertFalse(rt.remoteTrafficAllowed(), "not recording: nothing is asked for")
+        assertIs<PollOutcome.NotConfigured>(p.pollOnce())
+        startLogging()
+        val run = session.snapshot.value.runId
+        repeat(3) { i -> // consecutive changes in one run
+            val l = lease(params = if (i % 2 == 0) ECU_GNSS else ONE_ECU)
+            server.queue += l
+            assertEquals(CommandState.VERIFIED to null, appliedState(p))
+            assertEquals(l.planRevisionId, rt.handler.currentAppliedPlan())
+            tick(1_000)
+        }
+        assertEquals(run, session.snapshot.value.runId)
+        clock.advance(3 * 3_600_000L)
+        assertTrue(rt.permissionActive(), "no 60 min limit")
+        session.stop()
+        assertFalse(rt.remoteTrafficAllowed())
+        val device = startLogging()
+        assertEquals(device.profileRevisionId, session.snapshot.value.profileRevisionId, "a new run starts on the device profile")
+        assertNull(rt.handler.currentAppliedPlan())
+        server.queue += lease()
+        assertEquals(CommandState.VERIFIED to null, appliedState(p))
+        allowed = false
+        val rev = session.snapshot.value.profileRevisionId
+        val calls = server.calls
+        server.queue += lease()
+        assertIs<PollOutcome.NotConfigured>(p.pollOnce())
+        assertEquals(calls, server.calls, "OFF: no request at all")
+        assertEquals(rev, session.snapshot.value.profileRevisionId, "OFF does not disturb the running measurement")
+    }
+
+    @Test fun storedPermissionTurnedOffBeforeApplyStopsTheChange() {
+        var allowed = true
+        val (rt, p) = runtime(buildAllowed = false, permission = { allowed })
+        val first = startLogging()
+        p.reconcile()
+        val l = lease()
+        assertNull(rt.handler.precheck(l))
+        allowed = false
+        assertEquals(HandlerResult.Failed("remote_apply_disabled_before_apply"), rt.handler.apply(l))
+        assertEquals(first.profileRevisionId, session.snapshot.value.profileRevisionId)
+    }
+
+    @Test fun storedPermissionDoesNotOverrideUserStopReceiptOrPlanChecks() {
+        val (_, p) = runtime(buildAllowed = false, permission = { true })
+        val first = startLogging()
+        userStopped = true
+        server.queue += lease()
+        assertEquals("local_safety_gate:logging_stopped_by_user", appliedState(p).second)
+        userStopped = false // the next drive's run
+        server.queue += lease(params = """{"parameter_id":"ecu.no_such_item","unit":"rpm","sensor_kind":"ecu","rate_hz":1.0}""")
+        assertTrue(appliedState(p).second!!.startsWith("plan_rejected:"))
+        server.refuseReceipt = 409
+        server.queue += lease()
+        assertEquals(CommandState.REJECTED to "receipt_refused_by_server", appliedState(p))
+        assertEquals(first.profileRevisionId, session.snapshot.value.profileRevisionId)
+        server.refuseReceipt = null
+        server.queue += lease()
+        assertEquals(CommandState.VERIFIED to null, appliedState(p), "a refusal does not block the next change")
+    }
+
+    @Test fun sourceRefusalKeepsTheRunningProfile() {
+        val (rt, p) = runtime(buildAllowed = false, permission = { true }, onApply = { error("ECU not reading") })
+        val first = startLogging()
+        server.queue += lease()
+        assertEquals(CommandState.FAILED to "profile_switch_refused", appliedState(p))
+        assertEquals(first.profileRevisionId, session.snapshot.value.profileRevisionId)
+        assertNull(rt.handler.currentAppliedPlan())
     }
 
     // ------------------------------------------------------------ S5 contract candidates (#144-#146)
@@ -402,6 +480,7 @@ class RemotePlanRuntimeTest {
     }
 
     companion object {
+        private const val ONE_ECU = """{"parameter_id":"ecu.engine_speed","unit":"rpm","sensor_kind":"ecu","rate_hz":2.0}"""
         private const val ECU_GNSS = """
             {"parameter_id":"ecu.engine_speed","name":"Engine Speed","unit":"rpm","sensor_kind":"ecu","rate_hz":5.0},
             {"parameter_id":"ecu.boost","unit":"kPa","sensor_kind":"ecu","rate_hz":5.0},
@@ -425,6 +504,7 @@ class MeasurementStatusTextTest {
         assertEquals("計測: 端末設定", chips[0].text)
         assertTrue(chips[1].caution && chips[1].text.startsWith("遠隔要求 ${plan.take(8)}: 失敗"))
         assertEquals("遠隔試験中 残り30分", chips[2].text)
+        assertEquals("遠隔変更 許可中", MeasurementStatusText.chips(null, emptyList(), null, remotePermissionActive = true).last().text)
     }
 
     @Test fun verifiedActivePlanShowsOnlyPlanLabel() {

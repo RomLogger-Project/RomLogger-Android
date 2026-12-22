@@ -177,8 +177,9 @@ fun SettingsScreen(
         SectionTitle("USB自動開始")
         UsbAutoStartSection(runtime, runtimeCallbacks, showStatus = false)
 
-        if (runtime.remoteTestAvailable) {
+        if (runtime.remoteTestAvailable || runtime.remotePermissionAvailable) {
             SectionTitle("遠隔機能")
+            RemotePermissionSection(runtime, runtimeCallbacks)
             RemoteSessionSection(runtime, runtimeCallbacks, includeAcknowledge = false)
         }
 
@@ -240,7 +241,7 @@ fun SettingsScreen(
             UsbStatusLine(runtime)
             sync?.lastError?.let { Text("同期の最終エラー: $it", color = MeterColors.Dim) }
             DeviceSensorSection(runtime, runtimeCallbacks)
-            if (runtime.remoteTestAvailable) UnknownRemoteAckButton(runtimeCallbacks)
+            if (runtime.remoteTestAvailable || runtime.remotePermissionAvailable) UnknownRemoteAckButton(runtimeCallbacks)
         }
     }
 }

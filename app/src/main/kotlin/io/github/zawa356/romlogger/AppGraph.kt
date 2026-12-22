@@ -155,9 +155,10 @@ class AppGraph(context: Context) {
             appScope,
             // S4-B: never in the field test candidate (vehicle reads start only by hand).
             enabled = { VariantPolicy.USB_AUTO_START_ALLOWED && runtimePrefs.usbAutoStart.value },
-            // Never auto-start after a user stop; the flag is also the remote safety gate's
-            // input, so only a manual start (MainActivity) clears it.
+            // Never auto-start after a user stop; the flag is also the remote safety gate's input. A
+            // manual start (MainActivity) or the auto-start of a new drive (S10) clears it.
             userStopped = { loggingStoppedByUser },
+            clearUserStop = { loggingStoppedByUser = false },
             start = { loggerControl.requestStart() },
             stop = { loggerControl.requestStop() },
             timer = AlarmStopTimer(appContext, appScope),
@@ -264,7 +265,7 @@ class AppGraph(context: Context) {
 
     /**
      * S5-A1: `apply_measurement_plan` wired to the recording session (same run, new segment).
-     * RemoteConfigFlags.PRODUCTION keeps the flag off; only an owner session enables it.
+     * RemoteConfigFlags.PRODUCTION keeps the flag off; only the owner enables it (test session or stored permission).
      * Mock vocabulary (StandardParameterCatalog) until a user definition XML is wired (S4-B).
      */
     val remotePlan: RemotePlanRuntime by lazy {
@@ -289,6 +290,8 @@ class AppGraph(context: Context) {
             sensorOnlyPlansAllowed = if (vehicle != null) false else contractFeatures.multiObservedRevisions,
             // S6 review P1-1: daily reports verified only once the new ECU link delivered a value.
             switchReadiness = vehicle?.let { v -> { p: MeasurementProfile -> dailySwitchReadiness(v, p) } },
+            // S10: stored owner permission (product builds, default OFF).
+            ownerPermission = { VariantPolicy.REMOTE_PERSISTENT_PERMISSION_ALLOWED && runtimePrefs.remoteChangesAllowed.value },
         )
     }
 
@@ -314,12 +317,16 @@ class AppGraph(context: Context) {
             api, journal, { settings.settings.value }, SystemClock, UuidGenerator,
             handlers = mapOf(
                 RemoteActions.SUSPEND_AI_CHANGES to SuspendAiChangesHandler(remoteFlags),
-                // Disabled unless the owner enabled a remote test session on this device (S5).
+                // Disabled unless the owner allowed it on this device (S5 test session, S10 stored permission).
                 RemoteActions.APPLY_MEASUREMENT_PLAN to remotePlan.handler,
             ),
             localGate = DefaultLocalSafetyGate(
                 remoteChangesPaused = { false },
-                loggingStoppedByUser = { loggingStoppedByUser },
+                // A run that is being stopped for any reason (S10: also USB loss) takes no change either.
+                loggingStoppedByUser = {
+                    loggingStoppedByUser ||
+                        runSequencer.currentPhase == io.github.zawa356.romlogger.core.acquisition.RunSequencer.Phase.STOPPING
+                },
                 aiChangesSuspended = { remoteFlags.aiChangesSuspended },
             ),
             localState = {
@@ -347,7 +354,8 @@ class AppGraph(context: Context) {
         val snap = session.snapshot.value
         val rev = snap.profileRevisionId?.let { runCatching { spool.profileRevision(it) }.getOrNull() }
         val summary = runCatching { remotePlan.summary() }.getOrNull()
-        return MeasurementStatusText.chips(summary, AppliedMeasurementView.build(snap, rev, nowMs), remoteTestSession.remainingMs())
+        return MeasurementStatusText.chips(summary, AppliedMeasurementView.build(snap, rev, nowMs), remoteTestSession.remainingMs(),
+            remotePermissionActive = remotePlan.permissionActive())
     }
 
     private val statusReporter by lazy {

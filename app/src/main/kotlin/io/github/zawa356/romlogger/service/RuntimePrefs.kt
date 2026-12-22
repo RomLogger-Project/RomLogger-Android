@@ -47,6 +47,25 @@ class RuntimePrefs(
         return ok
     }
 
+    // Missing or wrong type: OFF. A new key on purpose: an earlier per-run test session never turns it on.
+    private val _remoteChangesAllowed = MutableStateFlow(
+        runCatching { prefs.getBoolean(KEY_REMOTE_CHANGES_ALLOWED, false) }.getOrDefault(false),
+    )
+
+    /** S10: the owner allows remote measurement changes (product builds; see VariantPolicy). */
+    val remoteChangesAllowed: StateFlow<Boolean> = _remoteChangesAllowed.asStateFlow()
+
+    /**
+     * Durable write; device UI only. OFF takes effect at once even when it could not be stored;
+     * ON only when stored. Returns false if it was not written.
+     */
+    fun setRemoteChangesAllowed(allowed: Boolean): Boolean {
+        if (!allowed) _remoteChangesAllowed.value = false
+        val ok = commitWithRetry { prefs.edit().putBoolean(KEY_REMOTE_CHANGES_ALLOWED, allowed).commit() }
+        if (allowed && ok) _remoteChangesAllowed.value = true
+        return ok
+    }
+
     /** True once the first-launch permission dialog has been shown. */
     var permissionsAsked: Boolean
         get() = prefs.getBoolean(KEY_PERMISSIONS_ASKED, false)
@@ -77,6 +96,7 @@ class RuntimePrefs(
         private const val KEY_PERMISSIONS_ASKED = "permissions_asked"
         private const val KEY_USB_STARTED_RUN = "usb_started_run"
         private const val KEY_GNSS_UPLOAD = "gnss_upload_enabled"
+        private const val KEY_REMOTE_CHANGES_ALLOWED = "remote_measurement_changes_allowed"
         /** User decision (S3 instructions §1): GNSS upload is ON by default. */
         const val DEFAULT_GNSS_UPLOAD = true
         /** Provisional default (user decision pending): attach = intent to log. */

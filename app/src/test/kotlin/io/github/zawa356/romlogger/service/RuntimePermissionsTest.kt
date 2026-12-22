@@ -132,6 +132,25 @@ class RuntimePermissionsTest {
         assertFalse(RuntimePrefs(ctx).gnssUpload.value)
     }
 
+    @Test fun remoteChangesDefaultOffAndPersistUntilTurnedOff() {
+        val ctx: Application = ApplicationProvider.getApplicationContext()
+        val p = RuntimePrefs(ctx)
+        assertFalse(p.remoteChangesAllowed.value)
+        assertTrue(p.setRemoteChangesAllowed(true))
+        assertTrue(p.remoteChangesAllowed.value)
+        assertTrue("kept after a process restart", RuntimePrefs(ctx).remoteChangesAllowed.value)
+        assertTrue(p.setRemoteChangesAllowed(false))
+        assertFalse(p.remoteChangesAllowed.value)
+        assertFalse(RuntimePrefs(ctx).remoteChangesAllowed.value)
+    }
+
+    @Test fun remoteChangesWithWrongStoredTypeStayOff() {
+        val ctx: Application = ApplicationProvider.getApplicationContext()
+        ctx.getSharedPreferences(RuntimePrefs.FILE, android.content.Context.MODE_PRIVATE)
+            .edit().putString("remote_measurement_changes_allowed", "yes").commit()
+        assertFalse(RuntimePrefs(ctx).remoteChangesAllowed.value)
+    }
+
     @Test fun gnssUploadWithWrongStoredTypeFallsBackToDefaultOn() {
         val ctx: Application = ApplicationProvider.getApplicationContext()
         ctx.getSharedPreferences(RuntimePrefs.FILE, android.content.Context.MODE_PRIVATE)

@@ -36,6 +36,9 @@ data class RuntimeUi(
     val deviceSensorMode: Boolean = false,
     /** S5: this build may offer the owner-enabled remote measurement test session. */
     val remoteTestAvailable: Boolean = false,
+    /** S10: this build offers the stored permission for remote measurement changes. */
+    val remotePermissionAvailable: Boolean = false,
+    val remotePermission: Boolean = false,
 )
 
 data class RuntimeCallbacks(
@@ -46,6 +49,8 @@ data class RuntimeCallbacks(
     val onSetDeviceSensorMode: (Boolean) -> Unit = {},
     /** S5: owner turns the remote measurement test session on (current run only) or off. */
     val onRemoteTestSession: (Boolean) -> Unit = {},
+    /** S10: owner allows remote measurement changes (stored) or turns them off. */
+    val onSetRemotePermission: (Boolean) -> Unit = {},
     /** S5: owner confirms `unknown` remote commands after checking the device (never re-executed). */
     val onAcknowledgeUnknown: () -> Unit = {},
 )
@@ -60,6 +65,7 @@ fun RuntimeSection(ui: RuntimeUi, callbacks: RuntimeCallbacks, modifier: Modifie
         PermissionSection(ui, callbacks)
         UsbAutoStartSection(ui, callbacks, showStatus = true)
         GnssUploadSection(ui, callbacks)
+        RemotePermissionSection(ui, callbacks)
         RemoteSessionSection(ui, callbacks, includeAcknowledge = true)
         DeviceSensorSection(ui, callbacks)
     }
@@ -130,6 +136,25 @@ fun GnssUploadSection(ui: RuntimeUi, callbacks: RuntimeCallbacks) {
         )
         if (ui.gnssUploadPending) Text("切替を反映中…（通信中の送信の完了を待っています）", color = MeterColors.Caution)
         if (ui.gnssUploadFailed) Text(gnssUploadFailureText(ui.gnssUpload), color = MeterColors.Caution)
+    }
+}
+
+/** S10: stored owner permission for remote measurement changes (product builds). */
+@Composable
+fun RemotePermissionSection(ui: RuntimeUi, callbacks: RuntimeCallbacks) {
+    if (!ui.remotePermissionAvailable) return
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("遠隔からの計測変更を許可", color = MeterColors.Text, modifier = Modifier.weight(1f))
+            Switch(checked = ui.remotePermission, onCheckedChange = callbacks.onSetRemotePermission)
+        }
+        Text(
+            "ONにすると、記録中だけServerから計測計画（読み取り項目と周期だけ）を受け取り、記録を続けたまま切り替えます。" +
+                "設定は次の記録やアプリの再起動後も続き、OFFにすると新しい変更を受け取りません。" +
+                "Serverから記録を開始・再開することや、この設定をONにすることはできません。" +
+                "記録を停止すると変更も止まります。ECUを読み取れていない間は切り替えません。",
+            color = MeterColors.Dim, fontSize = 13.sp,
+        )
     }
 }
 

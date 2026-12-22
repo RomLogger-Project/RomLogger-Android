@@ -65,6 +65,7 @@ class UsbAutoStartControllerTest {
             clock = { t.now },
             persistedStartedByUsb = persisted,
             persist = { persistedValues += it },
+            clearUserStop = { userStopped = false },
         )
         init { c.bind(usb, logger) }
     }
@@ -170,9 +171,10 @@ class UsbAutoStartControllerTest {
         h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
         h.c.onAttachIntent(h.usb.value); runCurrent()
         assertEquals(2, h.starts)
-        assertTrue("the remote gate's flag is not reset by an auto-start", h.userStopped)
+        assertFalse("the new drive's run is not a stopped run for the remote gate", h.userStopped)
         // Stopped again in the new drive: the same connection does not restart it.
         h.logger.value = LoggerState.LOGGING; runCurrent()
+        h.userStopped = true
         h.logger.value = LoggerState.STOPPED; runCurrent()
         h.c.onAttachIntent(h.usb.value); runCurrent()
         assertEquals(2, h.starts)

@@ -89,8 +89,8 @@ class MainActivity : ComponentActivity() {
         val runtimeUi: StateFlow<RuntimeUi> = combine(
             permissions, graph.runtimePrefs.usbAutoStart, usbFlow,
             combine(gnssGate.enabled, gnssGate.committing, gnssGate.failed) { on, pending, failed -> Triple(on, pending, failed) },
-            settingsFlow,
-        ) { p, auto, usb, gnss, s ->
+            combine(settingsFlow, graph.runtimePrefs.remoteChangesAllowed) { s, remote -> s to remote },
+        ) { p, auto, usb, gnss, (s, remotePermission) ->
             RuntimeUi(
                 permissionNotes = notesFor(p, s),
                 canRequestPermissions = p != null && RuntimePermissionPolicy.permissionsToRequest(p).isNotEmpty(),
@@ -104,6 +104,8 @@ class MainActivity : ComponentActivity() {
                 deviceSensorMode = graph.effectiveAcquisitionMode(s) == AcquisitionMode.REAL_ECU_UNSUPPORTED,
                 remoteTestAvailable = io.github.zawa356.romlogger.sync.RemoteCommandPolicy.REMOTE_TEST_SESSION_ALLOWED ||
                     io.github.zawa356.romlogger.variant.VariantPolicy.REMOTE_TEST_SESSION_ALLOWED,
+                remotePermissionAvailable = io.github.zawa356.romlogger.variant.VariantPolicy.REMOTE_PERSISTENT_PERMISSION_ALLOWED,
+                remotePermission = remotePermission,
             )
         }.stateIn(lifecycleScope, SharingStarted.Eagerly, RuntimeUi())
         val holder = MeterStateHolder(
@@ -172,6 +174,13 @@ class MainActivity : ComponentActivity() {
                     onSetUsbAutoStart = { graph.runtimePrefs.setUsbAutoStart(it) },
                     onSetGnssUpload = { graph.setGnssUpload(it) },
                     onSetDeviceSensorMode = { graph.setDeviceSensorMode(it) },
+                    onSetRemotePermission = { on ->
+                        if (!graph.runtimePrefs.setRemoteChangesAllowed(on)) {
+                            val msg = if (on) "遠隔変更の許可を保存できなかったため、OFFのままです"
+                                else "OFFを保存できませんでした。今は止まっていますが、アプリの再起動後にONへ戻ることがあります"
+                            android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    },
                     onRemoteTestSession = { on ->
                         val msg = if (!on) { graph.remoteTestSession.end(); "遠隔計測変更の試験を終了しました" }
                         else when (val r = graph.remoteTestSession.enableByOwner()) {

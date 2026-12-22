@@ -17,7 +17,8 @@ import io.github.zawa356.romlogger.core.spool.Spool
  *
  * Enablement (all must hold for a lease to be accepted):
  * - [RemoteConfigFlags.applyMeasurementPlan] (isolated tests only) OR an owner-enabled
- *   [RemoteTestSession] (device UI, bound to one run, time limited, never from the Server);
+ *   [RemoteTestSession] (device UI, bound to one run, time limited, never from the Server) OR the
+ *   owner's stored permission ([ownerPermission], product builds: device setting, every run);
  * - the processor's own claim/reconcile switch;
  * - the logger is recording (a plan never starts logging);
  * - measured (non-synthetic) sources are only switched inside an owner session
@@ -49,6 +50,12 @@ class RemotePlanRuntime(
     sensorOnlyPlansAllowed: Boolean = features.multiObservedRevisions,
     /** S6 review P1-1: optional readiness of the new sources before `verified` (see [ApplyMeasurementPlanHandler]). */
     switchReadiness: ((MeasurementProfile) -> String?)? = null,
+    /**
+     * S10 addendum: the owner's stored device setting "remote measurement changes allowed" (product
+     * builds only; default never). Read on every check, so OFF refuses the next change at once. It
+     * only opens the door while a run is recording: it never starts, restarts or resumes anything.
+     */
+    private val ownerPermission: () -> Boolean = { false },
 ) {
     private val flagEnabled = flags.applyMeasurementPlan
 
@@ -62,19 +69,25 @@ class RemotePlanRuntime(
         applier = applier,
         switcher = switcher,
         scope = scope,
-        sessionEnabled = { testSession.isActive() },
+        sessionEnabled = ::ownerAllows,
         environmentCheck = ::environmentProblem,
         currentRunId = { session.snapshot.value.let { if (it.loggerState == LoggerState.LOGGING) it.runId else null } },
         sensorOnlyPlansAllowed = sensorOnlyPlansAllowed,
         switchReadiness = switchReadiness,
     )
 
+    /** The owner allows remote changes for the run recording now (test session or stored permission). */
+    fun ownerAllows(): Boolean = testSession.isActive() || permissionActive()
+
+    /** The stored permission is ON and a run is recording. */
+    fun permissionActive(): Boolean = session.snapshot.value.loggerState == LoggerState.LOGGING && ownerPermission()
+
     /** Claim/reconcile may run for this feature (OR-ed by the app with the build constant). */
-    fun remoteTrafficAllowed(): Boolean = flagEnabled || testSession.isActive()
+    fun remoteTrafficAllowed(): Boolean = flagEnabled || ownerAllows()
 
     private fun environmentProblem(): String? = when {
         session.snapshot.value.loggerState != LoggerState.LOGGING -> "not_logging"
-        measuredSourcesBound() && !testSession.isActive() -> "measured_sources_need_owner_session"
+        measuredSourcesBound() && !ownerAllows() -> "measured_sources_need_owner_session"
         else -> null
     }
 

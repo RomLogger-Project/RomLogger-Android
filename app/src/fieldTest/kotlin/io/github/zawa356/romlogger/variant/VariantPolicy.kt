@@ -19,4 +19,7 @@ object VariantPolicy {
 
     /** Use the Server Wire v1.3 contract features (RomRaiderServer #147). */
     const val REMOTE_CONTRACT_M3: Boolean = true
+
+    /** S10: the stored permission of the product builds is not offered here (per-run session only). */
+    const val REMOTE_PERSISTENT_PERMISSION_ALLOWED: Boolean = false
 }

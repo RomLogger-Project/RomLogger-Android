@@ -20,4 +20,10 @@ object VariantPolicy {
 
     /** Use the Server Wire v1.3 contract features (RomRaiderServer #147). */
     const val REMOTE_CONTRACT_M3: Boolean = false
+
+    /**
+     * S10 addendum: the owner may allow remote measurement changes once in the device settings; the
+     * choice is stored (default OFF) and holds for later runs and process restarts until turned OFF.
+     */
+    const val REMOTE_PERSISTENT_PERMISSION_ALLOWED: Boolean = false
 }

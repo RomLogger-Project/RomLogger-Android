@@ -35,12 +35,12 @@ interface StopTimer {
  * - Start on a transition to "permission granted" for an attached device, or on an
  *   explicit USB_DEVICE_ATTACHED intent for an adapter that already holds permission
  *   ([onAttachIntent]: the cold-start path, where the attached-device scan makes the
- *   granted state the baseline so no transition follows). Only when enabled, only when no run is active and never after a user stop ([userStopped]: the
- *   remote safety gate relies on that flag, so auto-start does not reset it; only a manual
- *   start does). An already running (manual) run is untouched.
+ *   granted state the baseline so no transition follows). Only when enabled, only when no run is active and never after a user stop ([userStopped],
+ *   also the remote safety gate's input). An already running (manual) run is untouched.
  * - S10: a user stop holds for the connection it was made in. An adapter that comes back after being
  *   away for at least [detachGraceMs] is a new drive and starts a run again (the process often
- *   outlives the drive); a shorter glitch never restarts what the user stopped.
+ *   outlives the drive); a shorter glitch never restarts what the user stopped. That start ends the
+ *   user stop ([clearUserStop]), so the new run takes remote changes like any other run.
  * - A detach stops the run after [detachGraceMs] only if this controller started it. A
  *   re-attach within the grace time cancels the stop and keeps the same run (short
  *   connector glitches do not split runs). Manual runs keep recording GNSS/IMU on detach.
@@ -64,6 +64,7 @@ class UsbAutoStartController(
     persistedStartedByUsb: Boolean = false,
     private val persist: (Boolean) -> Unit = {},
     private val detachGraceMs: Long = DEFAULT_DETACH_GRACE_MS,
+    private val clearUserStop: () -> Unit = {},
 ) {
     private val _status = MutableStateFlow<UsbAutoStartStatus>(UsbAutoStartStatus.Idle)
     val status: StateFlow<UsbAutoStartStatus> = _status.asStateFlow()
@@ -190,6 +191,7 @@ class UsbAutoStartController(
             startPending = true
             start() // while [stopping]: the service starts it right after the stop
             restartQueued = stopping
+            clearUserStop()
             // loggerActive is left to the session: if the service fails to start, a later
             // attach can try again. A detach before STARTING still schedules the stop
             // (stopping a service that is not running is harmless).
