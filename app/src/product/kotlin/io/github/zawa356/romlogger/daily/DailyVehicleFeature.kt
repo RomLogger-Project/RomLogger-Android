@@ -50,6 +50,7 @@ import io.github.zawa356.romlogger.core.vehicle.daily.SwitchEvidence
 import io.github.zawa356.romlogger.core.vehicle.daily.SwitchRestoreRule
 import io.github.zawa356.romlogger.core.vehicle.daily.SwitchTicket
 import io.github.zawa356.romlogger.core.vehicle.field.FieldVehicleLimits
+import io.github.zawa356.romlogger.core.vehicle.EcuLinkFailure
 import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortSession
 import io.github.zawa356.romlogger.core.vehicle.product.CatalogItemKind
 import io.github.zawa356.romlogger.core.vehicle.product.ImportResult
@@ -148,6 +149,13 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     /** S11: what the connected ECU showed, for the capability snapshot (memory only). */
     private val capabilities = EcuCapabilityObserver()
 
+    /** Run generation and ECU link failure of a link that ended or was replaced; the current link holds its own. */
+    @Volatile private var pastEcuFailure: Pair<Long, EcuLinkFailure>? = null
+
+    private fun keepEcuFailure(link: Link?) {
+        link?.ssm?.lastFailure?.let { pastEcuFailure = graph.runSequencer.currentGeneration to it }
+    }
+
     private inner class Link(val ssm: SsmEcuSource, val factory: DailyVehicleTransportFactory?, val auth: DailyRunAuthorization?,
         val adapterOpen: AdapterOpenResult, targetHz: Double) {
         @Volatile var stopped = false
@@ -161,7 +169,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
             !stopped && auth?.automatic == true && auth.mayReconnect && !SsmEcuSource.isFinal(st)
 
         fun started() {
-            synchronized(linkLock) { current = this }
+            synchronized(linkLock) { keepEcuFailure(current); current = this }
             linkRunId = graph.session.snapshot.value.runId
         }
 
@@ -275,7 +283,8 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                 val name = dev.deviceName
                 var openedName = name // S10: the re-attached adapter of the same run has a new name
                 val opf = DailyVehicleTransportFactory(a, SystemClock, switchTicket = ticket,
-                    adapterPresent = { openPort() != null }) { openUsb(name, a.automatic) { openedName = it } }
+                    // Re-attached but not permitted yet: wait like for an absent adapter, spend no reconnect.
+                    adapterPresent = { openPort()?.let { usb?.hasPermission(it) } == true }) { openUsb(name, a.automatic) { openedName = it } }
                 openPortFactory = opf
                 // S8: only notes how the open ended (diagnostics); result and exceptions are unchanged.
                 factory = VehicleTransportFactory {
@@ -329,12 +338,15 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                 // S8: the source retries these by itself (same classification as the diagnosis screen).
                 val retried = st.status == SourceStatus.ERROR &&
                     ecuIssueOf(st.status, st.detail).let { it == DiagIssue.ECU_INIT_FAILED || it == DiagIssue.ECU_NO_RESPONSE }
-                val line = if (waiting && openPort() == null) "アダプター再接続待ち" else if (waiting && a!!.standingBy && st.status != SourceStatus.RUNNING) STANDBY_LINE else when (st.status) {
+                val settingFailed = if (link.adapterOpen.last?.issue == DiagIssue.ADAPTER_SETTING_FAILED) "OpenPort の通信設定に失敗: " else ""
+                val line = if (waiting && openPort() == null) "アダプター再接続待ち"
+                else if (waiting && st.status != SourceStatus.RUNNING && openPort()?.let { usb?.hasPermission(it) } == false) "USB の使用許可待ち"
+                else if (waiting && a!!.standingBy && st.status != SourceStatus.RUNNING) settingFailed + STANDBY_LINE else when (st.status) {
                     SourceStatus.RUNNING -> "読取中" + (if (provenance == Provenance.SYNTHETIC) "（合成）" else "")
                     SourceStatus.CONNECTING -> if ((a?.consecutiveReconnects ?: 0) > 0)
                         "再接続 ${a!!.consecutiveReconnects}/${DailyVehicleLimits.MAX_CONSECUTIVE_RECONNECTS}" else "接続中"
-                    SourceStatus.UNAVAILABLE -> "再接続待ち（${a?.consecutiveReconnects ?: 0}/${DailyVehicleLimits.MAX_CONSECUTIVE_RECONNECTS}）"
-                    SourceStatus.ERROR -> (if (retried) "ECU 再接続待ち: " else "ECU 停止: ") + (st.detail ?: "エラー") +
+                    SourceStatus.UNAVAILABLE -> settingFailed + "再接続待ち（${a?.consecutiveReconnects ?: 0}/${DailyVehicleLimits.MAX_CONSECUTIVE_RECONNECTS}）"
+                    SourceStatus.ERROR -> (if (retried) "ECU 再接続待ち: " else "ECU 停止: ") + settingFailed + (st.detail ?: "エラー") +
                         (link.factory?.lastFailedStep?.let { " [$it]" } ?: "")
                     else -> st.status.name
                 }
@@ -525,6 +537,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
             watches.forEach { it.cancel() }; watches.clear()
             // S8: the open of the ended run is the newest evidence about the adapter (null again after a detach).
             current?.adapterOpen?.last?.let { checkedAdapter = it }
+            keepEcuFailure(current)
             current = null; pendingTicket = null
             beforeSwitch = null; switched = null; restored = null
         }
@@ -572,6 +585,8 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                 (ecuStatus == SourceStatus.CONNECTING || ecuStatus == SourceStatus.UNAVAILABLE),
             standingBy = link != null && link.keepsWaiting(link.ssm.state.value) &&
                 (link.auth?.standingBy == true || link.adapterOpen.last?.issue == DiagIssue.ADAPTER_VOLTAGE_OUT_OF_RANGE),
+            lastEcuFailure = link?.ssm?.lastFailure
+                ?: pastEcuFailure?.takeIf { it.first == graph.runSequencer.currentGeneration }?.second,
         )
     }
 

@@ -22,6 +22,7 @@ import io.github.zawa356.romlogger.core.acquisition.LoggerState
 import io.github.zawa356.romlogger.core.vehicle.daily.RunStartTrigger
 import io.github.zawa356.romlogger.vehicle.VehicleStartRefused
 import io.github.zawa356.romlogger.sync.SyncCoordinator
+import io.github.zawa356.romlogger.core.sync.SyncPacing
 import io.github.zawa356.romlogger.sync.SyncScheduler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -42,7 +43,7 @@ import kotlinx.coroutines.launch
  * - null intent (START_STICKY restart after process death): the in-memory session of the
  *   new process starts a NEW run; the previous run is never resumed.
  * - While running, a low-latency sync loop calls graph.sync.runOnce() every
- *   [SYNC_INTERVAL_MS] through [SyncCoordinator.shared] (single-flight with WorkManager).
+ *   [SyncPacing.INTERVAL_MS] (without the pause while a backlog is being sent) through [SyncCoordinator.shared] (single-flight with WorkManager).
  */
 class MeasurementService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -184,8 +185,11 @@ class MeasurementService : Service() {
         syncJob?.cancel()
         syncJob = scope.launch {
             while (isActive) {
+                val startedNanos = System.nanoTime()
+                var pause = SyncPacing.INTERVAL_MS
                 try {
-                    SyncCoordinator.shared.runCycleIfIdle { graph.sync }
+                    val result = SyncCoordinator.shared.runCycleIfIdle { graph.sync }
+                    pause = SyncPacing.pauseMs(result, graph.sync.lastBatchFull, (System.nanoTime() - startedNanos) / 1_000_000)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -194,7 +198,7 @@ class MeasurementService : Service() {
                     Log.w(TAG, "sync not wired; stopping sync loop")
                     return@launch
                 }
-                delay(SYNC_INTERVAL_MS)
+                delay(pause)
             }
         }
     }
@@ -320,7 +324,6 @@ class MeasurementService : Service() {
         const val CHANNEL_ID = "measurement"
         const val NOTIFICATION_ID = 1001
         const val REFUSED_NOTIFICATION_ID = 1002
-        const val SYNC_INTERVAL_MS = 2_000L
 
         fun startIntent(context: Context): Intent =
             Intent(context, MeasurementService::class.java).setAction(ACTION_START)

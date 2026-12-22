@@ -1,5 +1,6 @@
 package io.github.zawa356.romlogger.core.diagnostics
 
+import io.github.zawa356.romlogger.core.vehicle.EcuLinkFailure
 import io.github.zawa356.romlogger.core.acquisition.LoggerState
 import io.github.zawa356.romlogger.core.acquisition.SourceStatus
 import io.github.zawa356.romlogger.core.model.ChannelKind
@@ -31,7 +32,7 @@ enum class DiagIssue {
     // USB
     USB_NO_DEVICE, USB_UNSUPPORTED_DEVICE, USB_PERMISSION_MISSING, USB_PERMISSION_PENDING, USB_PERMISSION_DENIED,
     // adapter
-    ADAPTER_NOT_CHECKED, ADAPTER_CHECKING, ADAPTER_OPEN_FAILED, ADAPTER_IDENTIFY_FAILED,
+    ADAPTER_NOT_CHECKED, ADAPTER_CHECKING, ADAPTER_OPEN_FAILED, ADAPTER_SETTING_FAILED, ADAPTER_IDENTIFY_FAILED,
     ADAPTER_FIRMWARE_UNSUPPORTED, ADAPTER_VOLTAGE_OUT_OF_RANGE, ADAPTER_VOLTAGE_UNREADABLE,
     // definition
     DEFINITION_MISSING, DEFINITION_SYNTHETIC_FOR_REAL_ECU, DEFINITION_REAL_FOR_SYNTHETIC_ECU, DEFINITION_ITEMS_UNREADABLE,
@@ -77,6 +78,8 @@ data class VehicleDiagFacts(
     val reconnecting: Boolean,
     /** S10: an automatically started run keeps retrying (engine not started yet, low voltage while cranking). */
     val standingBy: Boolean = false,
+    /** How the ECU link failed last in the current or the just ended run (counters only); null = it did not. */
+    val lastEcuFailure: EcuLinkFailure? = null,
 )
 
 /** Everything the evaluator needs. [vehicle] null = build without the vehicle path. */

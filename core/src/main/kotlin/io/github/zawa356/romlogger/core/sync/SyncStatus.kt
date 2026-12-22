@@ -19,4 +19,7 @@ enum class SyncCycleResult { NOTHING_TO_DO, PROGRESS, BACKING_OFF, BLOCKED }
 interface SyncRunner {
     val status: StateFlow<SyncStatus>
     fun runOnce(): SyncCycleResult
+
+    /** The last cycle committed a full batch: more sendable records are probably waiting. */
+    val lastBatchFull: Boolean get() = false
 }

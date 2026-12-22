@@ -16,14 +16,14 @@ import io.github.zawa356.romlogger.core.vehicle.ssm.SsmProtocol
  * - the tester needs [interRequestGapMs] between the response and the next request
  *   (USB/adapter turnaround; the app does not sleep between chunks).
  */
-data class KLineTiming(
+data class KLineSetting(
     val baud: Int = 4800,
     val bitsPerByte: Int = 10,
     val ecuLatencyMs: Double = 20.0,
     val interRequestGapMs: Double = 5.0,
 ) {
     init {
-        require(baud > 0 && bitsPerByte > 0 && ecuLatencyMs >= 0 && interRequestGapMs >= 0) { "invalid KLineTiming" }
+        require(baud > 0 && bitsPerByte > 0 && ecuLatencyMs >= 0 && interRequestGapMs >= 0) { "invalid KLineSetting" }
     }
 
     fun byteMs(bytes: Int): Double = bytes * bitsPerByte * 1000.0 / baud
@@ -64,7 +64,7 @@ object KLineCapacity {
     const val MARGIN = 0.8
 
     /** Chunks [parameters] exactly like [SsmReader.plan] (same splitting code) and prices each request. */
-    fun estimate(parameters: List<SsmParameterAddress>, timing: KLineTiming = KLineTiming()): KLineEstimate {
+    fun estimate(parameters: List<SsmParameterAddress>, timing: KLineSetting = KLineSetting()): KLineEstimate {
         require(parameters.isNotEmpty()) { "no parameters" }
         val reader = SsmReader(NoTransport, Clock { 0L }, maxParameters = SsmReader.MAX_PARAMETERS_HARD_LIMIT)
         val plan = reader.plan(parameters)
@@ -72,8 +72,8 @@ object KLineCapacity {
         var ms = 0.0
         for (chunk in plan.chunks) {
             val n = chunk.sumOf { it.byteLength }
-            val req = KLineTiming.readRequestFrameBytes(n)
-            val resp = KLineTiming.readResponseFrameBytes(n)
+            val req = KLineSetting.readRequestFrameBytes(n)
+            val resp = KLineSetting.readResponseFrameBytes(n)
             bytes += req + resp
             ms += timing.exchangeMs(req, resp)
         }
@@ -94,7 +94,7 @@ object KLineCapacity {
         ids: List<String>,
         targetHz: Double,
         limits: ProfileLimits = ProfileLimits(),
-        timing: KLineTiming = KLineTiming(),
+        timing: KLineSetting = KLineSetting(),
     ): String? {
         if (ids.isEmpty()) return "ECU 項目が選択されていません"
         if (ids.distinct().size != ids.size) return "ECU 項目が重複しています"

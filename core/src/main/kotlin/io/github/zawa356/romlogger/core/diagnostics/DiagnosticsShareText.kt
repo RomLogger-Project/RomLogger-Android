@@ -1,5 +1,7 @@
 package io.github.zawa356.romlogger.core.diagnostics
 
+import io.github.zawa356.romlogger.core.vehicle.EcuLinkFailure
+
 /** App build facts of the shared text. [versionName] is printed only when it looks like a version. */
 data class ShareAppInfo(val versionName: String, val versionCode: Int)
 
@@ -14,7 +16,10 @@ object DiagnosticsShareText {
         "[0-9]{1,4}\\.[0-9]{1,4}\\.[0-9]{1,4}(-rc\\.[1-9][0-9]{0,3})?(-updatetest[0-9])?(-(debug|daily|fieldtest))?",
     )
 
-    fun build(app: ShareAppInfo, connection: ConnectionDiagnostics, lastRun: LastRun, devicePending: Long?): String =
+    fun build(
+        app: ShareAppInfo, connection: ConnectionDiagnostics, lastRun: LastRun, devicePending: Long?,
+        lastEcuFailure: EcuLinkFailure? = null,
+    ): String =
         buildList {
             add("RomLogger 診断メモ")
             add("アプリ版: ${app.versionName.takeIf(VERSION::matches) ?: "不明"}（${app.versionCode}）")
@@ -22,6 +27,7 @@ object DiagnosticsShareText {
             add("最初に確認する段階: ${connection.firstBlocked?.let(::stage) ?: "なし"}")
             add("[接続の段階]")
             connection.stages.forEach { add(stage(it)) }
+            lastEcuFailure?.let { add("直前のECU通信エラー: ${it.summary()}") }
             add("[直近の記録]")
             RunSummaryText.lines(lastRun, devicePending).forEach { (label, value) -> add("$label: $value") }
             add("※位置、日時、車両や端末の識別子、接続先、計測値は含みません。")

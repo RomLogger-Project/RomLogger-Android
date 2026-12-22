@@ -20,7 +20,7 @@ import kotlin.test.assertTrue
  * docs/progress/S6-B-catalog.md). Virtual ECU; not a vehicle measurement.
  */
 class ProductThroughputTest {
-    private val timing = KLineTiming()
+    private val timing = KLineSetting()
     private val def = LoggerDefinitionParser().parse(SyntheticProductDefinition.bytes().inputStream())
     private val catalog = DefinitionProductCatalog.build(def, "synthetic", 0L, true)
     private val order = listOf(SP.ENGINE_SPEED, SP.VEHICLE_SPEED, SP.THROTTLE, SP.COOLANT_TEMP, SP.BOOST, SP.INTAKE_AIR_TEMP,

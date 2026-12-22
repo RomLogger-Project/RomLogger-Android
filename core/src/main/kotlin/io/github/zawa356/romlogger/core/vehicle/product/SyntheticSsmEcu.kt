@@ -43,7 +43,7 @@ object SyntheticProductDefinition {
  * ECU). Memory map = [SyntheticProductDefinition]; values are deterministic functions of time.
  *
  * Optional K-Line time model: with [timing] and [advance] each exchange costs
- * [KLineTiming.exchangeMs] (request + ECU latency + response + inter-request gap). [advance]
+ * [KLineSetting.exchangeMs] (request + ECU latency + response + inter-request gap). [advance]
  * receives whole milliseconds: tests pass a manual clock's advance, a live synthetic demo may pass
  * `Thread::sleep`. A read with nothing pending costs its timeout (blocking-read semantics).
  * [dropEvery] > 0 leaves every n-th read request unanswered (timeout / missing-value tests).
@@ -53,7 +53,7 @@ object SyntheticProductDefinition {
  */
 class SyntheticSsmEcu(
     private val clock: Clock,
-    private val timing: KLineTiming? = null,
+    private val timing: KLineSetting? = null,
     private val advance: ((Long) -> Unit)? = null,
     private val echo: Boolean = true,
     private val dropEvery: Int = 0,
@@ -170,7 +170,7 @@ class SyntheticSsmEcu(
          */
         fun transportFactory(
             clock: Clock,
-            timing: KLineTiming? = null,
+            timing: KLineSetting? = null,
             advance: ((Long) -> Unit)? = null,
         ): VehicleTransportFactory = VehicleTransportFactory { SyntheticSsmEcu(clock, timing, advance) }
     }

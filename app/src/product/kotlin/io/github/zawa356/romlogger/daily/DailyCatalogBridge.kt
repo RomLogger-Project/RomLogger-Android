@@ -7,7 +7,7 @@ import io.github.zawa356.romlogger.core.vehicle.adapter.AllowlistedSsmTransport
 import io.github.zawa356.romlogger.core.vehicle.product.DefinitionCatalogStore
 import io.github.zawa356.romlogger.core.vehicle.product.DefinitionFiles
 import io.github.zawa356.romlogger.core.vehicle.product.KLineCapacity
-import io.github.zawa356.romlogger.core.vehicle.product.KLineTiming
+import io.github.zawa356.romlogger.core.vehicle.product.KLineSetting
 import io.github.zawa356.romlogger.core.vehicle.product.ProductCatalogStore
 import io.github.zawa356.romlogger.core.vehicle.product.SyntheticProductDefinition
 import io.github.zawa356.romlogger.core.vehicle.product.SyntheticSsmEcu
@@ -28,7 +28,7 @@ internal object DailyCatalogBridge {
      * poll rate realistic (each exchange sleeps its estimated wire time).
      */
     fun syntheticTransportFactory(clock: Clock): VehicleTransportFactory? {
-        val inner = SyntheticSsmEcu.transportFactory(clock, KLineTiming()) { ms -> if (ms > 0) Thread.sleep(ms) }
+        val inner = SyntheticSsmEcu.transportFactory(clock, KLineSetting()) { ms -> if (ms > 0) Thread.sleep(ms) }
         return VehicleTransportFactory { AllowlistedSsmTransport(inner.open()) }
     }
 

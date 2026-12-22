@@ -1,5 +1,6 @@
 package io.github.zawa356.romlogger.core.vehicle.openport
 
+import io.github.zawa356.romlogger.core.vehicle.AdapterSetting
 import io.github.zawa356.romlogger.core.vehicle.adapter.SsmKLineLink
 import io.github.zawa356.romlogger.core.vehicle.adapter.SsmRequestAllowlist
 
@@ -19,7 +20,8 @@ import io.github.zawa356.romlogger.core.vehicle.adapter.SsmRequestAllowlist
 /**
  * The complete set of adapter commands this app can encode. There is no public way to
  * build any other line: no firmware/bootloader (`atx`), programming voltage (`atv`/`atp`),
- * K-line init (`atw`/`aty`), periodic message (`atm`) or configuration write (`ats`).
+ * K-line init (`atw`/`aty`) or periodic message (`atm`). `ats` exists only as the five fixed
+ * K-line settings of [KLineSetting]; no other setting or value can be built.
  * Every channel argument is fixed to ISO 9141 K-line (channel 3) at [SsmKLineLink.BAUD].
  */
 sealed class OpenPortCommand {
@@ -63,11 +65,22 @@ sealed class OpenPortCommand {
         override fun line(seq: Int) = "ata $seq"
     }
 
-    /** `ato3 <flags> 4800 0`: ISO 9141 on K (pin 7) only, adapter appends no checksum. */
+    /** `ato3 512 4800 0`: ISO 9141, adapter appends no checksum. */
     data object OpenSsmKLine : OpenPortCommand() {
         override val replyVerb = 'o'
         override val numbered = true
         override fun line(seq: Int) = "ato$CHANNEL_ISO9141 $CONNECT_FLAGS ${SsmKLineLink.BAUD} 0 $seq"
+    }
+
+    /**
+     * `ats3 <id> <value>`: one setting of the open K-line channel (J2534 SET_CONFIG). It is held by
+     * the adapter for this channel only; nothing is written to the ECU or to flash. Sent without a
+     * command number, the form RomRaider's driver uses and both known firmwares answer with `aro`.
+     */
+    class SetKLineSetting(val setting: KLineSetting) : OpenPortCommand() {
+        override val replyVerb = 'o'
+        override val numbered = false
+        override fun line(seq: Int) = "ats$CHANNEL_ISO9141 ${setting.id} ${setting.value}"
     }
 
     /** `atf3 1 0 1` + mask 00 + pattern 00: a pass-all filter (none = nothing delivered). */
@@ -112,14 +125,32 @@ sealed class OpenPortCommand {
         /** J2534 ISO9141_NO_CHECKSUM (0x200): SSM frames already carry their checksum. */
         const val FLAG_ISO9141_NO_CHECKSUM = 0x200
 
-        /** J2534 ISO9141_K_LINE_ONLY (0x1000): do not drive the L line. */
-        const val FLAG_ISO9141_K_LINE_ONLY = 0x1000
-        const val CONNECT_FLAGS = FLAG_ISO9141_NO_CHECKSUM or FLAG_ISO9141_K_LINE_ONLY
+
+        /** Same flags as RomRaider on this adapter and vehicle (USB capture, docs/vehicle/s3-openport-transport.md §2.3). */
+        const val CONNECT_FLAGS = FLAG_ISO9141_NO_CHECKSUM
         const val FILTER_PASS = 1
         const val DEFAULT_TX_BUDGET_US = 1_000_000
         const val MAX_TX_BUDGET_US = 5_000_000
         private val EMPTY = ByteArray(0)
     }
+}
+
+/**
+ * The only adapter settings this app sends: J2534 parameter ids, values and order as RomRaider sends
+ * them for SSM on K-line (LOOPBACK is left out: the app does not use the echo).
+ */
+enum class KLineSetting(internal val id: Int, internal val value: Int, internal val factName: AdapterSetting.Name) {
+    P1_MAX(7, 1, AdapterSetting.Name.P1_MAX),
+    P3_MIN(10, 1, AdapterSetting.Name.P3_MIN),
+    /**
+     * Required: with the default gap between transmitted bytes the ECU of the owner's vehicle does not
+     * answer a 16-byte address read (measured 2026-12-22, docs/vehicle/s3-openport-transport.md §2.4).
+     */
+    P4_MIN(12, 0, AdapterSetting.Name.P4_MIN),
+    /** 0 = 8 bits. */
+    DATA_BITS(32, 0, AdapterSetting.Name.DATA_BITS),
+    /** 0 = none. */
+    PARITY(22, 0, AdapterSetting.Name.PARITY),
 }
 
 /** Something decoded from the adapter's byte stream. */

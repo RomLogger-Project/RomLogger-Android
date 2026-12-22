@@ -37,6 +37,7 @@ object DiagnosticsText {
         DiagIssue.ADAPTER_NOT_CHECKED -> "アダプターは未確認です"
         DiagIssue.ADAPTER_CHECKING -> "アダプターを確認しています"
         DiagIssue.ADAPTER_OPEN_FAILED -> "アダプターを開けませんでした"
+        DiagIssue.ADAPTER_SETTING_FAILED -> "OpenPort の通信設定に失敗しました"
         DiagIssue.ADAPTER_IDENTIFY_FAILED -> "アダプターを識別できませんでした"
         DiagIssue.ADAPTER_FIRMWARE_UNSUPPORTED -> "対応外のファームウェアです"
         DiagIssue.ADAPTER_VOLTAGE_OUT_OF_RANGE -> "車両電圧が範囲外です（11.0〜15.5 V）"
@@ -79,6 +80,7 @@ object DiagnosticsText {
         DiagIssue.ADAPTER_NOT_CHECKED -> CHECK_ADAPTER
         DiagIssue.ADAPTER_CHECKING -> "確認が終わるまで待つ"
         DiagIssue.ADAPTER_OPEN_FAILED -> "停車して記録を停止し、USBを挿し直してから「アダプターを確認」を押す"
+        DiagIssue.ADAPTER_SETTING_FAILED -> "停車して記録を停止し、USBを挿し直してから開始し直してください。続くときは診断テキストを共有してください"
         DiagIssue.ADAPTER_IDENTIFY_FAILED -> "停車して記録を停止し、USBを挿し直してから「アダプターを確認」を押す"
         DiagIssue.ADAPTER_FIRMWARE_UNSUPPORTED -> "このアダプターは使用せず、対応するOpenPort 2.0を使う"
         DiagIssue.ADAPTER_VOLTAGE_OUT_OF_RANGE -> "使用を中止し、停車中に車両側コネクターとバッテリー電圧を点検する"

@@ -370,7 +370,7 @@ class DailyVehicleTransportFactory(
 
     override fun open(): VehicleTransport {
         lastOpenOk = false
-        return openLink().also { lastOpenOk = true }
+        return openLink().also { lastOpenOk = true; lastFailedStep = null }
     }
 
     private fun openLink(): VehicleTransport {
@@ -378,6 +378,7 @@ class DailyVehicleTransportFactory(
             lastFailedStep = "usb_open"
             throw IOException("adapter not attached")
         }
+        lastFailedStep = null
         val first = opened.compareAndSet(false, true)
         val refusal = when {
             !first -> authorization.claimReconnect(generation)
@@ -425,6 +426,7 @@ class DailyVehicleTransportFactory(
             try { session.close() } finally { releaseLink() }
             if (e is VehicleSafetyRefusedException) throw e
             val step = session.failedStep
+            if (session.requiredSettingRefused) throw VehicleSafetyRefusedException("OpenPort K-line setting refused (${e.message})")
             if (step == VOLTAGE_WINDOW_STEP && authorization.automatic &&
                 (session.lastVehicleMillivolts ?: Int.MAX_VALUE) < FieldVehicleLimits.MIN_VEHICLE_MV) {
                 throw IOException("pin 16 below the vehicle window")

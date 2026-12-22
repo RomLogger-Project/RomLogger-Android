@@ -70,6 +70,8 @@ class UsbAutoStartController(
     val status: StateFlow<UsbAutoStartStatus> = _status.asStateFlow()
 
     private var usbGranted = false
+    /** An adapter is attached, whatever its permission. */
+    private var usbAttached = false
     private var loggerActive = false
     private var startedByUsb = persistedStartedByUsb
     /** elapsedRealtime of the last detach not yet followed by a grant; see the user-stop rule above. */
@@ -96,6 +98,7 @@ class UsbAutoStartController(
         // The current values are a baseline, not events: an adapter that is already attached
         // when the app opens does not start a run (only an attach does).
         usbGranted = usbState.value.isPermissionGranted()
+        usbAttached = usbState.value != UsbAttachState.NONE
         loggerActive = loggerState.value.let { it == LoggerState.LOGGING || it == LoggerState.STARTING }
         if (startedByUsb && loggerActive && !usbGranted) scheduleStop()
         scope.launch { usbState.collect { onUsbState(it) } }
@@ -106,10 +109,12 @@ class UsbAutoStartController(
         val granted = state.isPermissionGranted()
         val wasGranted = usbGranted
         usbGranted = granted
-        if (state != UsbAttachState.NONE) noteAttached()
+        val wasAttached = usbAttached
+        usbAttached = state != UsbAttachState.NONE
+        if (usbAttached) noteAttached()
         when {
             granted && !wasGranted -> onGranted()
-            !granted && wasGranted && state == UsbAttachState.NONE -> onDetached()
+            wasAttached && !usbAttached -> onDetached()
         }
     }
 
@@ -159,6 +164,7 @@ class UsbAutoStartController(
     fun onAttachIntent(state: UsbAttachState) {
         if (!state.isPermissionGranted()) return
         usbGranted = true
+        usbAttached = true
         noteAttached()
         onGranted()
     }
@@ -211,8 +217,8 @@ class UsbAutoStartController(
         newConnection = false
         startPending = false
         if (_status.value is UsbAutoStartStatus.StartFailed) _status.value = UsbAutoStartStatus.Idle
-        if (!startedByUsb) return
-        scheduleStop()
+        // A stop already pending (re-attached without permission, gone again) keeps its deadline.
+        if (startedByUsb && stopDeadline == null) scheduleStop()
     }
 
     private fun scheduleStop() {
