@@ -25,6 +25,7 @@ data class RomLoggerCallbacks(
     val onShareDiagnostics: (text: String) -> Unit = {},
 )
 
+private val BUILT_IN_CHOICES = BuiltInDisplayPresets.all.map { it.presetId to it }
 private val NO_DIAGNOSTICS: StateFlow<DiagnosticsUi?> = MutableStateFlow(null)
 
 enum class RomLoggerScreen { METER, SETTINGS, DIAGNOSTICS }
@@ -37,7 +38,8 @@ fun RomLoggerRoot(
     tokenConfigured: Boolean,
     measurementProfileIds: List<String>,
     callbacks: RomLoggerCallbacks,
-    displayPresets: List<DisplayPreset> = BuiltInDisplayPresets.all,
+    /** Stored selection ID -> preset (S12: a received preset has its own ID). */
+    displayPresets: List<Pair<String, DisplayPreset>> = BUILT_IN_CHOICES,
     runtime: RuntimeUi = RuntimeUi(),
     runtimeCallbacks: RuntimeCallbacks = RuntimeCallbacks(),
     enrollment: EnrollmentUi = EnrollmentUi(),
@@ -94,7 +96,7 @@ fun RomLoggerRoot(
     tokenConfigured: StateFlow<Boolean>,
     measurementProfileIds: List<String>,
     callbacks: RomLoggerCallbacks,
-    displayPresets: List<DisplayPreset> = BuiltInDisplayPresets.all,
+    displayPresetChoices: StateFlow<List<Pair<String, DisplayPreset>>>? = null,
     runtime: StateFlow<RuntimeUi>? = null,
     runtimeCallbacks: RuntimeCallbacks = RuntimeCallbacks(),
     enrollment: StateFlow<EnrollmentUi>? = null,
@@ -107,6 +109,7 @@ fun RomLoggerRoot(
     val s by settings.collectAsStateWithLifecycle()
     val t by tokenConfigured.collectAsStateWithLifecycle()
     val r = runtime?.collectAsStateWithLifecycle()?.value ?: RuntimeUi()
+    val p = displayPresetChoices?.collectAsStateWithLifecycle()?.value ?: BUILT_IN_CHOICES
     val e = enrollment?.collectAsStateWithLifecycle()?.value ?: EnrollmentUi()
-    RomLoggerRoot(m, s, t, measurementProfileIds, callbacks, displayPresets, r, runtimeCallbacks, e, vehicleCallbacks, profileLabel, diagnostics)
+    RomLoggerRoot(m, s, t, measurementProfileIds, callbacks, p, r, runtimeCallbacks, e, vehicleCallbacks, profileLabel, diagnostics)
 }

@@ -210,3 +210,23 @@ const val API_PREFIX = "/api/agent/v1"
 )
 
 @Serializable data class WireStatusResult(val status: String)
+
+/** IF-004 (RomRaiderServer main 035fa7a, `CapabilitySnapshot`): what the device can measure. */
+@Serializable data class WireCapabilitySnapshotRequest(
+    @SerialName("protocol_version") val protocolVersion: Int = PROTOCOL_VERSION,
+    @SerialName("device_id") val deviceId: String,
+    @SerialName("vehicle_id") val vehicleId: String,
+    @SerialName("logger_version") val loggerVersion: String,
+    @SerialName("definition_fingerprint") val definitionFingerprint: String,
+    @SerialName("ecu_identity") val ecuIdentity: String? = null,
+    @SerialName("observed_at") val observedAt: String,
+    val parameters: List<WireCapabilityParameter>,
+)
+
+@Serializable data class WireCapabilityParameter(
+    @SerialName("parameter_id") val parameterId: String,
+    val name: String,
+    val unit: String,
+    val availability: String,
+    val evidence: String? = null,
+)

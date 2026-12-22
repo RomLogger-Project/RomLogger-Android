@@ -92,6 +92,13 @@ interface VehicleFeature {
      * for nothing, sends nothing. Callable once a second, off the main thread. Null = no vehicle path.
      */
     fun diagnosticFacts(): io.github.zawa356.romlogger.core.diagnostics.VehicleDiagFacts? = null
+
+    /**
+     * S11 additive member: the product items this device can measure, for the Server's capability
+     * snapshot of [registrationKey]. Uses the loaded definition and what this registration's runs saw on
+     * the ECU; opens and asks nothing. Null = nothing to report (no usable definition).
+     */
+    fun capabilityView(registrationKey: String): io.github.zawa356.romlogger.core.capability.CapabilityView? = null
 }
 
 enum class VehicleSourceMode { OPENPORT, SYNTHETIC_SSM }

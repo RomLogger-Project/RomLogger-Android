@@ -5,7 +5,7 @@
 #   v1 install -> definition import, settings, pairing -> synthetic run with the server refusing
 #   batches (un-ACKed records) -> other-key APK refused -> v2 `install -r`, then v3 `install -r`:
 #   after each, registration, settings, definition and every un-ACKed record kept -> server accepts
-#   -> all delivered by v3 with the token stored by v1 -> v2 and v1 (downgrades) refused.
+#   -> all delivered by v3 with the token stored by v1 -> display delivery (S12) -> v2 and v1 (downgrades) refused.
 #
 # All APKs are the release variant signed with keys generated in the same CI job; the real
 # release key is never used. The app trusts system CAs only, so this script puts a throwaway CA into
@@ -32,6 +32,10 @@ RESULTS="$OUT/results.tsv"
 SHOT=0
 # shellcheck source=adb-ui-lib.sh
 . "$HERE/adb-ui-lib.sh"
+# shellcheck source=adb-https-lib.sh
+. "$HERE/adb-https-lib.sh"
+# shellcheck source=adb-display-delivery.sh
+. "$HERE/adb-display-delivery.sh"
 
 ANDROID_SERIAL=${ANDROID_SERIAL:-$(adb devices | awk '$2=="device"{print $1}' | head -1)}
 export ANDROID_SERIAL
@@ -65,19 +69,7 @@ check() { if [ "$2" = "$3" ]; then record "$1" PASS "$4"; else record "$1" FAIL 
 server_get() { python3 -c 'import json,sys; v=json.load(open(sys.argv[1]))[sys.argv[2]]; print(len(v) if isinstance(v,list) else v)' "$WORK/server.json" "$1"; }
 
 # --- 0. root, throwaway CA in the system store, synthetic server ------------------------
-adb root >/dev/null 2>&1; sleep 3; adb wait-for-device
-[ "$(sh_adb id -u)" = 0 ] || abort root "adb root unavailable (needs a google_apis image)"
-openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=RomLogger CI throwaway CA" \
-  -addext "basicConstraints=critical,CA:TRUE" -keyout "$WORK/ca.key" -out "$WORK/ca.pem" 2>/dev/null
-openssl req -newkey rsa:2048 -nodes -subj "/CN=10.0.2.2" -keyout "$WORK/srv.key" -out "$WORK/srv.csr" 2>/dev/null
-printf 'subjectAltName=IP:10.0.2.2\nbasicConstraints=CA:FALSE\n' > "$WORK/srv.ext"
-openssl x509 -req -days 2 -in "$WORK/srv.csr" -CA "$WORK/ca.pem" -CAkey "$WORK/ca.key" -CAcreateserial \
-  -extfile "$WORK/srv.ext" -out "$WORK/srv.pem" 2>/dev/null || abort server "could not create the synthetic certificate"
-ca=$(openssl x509 -subject_hash_old -noout -in "$WORK/ca.pem").0
-adb push "$WORK/ca.pem" "/data/local/tmp/$ca" >/dev/null 2>&1
-adb shell "set -e; S=/system/etc/security/cacerts; T=/data/local/tmp/cacerts; rm -rf \$T; cp -r \$S \$T; mv /data/local/tmp/$ca \$T/
-  mount -t tmpfs tmpfs \$S; cp \$T/* \$S/; chmod 755 \$S; chmod 644 \$S/*; chcon u:object_r:system_file:s0 \$S \$S/*; rm -rf \$T" > "$OUT/ca-install.txt" 2>&1
-sh_adb ls /system/etc/security/cacerts | grep -q "^$ca" || abort system_ca "throwaway CA not in the system store: $(tail -1 "$OUT/ca-install.txt")"
+install_throwaway_ca
 echo hold > "$WORK/mode"
 python3 "$HERE/fake_ingest_server.py" "$WORK/srv.pem" "$WORK/srv.key" "$WORK" $PORT 2> "$WORK/server.log" &
 SERVER_PID=$!
@@ -89,29 +81,6 @@ adb logcat -c 2>/dev/null; adb logcat -b crash -c 2>/dev/null
 adb shell settings put system screen_off_timeout 1800000 >/dev/null 2>&1
 
 # --- helpers --------------------------------------------------------------------------
-slow_find() { # slow_find <mode> <text>: from the top, small steps that cannot fling past a row
-  local i pos wh w h
-  scroll_top
-  for i in $(seq 0 60); do
-    if dump_ui && pos=$(find_node "$1" "$2"); then echo "$pos"; return 0; fi
-    wh=$(screen_box); w=${wh% *}; h=${wh#* }
-    adb shell input swipe $((w / 2)) $((h * 3 / 4)) $((w / 2)) $((h / 2)) 900
-    sleep 1
-  done
-  return 1
-}
-# The on-screen keyboard is not in the uiautomator dump, so taps on fields behind it would type keys.
-# Android re-enables a default keyboard when all are disabled, so close it after each entry instead.
-hide_keyboard() {
-  local i
-  for i in 1 2 3 4 5; do
-    sh_adb dumpsys input_method | grep -q "mInputShown=true" || return 0
-    adb shell input keyevent KEYCODE_BACK; sleep 1
-  done
-  return 1
-}
-type_text() { sleep 1; adb shell input text "$1"; sleep 1; hide_keyboard; }
-tap_slow() { local pos; pos=$(slow_find "$1" "$2") || return 1; adb shell input tap $pos; sleep 1; }
 open_settings() { tap_text exact "設定" 15 && wait_for prefix "← メーター" 10 >/dev/null; }
 to_meter() { tap_text prefix "← メーター" 10; wait_meter 15; }
 version_code() { sh_adb dumpsys package $PKG | sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' | head -1; }
@@ -242,6 +211,9 @@ check single_enrollment 1 "$(server_get enrollments)" "enrollments used"
 sleep 3
 snapshot delivered
 check spool_acked 0 "$(n_lines "$WORK/delivered/pending.txt")" "un-ACKed records left on the device"
+
+# --- 4b. S12: display presets from the synthetic server, on the registered v3 --------------------
+display_delivery_checks
 
 # --- 5. older versions over newer -----------------------------------------------------------
 for old in v2 v1; do

@@ -1,5 +1,7 @@
 # S2-D 計測プロファイル・表示プリセットの Server 受信 — 担当報告
 
+> 2026-12-22: 表示 preset の「契約なし」「欠落」は [S12-D](S12-D.md) で解消（表示配送契約 v1）。以下の表示に関する記述は当時の記録。
+
 - 指示書: `docs/instructions/2026-12-20_S2_parallel.md` §3 S2-D / `docs/progress/S2-briefs.md`
 - branch: `task/s2-d-remote-profile`（基準 `51e47b6`）→ PR 先 `sprint/s2-android-parallel`
 - 所有範囲: `core/remote/**`、`core/definitions/**`、`core/config/**`（display 除く）、`app/sync/**` の遠隔適用部分

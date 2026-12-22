@@ -111,7 +111,7 @@ class ProductUiComposeTest {
     private fun settings(vehicle: VehicleUi?, callbacks: VehicleCallbacks = VehicleCallbacks(), logger: LoggerState = LoggerState.STOPPED) =
         compose.setContent {
             RomLoggerTheme {
-                SettingsScreen(AppSettings(), false, BuiltInDisplayPresets.all, listOf("standard", "engine"), logger,
+                SettingsScreen(AppSettings(), false, BuiltInDisplayPresets.all.map { it.presetId to it }, listOf("standard", "engine"), logger,
                     onSaveSettings = {}, onSaveToken = {}, onStart = {}, onStop = {}, onBack = {},
                     vehicle = vehicle, vehicleCallbacks = callbacks, sync = meterState().sync)
             }

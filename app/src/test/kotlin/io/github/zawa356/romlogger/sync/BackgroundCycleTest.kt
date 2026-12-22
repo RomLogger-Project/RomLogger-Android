@@ -1,5 +1,6 @@
 package io.github.zawa356.romlogger.sync
 
+import io.github.zawa356.romlogger.core.capability.CapabilitySyncResult
 import io.github.zawa356.romlogger.core.sync.SyncCycleResult
 import io.github.zawa356.romlogger.core.sync.SyncPhase
 import io.github.zawa356.romlogger.core.sync.SyncRunner
@@ -33,6 +34,20 @@ class BackgroundCycleTest {
         assertEquals(listOf(3, 2, 1, 2, 1), listOf(telemetryRuns, status, reconcile, poll, purge))
     }
 
+    @Test fun anUndeliveredCapabilitySnapshotKeepsTheOneTimeWorkerRetrying() {
+        var result = CapabilitySyncResult.RETRY_LATER
+        var throws = false
+        val c = BackgroundCycle(telemetry, clock, statusReport = {}, remoteReconcile = {}, remotePoll = {},
+            capabilitySync = { if (throws) error("db") else result })
+        assertEquals(SyncCycleResult.BACKING_OFF, c.runOnce())
+        for (r in CapabilitySyncResult.entries - CapabilitySyncResult.RETRY_LATER) {
+            result = r
+            assertEquals("$r", SyncCycleResult.NOTHING_TO_DO, c.runOnce())
+        }
+        throws = true
+        assertEquals(SyncCycleResult.NOTHING_TO_DO, c.runOnce())
+    }
+
     @Test fun fastRemotePollsEveryTwoSecondsBeforeTelemetry() {
         val order = mutableListOf<String>()
         var fast = false
@@ -50,6 +65,23 @@ class BackgroundCycleTest {
         assertEquals(listOf("poll", "telemetry"), order) // enabling polls at once, before telemetry
         order.clear(); now += 2_000; c.runOnce()
         assertEquals(listOf("poll", "telemetry"), order)
+    }
+
+    @Test fun displayPollRunsLastAndItsFailureDelaysNeitherMeasurementNorTelemetry() {
+        val order = mutableListOf<String>()
+        val tel = object : SyncRunner {
+            override val status: StateFlow<SyncStatus> = MutableStateFlow(SyncStatus(SyncPhase.IDLE))
+            override fun runOnce(): SyncCycleResult { order += "telemetry"; return SyncCycleResult.PROGRESS }
+        }
+        val c = BackgroundCycle(tel, clock, statusReport = {}, remoteReconcile = { Unit }, remotePoll = { order += "poll"; Unit },
+            remoteFast = { true }, displayPoll = { order += "display"; error("display down") })
+        c.runOnce()
+        assertEquals(listOf("poll", "telemetry", "display"), order)
+        order.clear()
+        repeat(3) { now += 2_000; c.runOnce() }
+        assertEquals(3, order.count { it == "poll" })
+        assertEquals(3, order.count { it == "telemetry" })
+        assertEquals(2, order.count { it == "display" }) // own backoff
     }
 
     /** S13: with remote changes off, unsent results are still retried soon, and only while there are any. */

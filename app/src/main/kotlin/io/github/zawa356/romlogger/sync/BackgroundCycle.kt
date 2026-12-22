@@ -1,5 +1,6 @@
 package io.github.zawa356.romlogger.sync
 
+import io.github.zawa356.romlogger.core.capability.CapabilitySyncResult
 import io.github.zawa356.romlogger.core.remote.RemotePollScheduler
 import io.github.zawa356.romlogger.core.sync.SyncCycleResult
 import io.github.zawa356.romlogger.core.sync.SyncRunner
@@ -32,6 +33,14 @@ class BackgroundCycle(
     /** S13: unsent remote results exist; they are polled at the fast pace (with the same back-off). */
     private val remoteResultsPending: () -> Boolean = { false },
     private val remoteScheduler: RemotePollScheduler = RemotePollScheduler(slowMs = remoteIntervalMs),
+    /** S11: sends the capability snapshot when it changed; owns its backoff. Last, so it delays nothing else of the cycle. */
+    private val capabilitySync: () -> CapabilitySyncResult = { CapabilitySyncResult.NOTHING },
+    /**
+     * S12: display delivery, same cadence as the measurement claim but its own backoff and always
+     * last, so it can delay neither a measurement change nor telemetry.
+     */
+    private val displayPoll: () -> Any? = { },
+    private val displayScheduler: RemotePollScheduler = RemotePollScheduler(slowMs = remoteIntervalMs),
 ) : SyncRunner {
     override val status: StateFlow<SyncStatus> get() = telemetry.status
 
@@ -49,12 +58,15 @@ class BackgroundCycle(
             runCatching { statusReport() }
         }
         if (!fast) remoteStep(fast)
+        val displayNow = clock.nowMs()
+        if (displayScheduler.due(displayNow, fast)) displayScheduler.onPolled(displayNow, runCatching(displayPoll).getOrNull())
         if (now - lastPurgeMs >= purgeIntervalMs) {
             lastPurgeMs = now
             runCatching { purgeAcked() }
         }
-        // S13: a one-time sync (after a stop, or when the network is back) retries while results are unsent.
-        return if (result == SyncCycleResult.NOTHING_TO_DO && resultsPending()) SyncCycleResult.BACKING_OFF else result
+        val capability = runCatching(capabilitySync).getOrDefault(CapabilitySyncResult.NOTHING)
+        val retry = capability == CapabilitySyncResult.RETRY_LATER || resultsPending()
+        return if (result == SyncCycleResult.NOTHING_TO_DO && retry) SyncCycleResult.BACKING_OFF else result
     }
 
     private fun resultsPending() = runCatching(remoteResultsPending).getOrDefault(false)

@@ -8,25 +8,24 @@ import kotlinx.serialization.json.Json
 /**
  * Feature flags for Server-driven configuration changes (S2-D, S4-A3).
  *
- * Both are OFF in production and there is NO persistent setting or remote command that can
- * turn them on: the app wires [PRODUCTION] (a code constant). RomRaiderServer main b2c46fc
+ * OFF in production and there is NO persistent setting or remote command that can
+ * turn it on: the app wires [PRODUCTION] (a code constant). RomRaiderServer main b2c46fc
  * delivers `apply_measurement_plan` only to devices an administrator marked `simulated`
  * behind two Server flags (measurement_plan_v1.md §4); that label is not a technical proof
  * that the device is not in a real vehicle, so the Agent never relies on it. Only isolated
  * synthetic tests construct flags with [applyMeasurementPlan] = true (see
- * docs/progress/S4-A3-server-e2e.md). There is no display preset contract at all.
+ * docs/progress/S4-A3-server-e2e.md). Display presets have their own
+ * delivery and receiver ([io.github.zawa356.romlogger.core.remote.display.RemoteDisplayPresetReceiver]).
  *
- * With a flag OFF the corresponding handler is disabled, so the processor rejects the action
+ * With the flag OFF its handler is disabled, so the processor rejects the action
  * as `unsupported_action` before any other step.
  */
 data class RemoteConfigFlags(
     /** `apply_measurement_plan` handled by [ApplyMeasurementPlanHandler]. */
     val applyMeasurementPlan: Boolean = false,
-    /** [RemoteDisplayPresetReceiver] accepts presets (no wire action exists yet). */
-    val applyDisplayPreset: Boolean = false,
 ) {
     companion object {
-        /** Real vehicle / production: remote plan and display changes fixed OFF. */
+        /** Real vehicle / production: remote plan flag fixed OFF. */
         val PRODUCTION = RemoteConfigFlags()
     }
 }
@@ -90,8 +89,6 @@ sealed class RemoteApplyResult {
     data class MeasurementSwitched(val profileRevisionId: String) : RemoteApplyResult()
     /** Content identical to the active revision: nothing changed, no new segment. */
     data class MeasurementUnchanged(val profileRevisionId: String) : RemoteApplyResult()
-    /** Display preset replaced; measurement profile untouched. */
-    data class DisplayApplied(val presetId: String, val version: Int) : RemoteApplyResult()
     data class Rejected(val code: String, val detail: String = "") : RemoteApplyResult()
     data class Failed(val code: String) : RemoteApplyResult()
 }

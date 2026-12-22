@@ -13,6 +13,9 @@ import io.github.zawa356.romlogger.core.acquisition.RunSequencer
 import io.github.zawa356.romlogger.core.acquisition.SourceBinding
 import io.github.zawa356.romlogger.core.acquisition.SourceState
 import io.github.zawa356.romlogger.core.acquisition.SourceStatus
+import io.github.zawa356.romlogger.core.capability.CapabilityView
+import io.github.zawa356.romlogger.core.capability.CapabilityViews
+import io.github.zawa356.romlogger.core.capability.EcuCapabilityObserver
 import io.github.zawa356.romlogger.core.config.profile.ProfileLimits
 import io.github.zawa356.romlogger.core.definitions.ParameterCatalog
 import io.github.zawa356.romlogger.core.diagnostics.DefinitionFact
@@ -52,6 +55,7 @@ import io.github.zawa356.romlogger.core.vehicle.product.CatalogItemKind
 import io.github.zawa356.romlogger.core.vehicle.product.ImportResult
 import io.github.zawa356.romlogger.core.vehicle.product.ProductCatalog
 import io.github.zawa356.romlogger.core.vehicle.product.UnsupportedReason
+import io.github.zawa356.romlogger.core.vehicle.ssm.SsmInitResponse
 import io.github.zawa356.romlogger.usb.AndroidUsbBulkIo
 import io.github.zawa356.romlogger.usb.UsbAttachHandler
 import io.github.zawa356.romlogger.usb.UsbAttachState
@@ -140,6 +144,9 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
 
     /** Review P2: salted hash of the connected ECU's identity (memory only; the raw ROM ID is never stored or logged). */
     @Volatile private var ecuKey: String? = null
+
+    /** S11: what the connected ECU showed, for the capability snapshot (memory only). */
+    private val capabilities = EcuCapabilityObserver()
 
     private inner class Link(val ssm: SsmEcuSource, val factory: DailyVehicleTransportFactory?, val auth: DailyRunAuthorization?,
         val adapterOpen: AdapterOpenResult, targetHz: Double) {
@@ -234,6 +241,8 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         if (pre.addresses.isNotEmpty()) DailyCatalogBridge.kLineRefusal(pre, ids, targetHz)?.let { refuse(it) }
 
         // Run / switch authorization (vehicle only; the synthetic ECU touches no adapter).
+        // S11: reads of this run (reconnects and remote switches included) belong to the registration it starts under.
+        if (!remoteSwitch) capabilities.beginRun(graph.connectionScope()?.registrationKey)
         var auth: DailyRunAuthorization? = null
         var ticket: SwitchTicket? = null
         val factory: VehicleTransportFactory
@@ -296,6 +305,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
             provenance,
             rebindAfterInit = { init ->
                 onEcuIdentified(init.romIdHex())
+                observeEcu(init, cat.summary.fingerprint, provenance)
                 val b = cat.bind(ids, init).also { onRebound(it) }
                 // Review P1-1: re-check K-Line capacity with the ECU-specific items now bound.
                 // Over capacity -> the source stops with this reason (no silent rate shortfall).
@@ -471,6 +481,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         try {
             prefs.edit().putString(KEY_MODE, mode.name).apply()
             _ui.update { it.copy(mode = mode, message = null) }
+            graph.requestSync()
         } finally {
             graph.runSequencer.endMaintenance()
         }
@@ -686,6 +697,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
             is ImportResult.Imported -> {
                 runtimeSupport.clear()
                 _ui.update { it.copy(busy = false, definitionError = null, message = "定義ファイルを読み込みました") }
+                graph.requestSync() // S11: the Server learns the new items without a run
             }
             is ImportResult.Rejected -> _ui.update { it.copy(busy = false, definitionError = result.reason + "（以前の定義はそのまま）") }
         }
@@ -707,6 +719,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         var changed = false
         for (v in o.values) {
             if (v.value == null) continue
+            if (o.provenance == Provenance.MEASURED) capabilities.onRead(v.parameterId)
             // Only MEASURED reads (real adapter) ever promote an item to VERIFIED.
             if (o.provenance == Provenance.MEASURED && runtimeSupport[v.parameterId] != ParamSupportUi.VERIFIED) {
                 runtimeSupport[v.parameterId] = ParamSupportUi.VERIFIED
@@ -742,6 +755,20 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
             ecuKey = key
             runtimeSupport.clear() // another ECU: nothing from the previous one carries over
         }
+    }
+
+    /** S11: earlier reads count only for this same ECU and definition ([verifiedKey]). */
+    private fun observeEcu(init: SsmInitResponse, definitionFingerprint: String, provenance: Provenance) {
+        val key = ecuKey ?: return
+        val before = verifiedKey()?.let { prefs.getStringSet(it, emptySet()).orEmpty() }.orEmpty()
+        capabilities.onEcuIdentified(key, init, definitionFingerprint, provenance == Provenance.SYNTHETIC, before)
+    }
+
+    /** The definition must fit the selected source, as for a run start ([ecuBindings]). */
+    override fun capabilityView(registrationKey: String): CapabilityView? {
+        val cat = activeCatalog() ?: return null
+        if (cat.summary.synthetic != (_ui.value.mode == VehicleSourceMode.SYNTHETIC_SSM)) return null
+        return CapabilityViews.of(cat, capabilities.current(registrationKey, cat.summary.fingerprint))
     }
 
     private fun persistVerified(id: String) {

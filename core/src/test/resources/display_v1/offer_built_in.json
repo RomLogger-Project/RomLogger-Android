@@ -1,0 +1,128 @@
+{
+  "status": "offered",
+  "display": {
+    "display_request_id": "00000000-0000-4000-8000-000000000001",
+    "device_id": "00000000-0000-4000-8000-00000000d001",
+    "vehicle_id": "00000000-0000-4000-8000-00000000c001",
+    "source": "built_in",
+    "after_plan_revision_id": null,
+    "issued_at": "2026-12-22T00:00:00+00:00",
+    "expires_at": "2026-12-22T01:00:00+00:00",
+    "content_hash": "6b50df74e2eb0c325c5d0693ab11108632a3c1270c9d85244d3087ba7ae628b7",
+    "preset": {
+      "schemaVersion": 1,
+      "presetId": "engine",
+      "version": 1,
+      "name": "Engine",
+      "widgets": [
+        {
+          "parameterId": "ecu.engine_speed",
+          "label": "RPM",
+          "unit": "rpm",
+          "style": "ANALOG",
+          "min": 0,
+          "max": 8000,
+          "warnHigh": 7000,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "ecu.boost",
+          "label": "BOOST",
+          "unit": "kPa",
+          "style": "ANALOG",
+          "min": -100,
+          "max": 150,
+          "warnHigh": 120,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "ecu.iam",
+          "label": "IAM",
+          "unit": "",
+          "style": "DIGITAL",
+          "min": 0,
+          "max": 1,
+          "warnLow": 0.99,
+          "decimals": 3,
+          "staleAfterMs": 5000
+        },
+        {
+          "parameterId": "ecu.knock_correction",
+          "label": "ノック補正",
+          "unit": "deg",
+          "style": "DIGITAL",
+          "min": -12,
+          "max": 6,
+          "warnLow": -0.1,
+          "decimals": 2,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "ecu.ignition_timing",
+          "label": "点火時期",
+          "unit": "deg",
+          "style": "DIGITAL",
+          "min": -20,
+          "max": 60,
+          "decimals": 1,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "ecu.afr",
+          "label": "A/F",
+          "unit": "AFR",
+          "style": "DIGITAL",
+          "min": 8,
+          "max": 20,
+          "warnHigh": 15.5,
+          "decimals": 1,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "ecu.coolant_temp",
+          "label": "水温",
+          "unit": "°C",
+          "style": "BAR",
+          "min": -40,
+          "max": 130,
+          "warnHigh": 105,
+          "decimals": 0,
+          "staleAfterMs": 5000
+        },
+        {
+          "parameterId": "ecu.intake_air_temp",
+          "label": "吸気温",
+          "unit": "°C",
+          "style": "BAR",
+          "min": -40,
+          "max": 100,
+          "warnHigh": 60,
+          "decimals": 0,
+          "staleAfterMs": 5000
+        },
+        {
+          "parameterId": "ecu.throttle",
+          "label": "スロットル",
+          "unit": "%",
+          "style": "BAR",
+          "min": 0,
+          "max": 100,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "ecu.maf",
+          "label": "MAF",
+          "unit": "g/s",
+          "style": "DIGITAL",
+          "min": 0,
+          "max": 300,
+          "decimals": 1,
+          "staleAfterMs": 2000
+        }
+      ]
+    }
+  }
+}
