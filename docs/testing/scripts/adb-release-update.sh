@@ -116,11 +116,11 @@ record setup_v1 PASS "synthetic SSM source and synthetic definition active"
 tap_slow exact "Server URL (https://...)" || abort pairing "Server URL field not found"
 type_text "$URL" || abort pairing "keyboard not closed after the URL"
 dump_ui; find_node exact "$URL" >/dev/null || abort pairing "typed URL not in the field"
-scroll_find exact "ペアリングコード（8桁）" 3 >/dev/null || abort pairing "code field not found"
+step_find exact "ペアリングコード（8桁）" 10 >/dev/null || abort pairing "code field not found"
 tap_text exact "ペアリングコード（8桁）" 5
 type_text 12345678 || abort pairing "keyboard not closed after the code"
 dump_ui; find_node exact "$URL" >/dev/null || abort pairing "URL field changed while typing the code"
-scroll_find exact "登録" 3 >/dev/null || abort pairing "登録 button not found"
+step_find exact "登録" 10 >/dev/null || abort pairing "登録 button not found"
 tap_text exact "登録" 5
 sleep 5
 dump_ui; echo "after 登録: $(texts)"

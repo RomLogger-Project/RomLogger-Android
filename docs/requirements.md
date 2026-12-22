@@ -14,6 +14,8 @@
 
 ## R3: 計測
 - ECU: RomRaider Logger Definitions XMLのパラメーター定義を活用。項目と周期をプロファイル設定し、実測性能に合わせる。既存資産利用を最優先、ライセンス確認前のコピーは禁止。
+- ECU定義XMLの用意（2026-12-22 追加）: 所有者がPCのブラウザからServerへ1回登録し、ペアリング済みの車載機が自動で取り込む。車載機でのファイル操作を通常手順にしない。端末のファイル選択は予備として残す。再配布の許可を確認できていないため、XMLの実物はAPK・公開リポジトリ・CIに含めず、所有者のServerから所有者の端末へだけ渡す。
+- 取り込んだ定義は端末に保存し、以後は圏外でも計測できること。記録中は定義を置き換えず、取り込みの失敗で使用中の定義を失わず、計測開始を遅らせないこと。
 - GPS/GNSS: 緯度・経度・高度・速度・進行方位・精度（取得できる項目）、初期1Hz。
 - IMU: XYZ加速度、XYZ角速度、初期20Hz（各センサー、実取得周期は端末依存）。頻度は設定可能。軸・単位・取得時刻とセンサーの有無、欠測・精度を保持し、取付角度補正は後続可。センサー非搭載・拒否でもECU計測を阻害しない。
 - 実測と合成を明示。欠測をゼロや直近値で補完しない。車両・端末識別情報や実位置は公開しない。
@@ -21,12 +23,14 @@
 ## R4: UI・設定
 - 横長車載画面、ダーク系、視認性重視、操作最小限。アナログ・デジタル・バーの混在は望ましいが、数値表示で先行可。回転数・ブーストはアナログ優先、IAM・ノック・水温等は数値優先。警告・鮮度・接続/計測/同期状態を表示。運転中の操作を要求しない。
 - 計測プロファイルと表示プロファイルは独立。Standard、Engine、Driving、Loggerのプリセットを初期候補とし、JSON等の宣言形式で保持。自由配置エディターは不要。表示対象未取得は未取得と表示。
+- 定義XMLの状態（Serverのものを使用中、端末で選択したものを使用中、取得失敗・不採用の理由）を設定画面に表示し、手動で取り込み直せる。
 - Server URL、端末認証、ローカル保持、計測設定を設定可能。トークンは保護し、設定変更は将来のログにのみ適用。過去の割当・定義・原本を改変しない。
 
 ## R5: Server
 - HTTPS＋端末別Bearerトークン、MCP認証とは分離。TLS検証必須。入口のTraefik/Authentik/Entra IDに依存させず、新規ブローカーも不要。
 - 既存の製品版契約を優先。 [wire v1](https://github.com/zawa356/RomRaiderServer/blob/main/docs/interfaces/server_agent_wire_v1.md)、[Server #73](https://github.com/zawa356/RomRaiderServer/issues/73)、[#76](https://github.com/zawa356/RomRaiderServer/issues/76) を参照。Server実装とOpenAPIの基準SHAを記録。未マージPRは確定仕様としない。GPS/IMUや表示設定の未対応部分はローカル保持・模擬検証として分離し、Server側Issue候補として報告する。
 - 不変record ID、run全体の一意なsequence、source/segment/profileの対応、定義先行登録、原子的ACKと再送、認証失効、操作の期限・対象・承認・重複防止を守る。
+- 定義XMLの配布は独立した契約 `logger_definition_delivery_v1.md` 版1.0（Server [PR #164](https://github.com/zawa356/RomRaiderServer/pull/164)、未マージ）に従う。Android側の設計は [architecture.md](architecture.md) の「定義XMLの取り込み」。
 
 ## R6: 技術と配布
 - Kotlin主体、Java併用。OSSの既存コードは必要なく移植・翻訳しない。Android対応済OSS、PC用Javaからの切出し、プラットフォーム依存部のみ移植、新規実装の順。ライセンス・配布可否と実際の対応根拠を確認する。非公開・無許諾コードは取り込まない。

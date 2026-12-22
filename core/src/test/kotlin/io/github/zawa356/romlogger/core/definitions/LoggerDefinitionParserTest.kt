@@ -194,6 +194,14 @@ class LoggerDefinitionParserTest {
         assertFalse(d.parameters.single().name.contains("root"))
     }
 
+    @Test fun readsTheEncodingAliasUtf8WithAndWithoutBom() {
+        val xml = "<?xml version=\"1.0\" encoding=\"UTF8\"?>\n<!DOCTYPE logger [\n<!ELEMENT logger ANY>\n]>\n" +
+            "<logger version=\"1\"><protocols><protocol id=\"SSM\"><parameters><parameter id=\"P8\" name=\"エンジン回転数\">" +
+            "<address>0x00000E</address><conversions><conversion units=\"rpm\" expr=\"x/4\"/></conversions></parameter>" +
+            "</parameters></protocol></protocols></logger>"
+        for (text in listOf(xml, "\uFEFF$xml")) assertEquals("エンジン回転数", parse(text).parameters.single().name)
+    }
+
     @Test fun rejectsNonUtf8Encodings() {
         val utf16 = "\uFEFF<logger/>".toByteArray(Charsets.UTF_16)
         assertFailsWith<DefinitionParseException> { LoggerDefinitionParser().parse(utf16.inputStream()) }

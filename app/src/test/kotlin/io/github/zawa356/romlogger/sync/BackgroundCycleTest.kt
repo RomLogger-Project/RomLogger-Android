@@ -62,6 +62,15 @@ class BackgroundCycleTest {
         assertEquals(SyncCycleResult.NOTHING_TO_DO, c.runOnce())
     }
 
+    @Test fun theServerDefinitionIsTakenBeforeTheCapabilitySnapshotAndRetriedByTheWorker() {
+        val order = mutableListOf<String>()
+        val c = BackgroundCycle(telemetry, clock, statusReport = {}, remoteReconcile = {}, remotePoll = {},
+            definitionSync = { order += "definition"; true },
+            capabilitySync = { order += "capability"; CapabilitySyncResult.UP_TO_DATE })
+        assertEquals(SyncCycleResult.BACKING_OFF, c.runOnce())
+        assertEquals(listOf("definition", "capability"), order)
+    }
+
     @Test fun fastRemotePollsEveryTwoSecondsBeforeTelemetry() {
         val order = mutableListOf<String>()
         var fast = false

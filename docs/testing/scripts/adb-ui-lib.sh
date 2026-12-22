@@ -155,10 +155,9 @@ stop_logging() {
   tap_text prefix "← メーター" 10 >/dev/null || adb shell input keyevent KEYCODE_BACK
 }
 
-slow_find() { # slow_find <mode> <text>: from the top, small steps that cannot fling past a row
+step_find() { # step_find <mode> <text> [max_steps]: from here down, small steps that cannot fling past a row
   local i pos wh w h
-  scroll_top
-  for i in $(seq 0 60); do
+  for i in $(seq 0 "${3:-60}"); do
     if dump_ui && pos=$(find_node "$1" "$2"); then echo "$pos"; return 0; fi
     wh=$(screen_box); w=${wh% *}; h=${wh#* }
     adb shell input swipe $((w / 2)) $((h * 3 / 4)) $((w / 2)) $((h / 2)) 900
@@ -166,6 +165,7 @@ slow_find() { # slow_find <mode> <text>: from the top, small steps that cannot f
   done
   return 1
 }
+slow_find() { scroll_top; step_find "$1" "$2"; } # slow_find <mode> <text>: the same from the top
 tap_slow() { local pos; pos=$(slow_find "$1" "$2") || return 1; adb shell input tap $pos; sleep 1; }
 
 # set_debug_mode true|false: the developer switch in the open settings (demo input is offered only when ON).

@@ -33,6 +33,8 @@ class BackgroundCycle(
     /** S13: unsent remote results exist; they are polled at the fast pace (with the same back-off). */
     private val remoteResultsPending: () -> Boolean = { false },
     private val remoteScheduler: RemotePollScheduler = RemotePollScheduler(slowMs = remoteIntervalMs),
+    /** Takes the definition registered on the Server; does nothing during a run. True = waiting to try again. */
+    private val definitionSync: () -> Boolean = { false },
     /** S11: sends the capability snapshot when it changed; owns its backoff. Last, so it delays nothing else of the cycle. */
     private val capabilitySync: () -> CapabilitySyncResult = { CapabilitySyncResult.NOTHING },
     /**
@@ -65,8 +67,10 @@ class BackgroundCycle(
             lastPurgeMs = now
             runCatching { purgeAcked() }
         }
+        // Before the capability snapshot, which then already names the new definition.
+        val definitionRetry = runCatching(definitionSync).getOrDefault(false)
         val capability = runCatching(capabilitySync).getOrDefault(CapabilitySyncResult.NOTHING)
-        val retry = capability == CapabilitySyncResult.RETRY_LATER || resultsPending()
+        val retry = capability == CapabilitySyncResult.RETRY_LATER || definitionRetry || resultsPending()
         return if (result == SyncCycleResult.NOTHING_TO_DO && retry) SyncCycleResult.BACKING_OFF else result
     }
 

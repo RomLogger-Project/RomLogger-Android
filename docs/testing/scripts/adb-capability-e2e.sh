@@ -4,7 +4,7 @@
 #   empty Server -> app: synthetic definition, pairing code -> the app itself registers what it can
 #   measure -> run -> the AI's Server functions list the items and request a change -> the app applies
 #   it in the same run -> the Server reports every requested item as observed -> app restart: nothing
-#   is sent twice.
+#   is sent twice -> a definition registered on the Server reaches the app without a tap on it.
 #
 # Nothing here writes a capability snapshot; the Server DB is only read (counts, IDs) and changed
 # through the Server's own CLI and measurement functions. The run is fed by the app's in-process
@@ -107,10 +107,10 @@ CODE=$(bash "$STATE/admin.sh" product_v1.enrollment issue --vehicle-id "$VEHICLE
 tap_slow exact "Server URL (https://...)" || abort pairing "Server URL field not found"
 type_text "$URL" || abort pairing "keyboard not closed after the URL"
 dump_ui; find_node exact "$URL" >/dev/null || abort pairing "typed URL not in the field"
-scroll_find exact "ペアリングコード（8桁）" 3 >/dev/null || abort pairing "code field not found"
+step_find exact "ペアリングコード（8桁）" 10 >/dev/null || abort pairing "code field not found"
 tap_text exact "ペアリングコード（8桁）" 5
 type_text "${CODE//-/}" || abort pairing "keyboard not closed after the code"
-scroll_find exact "登録" 3 >/dev/null || abort pairing "登録 button not found"
+step_find exact "登録" 10 >/dev/null || abort pairing "登録 button not found"
 tap_text exact "登録" 5
 sleep 5
 slow_find prefix "登録済み: " >/dev/null || abort pairing "not registered"
@@ -163,6 +163,32 @@ adb shell am force-stop "$PKG"; sleep 2
 launch 40 || abort relaunch "meter not shown"
 sleep 30
 check no_resend "$n" "$(snapshots)" "snapshots after an app restart"
+# --- 5. definition registered on the Server: taken by the restarted app, nothing tapped for it ---------
+if [ ! -e "$STATE/server/product_v1/logger_definition.py" ]; then
+  record server_definition NOT_RUN "this Server has no definition delivery"
+else
+  # Self-made: the bundled demo definition in the shape of the distributed files (BOM, inline DTD) and with
+  # the encoding alias and non-ASCII text the Server accepts, read here by Android's own XML parser.
+  { printf '\357\273\277<?xml version="1.0" encoding="UTF8"?>\n<!DOCTYPE logger [\n<!ELEMENT logger ANY>\n]>\n<!-- Serverに登録した合成データ -->\n'
+    tail -n +2 "$HERE/../../../core/src/main/resources/io/github/zawa356/romlogger/core/vehicle/product/synthetic_product_definition.xml"; } > "$WORK/registered.xml"
+  SHA=$(sha256sum "$WORK/registered.xml" | cut -d' ' -f1)
+  tap_text exact "設定" 15 && set_debug_mode false || abort server_definition "debug mode not switched off"
+  slow_find prefix "定義: 未読込" >/dev/null || abort server_definition "the demo definition is still in use without debug mode"
+  bash "$STATE/admin.sh" product_v1.logger_definition register --vehicle-id "$VEHICLE" --file "$WORK/registered.xml" --label e2e-registered.xml > "$OUT/register.json" ||
+    abort server_definition "Server CLI refused: $(cat "$OUT/register.json")"
+  check registered_sha "$SHA" "$(json_get sha256 < "$OUT/register.json")" "the Server kept the bytes"
+  adb shell am force-stop "$PKG"; sleep 2
+  launch 40 || abort server_definition "meter not shown"
+  reported() { sql "SELECT 1 FROM v1_capability_snapshots WHERE device_id='$DEVICE' AND definition_fingerprint='$SHA' LIMIT 1"; }
+  wait_until 90 reported >/dev/null || abort server_definition "the app did not report the registered definition within 90 s"
+  record server_definition PASS "the app took it after a restart and reports its fingerprint"
+  tap_text exact "設定" 15
+  slow_find exact "定義: e2e-registered.xml" >/dev/null || abort server_definition_ui "file name not shown"
+  slow_find exact "Serverに登録された定義XMLを使用中" >/dev/null || abort server_definition_ui "state not shown"
+  record server_definition_ui PASS "file name and state shown in the settings"
+  screenshot server-definition
+fi
+
 c=$(crash_count)
 check no_crash 0 "${c:-0}" "crashes of $PKG"
 finish

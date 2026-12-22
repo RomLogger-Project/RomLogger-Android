@@ -8,7 +8,7 @@
 2. Releases から `RomLogger-vX.Y.Z.apk` と `.sha256` を取得し、`sha256sum -c RomLogger-vX.Y.Z.apk.sha256`（Windows は `Get-FileHash`）で一致を確認する。
 3. 端末で APK を開いて入れる（提供元不明アプリの許可が必要）。または `adb install RomLogger-vX.Y.Z.apk`。
 4. 設定 > 端末登録に Server URL とペアリングコード（8桁、1回限り）を入れて「登録」。登録しなくても端末内には記録できる。
-5. 設定 > 実車で定義XMLを選び、安全確認をする。USB自動開始・位置送信・遠隔変更は既定 OFF。
+5. ペアリングすると、Serverに登録した定義XMLを自動で取り込む（設定 > 実車に状態を表示。登録は PC のブラウザから1回だけ）。Serverに登録がない、または未対応のときは「定義XMLを選択」で選ぶ。安全確認をする。USB自動開始・位置送信・遠隔変更は既定 OFF。
 6. 実車での最初の使用は [s6-daily-acceptance.md](../testing/s6-daily-acceptance.md) の段階手順に従う（停車中・読み取りのみ・少数項目から）。
 
 ## 2. 更新する
