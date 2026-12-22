@@ -28,7 +28,7 @@ class DiagnosticsShareTextTest {
         val n = "([0-9]+件|不明)"
         val err = "(${DiagIssue.entries.joinToString("|") { Regex.escape(DiagnosticsText.issueText(it)) }})"
         val allowed = listOf(
-            "RomLogger 診断メモ", "アプリ版: (不明|[0-9.]+(-[a-z]+)*)（-?[0-9]+）", "現在の入力: (合成|実測)", "最初に確認する段階: (なし|$stage)",
+            "RomLogger 診断メモ", "アプリ版: (不明|[0-9.]+(-rc\\.[0-9]+)?(-updatetest[0-9])?(-[a-z]+)?)（-?[0-9]+）", "現在の入力: (合成|実測)", "最初に確認する段階: (なし|$stage)",
             "\\[接続の段階\\]", "\\[直近の記録\\]", stage, "直近の記録: (まだありません|不明（読み取れませんでした）)",
             "記録時間: (不明|([0-9]+時間)?([0-9]+分)?[0-9]+秒(（最後の記録まで）)?)",
             "終わり方: (正常に停止|端末への保存に失敗して終了|途中で中断（停止の記録なし）|不明（停止の記録が端末に残っていません）)",
@@ -82,6 +82,15 @@ class DiagnosticsShareTextTest {
             assertTrue(text.contains("アプリ版: " + (if (version == "0.1.0-daily") version else "不明") + "（100）"))
         }
         db.close()
+    }
+
+    @Test fun versionNamesOfEveryBuildAreShownAndOthersAreNot() {
+        fun shown(version: String) = DiagnosticsShareText.build(ShareAppInfo(version, 100), connection(), LastRun.None, 0)
+            .also(::assertAllowed).lines()[1].removePrefix("アプリ版: ").removeSuffix("（100）")
+        for (base in listOf("0.1.0", "0.1.0-rc.1", "12.3.4-rc.10", "0.1.0-rc.1-updatetest1", "0.1.0-updatetest2"))
+            for (suffix in listOf("", "-debug", "-daily", "-fieldtest")) assertEquals(base + suffix, shown(base + suffix))
+        for (bad in listOf("0.1.0-rc", "0.1.0-rc.0", "0.1.0-rc.01", "0.1.0-rc.1.2", "0.1.0-rc.12345", "0.1.0-rc.1-canary", "0.1.0-daily-rc.1", "0.1.0-rc.1\n", "local"))
+            assertEquals("不明", shown(bad))
     }
 
     @Test fun everyCombinationIsOnTheAllowList() {
