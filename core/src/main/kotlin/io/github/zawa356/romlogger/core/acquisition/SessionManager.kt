@@ -213,6 +213,13 @@ class SessionManager(
         }
     }
 
+    override fun switchProfile(revision: ProfileRevision, sources: List<SourceBinding>, expectedRunId: String?) =
+        synchronized(controlLock) {
+            // Same (reentrant) lock as start/stop: the run cannot change between check and switch.
+            if (expectedRunId != null && _snapshot.value.runId != expectedRunId) return@synchronized
+            switchProfile(revision, sources)
+        }
+
     override fun stop() = synchronized(controlLock) {
         val st = _snapshot.value.loggerState
         if (st == LoggerState.NOT_STARTED || st == LoggerState.STOPPED) return@synchronized

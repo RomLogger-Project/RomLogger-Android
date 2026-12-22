@@ -7,7 +7,7 @@ RomLogger のAndroid車載クライアント用リポジトリ。車両の読み
 
 ## インストールと更新
 
-正式版 `RomLogger-vX.Y.Z.apk` は GitHub Releases から配布する（初版 v0.1.0 は準備中で、まだ公開していない）。導入・更新・旧アプリからの移行は [docs/release/README.md](docs/release/README.md)。更新は必ず上書きで行い、アンインストールしない（未送信の記録が消える）。
+正式版 `RomLogger-vX.Y.Z.apk` は GitHub Releases から配布する（初版 v0.1.0 は準備中で、まだ公開していない）。先に試験用の RC（`v0.1.0-rc.N`、同じ ID・署名で正式版へ上書き更新できる）を出す。導入・更新・旧アプリからの移行は [docs/release/README.md](docs/release/README.md)。更新は必ず上書きで行い、アンインストールしない（未送信の記録が消える）。
 
 ## 現在の状態
 
@@ -19,8 +19,9 @@ RomLogger のAndroid車載クライアント用リポジトリ。車両の読み
 | debug | `….debug` | 開発用。実車の経路なし |
 
 - Sprint 1〜6: main 統合済み（Server 結合、端末ペアリング、遠隔計測変更、実車試験 APK #63、日常利用候補 #65）。台帳 [S4-B](docs/progress/S4B-preflight.md)・[S6](docs/progress/S6.md)。
-- Sprint 7（正式 release・固定署名・配布準備、#67）: 進行中。台帳 [S7](docs/progress/S7.md)。
-- Sprint 10（X10 での常用性、#70）: 台帳 [S10](docs/progress/S10.md)、X10 確認手順 [s10-x10-acceptance.md](docs/testing/s10-x10-acceptance.md)。
+- Sprint 7（正式 release・固定署名・配布準備、#67）: main 統合済み。台帳 [S7](docs/progress/S7.md)。
+- Sprint 9（RC の配布と上書き更新、#71）: 台帳 [S9](docs/progress/S9.md)。
+- Sprint 10（X10 での常用性・遠隔変更許可の保存、#70）: 台帳 [S10](docs/progress/S10.md)、X10 確認手順 [s10-x10-acceptance.md](docs/testing/s10-x10-acceptance.md)。
 - 実車・X10 での受入は未実施。オーナーの明示指示と立会いが前提。
 
 ## 開発資料

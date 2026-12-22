@@ -113,6 +113,6 @@ class RemotePlanRuntime(
         val last = journal.lastCommandId?.let { journal.get(it) }?.let {
             LastRemoteCommand(it.commandId, it.action, it.planRevisionId, it.state, it.resultReason, it.updatedAtMs)
         }
-        return RemotePlanSummary(handler.enabled, applied, active != null, last)
+        return RemotePlanSummary(handler.enabled, applied, active != null, last, handler.currentUnverifiedPlan())
     }
 }

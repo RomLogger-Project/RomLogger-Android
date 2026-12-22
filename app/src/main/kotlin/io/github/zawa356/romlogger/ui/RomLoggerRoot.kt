@@ -10,6 +10,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.zawa356.romlogger.core.config.AppSettings
 import io.github.zawa356.romlogger.core.config.display.BuiltInDisplayPresets
 import io.github.zawa356.romlogger.core.config.display.DisplayPreset
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 /** Actions the UI can request. The integrator maps them to SettingsRepository/TokenStore/LoggerControl. */
@@ -20,9 +21,13 @@ data class RomLoggerCallbacks(
     val onStop: () -> Unit,
     /** Pairing enrollment (Issue #27); the integrator runs it off the main thread. */
     val onEnroll: (url: String, code: String) -> Unit = { _, _ -> },
+    /** S8: the user confirmed exactly this previewed text; hand it to the Android share sheet. */
+    val onShareDiagnostics: (text: String) -> Unit = {},
 )
 
-enum class RomLoggerScreen { METER, SETTINGS }
+private val NO_DIAGNOSTICS: StateFlow<DiagnosticsUi?> = MutableStateFlow(null)
+
+enum class RomLoggerScreen { METER, SETTINGS, DIAGNOSTICS }
 
 /** Root: meter screen + settings screen, switched by a saveable state (no nav library). */
 @Composable
@@ -38,6 +43,8 @@ fun RomLoggerRoot(
     enrollment: EnrollmentUi = EnrollmentUi(),
     vehicleCallbacks: VehicleCallbacks = VehicleCallbacks(),
     profileLabel: (String) -> String = { it },
+    /** S8: collected only while the details screen is shown. */
+    diagnostics: StateFlow<DiagnosticsUi?> = NO_DIAGNOSTICS,
 ) {
     var screen by rememberSaveable { mutableStateOf(RomLoggerScreen.METER) }
     RomLoggerTheme {
@@ -45,7 +52,13 @@ fun RomLoggerRoot(
             RomLoggerScreen.METER -> MeterScreen(
                 meter, onOpenSettings = { screen = RomLoggerScreen.SETTINGS },
                 onStart = callbacks.onStart, onStop = callbacks.onStop,
+                onOpenDiagnostics = { screen = RomLoggerScreen.DIAGNOSTICS },
             )
+            RomLoggerScreen.DIAGNOSTICS -> {
+                BackHandler { screen = RomLoggerScreen.METER }
+                val d by diagnostics.collectAsStateWithLifecycle()
+                DiagnosticsScreen(d, onBack = { screen = RomLoggerScreen.METER }, onShare = callbacks.onShareDiagnostics)
+            }
             RomLoggerScreen.SETTINGS -> {
                 BackHandler { screen = RomLoggerScreen.METER }
                 SettingsScreen(
@@ -87,11 +100,13 @@ fun RomLoggerRoot(
     enrollment: StateFlow<EnrollmentUi>? = null,
     vehicleCallbacks: VehicleCallbacks = VehicleCallbacks(),
     profileLabel: (String) -> String = { it },
+    /** S8: collected only while the details screen is shown. */
+    diagnostics: StateFlow<DiagnosticsUi?> = NO_DIAGNOSTICS,
 ) {
     val m by meter.collectAsStateWithLifecycle()
     val s by settings.collectAsStateWithLifecycle()
     val t by tokenConfigured.collectAsStateWithLifecycle()
     val r = runtime?.collectAsStateWithLifecycle()?.value ?: RuntimeUi()
     val e = enrollment?.collectAsStateWithLifecycle()?.value ?: EnrollmentUi()
-    RomLoggerRoot(m, s, t, measurementProfileIds, callbacks, displayPresets, r, runtimeCallbacks, e, vehicleCallbacks, profileLabel)
+    RomLoggerRoot(m, s, t, measurementProfileIds, callbacks, displayPresets, r, runtimeCallbacks, e, vehicleCallbacks, profileLabel, diagnostics)
 }

@@ -1,7 +1,9 @@
 package io.github.zawa356.romlogger.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.heightIn
@@ -23,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -36,14 +39,14 @@ import io.github.zawa356.romlogger.core.config.display.WidgetStyle
 import java.util.Locale
 
 @Composable
-private fun Chip(text: String, color: Color, background: Color = MeterColors.Panel, bold: Boolean = false) {
+private fun Chip(text: String, color: Color, background: Color = MeterColors.Panel, bold: Boolean = false, modifier: Modifier = Modifier) {
     Text(
         text,
         color = color,
         fontSize = 13.sp,
         fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
         maxLines = 1,
-        modifier = Modifier
+        modifier = modifier
             .background(background, RoundedCornerShape(4.dp))
             .padding(horizontal = 6.dp, vertical = 2.dp),
     )
@@ -77,6 +80,7 @@ fun StatusBar(
     modifier: Modifier = Modifier,
     onStart: () -> Unit = {},
     onStop: () -> Unit = {},
+    onOpenDiagnostics: () -> Unit = {},
 ) {
     val vehicle = state.vehicle
     val logging = state.loggerState == LoggerState.LOGGING || state.loggerState == LoggerState.STARTING
@@ -113,6 +117,10 @@ fun StatusBar(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            // S8: only this chip opens the details; a stray tap elsewhere never hides the gauges.
+            Box(Modifier.heightIn(min = 48.dp).clickable(onClick = onOpenDiagnostics), contentAlignment = Alignment.CenterStart) {
+                Chip("$DIAGNOSTICS_TITLE ›", MeterColors.Value, bold = true)
+            }
             if (vehicle != null) {
                 if (vehicle.mode == VehicleSourceMode.SYNTHETIC_SSM) Chip("合成SSM", Color.Black, MeterColors.Synthetic, bold = true)
                 Chip("ECU接続: ${vehicle.linkLine}", MeterColors.Text)
@@ -171,6 +179,7 @@ fun MeterScreen(
     modifier: Modifier = Modifier,
     onStart: () -> Unit = {},
     onStop: () -> Unit = {},
+    onOpenDiagnostics: () -> Unit = {},
 ) {
     val view = LocalView.current
     DisposableEffect(view) {
@@ -180,7 +189,7 @@ fun MeterScreen(
     val analogs = state.widgets.filter { it.style == WidgetStyle.ANALOG }
     val tiles = state.widgets.filter { it.style != WidgetStyle.ANALOG }
     Column(modifier.fillMaxSize().background(MeterColors.Background)) {
-        StatusBar(state, onOpenSettings, onStart = onStart, onStop = onStop)
+        StatusBar(state, onOpenSettings, onStart = onStart, onStop = onStop, onOpenDiagnostics = onOpenDiagnostics)
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(6.dp)) {
             val landscape = maxWidth >= maxHeight
             if (landscape) {

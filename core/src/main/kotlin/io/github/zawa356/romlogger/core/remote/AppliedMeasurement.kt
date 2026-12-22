@@ -80,6 +80,8 @@ data class RemotePlanSummary(
     /** The applied plan's profile revision is the one recording right now. */
     val appliedPlanActive: Boolean,
     val lastCommand: LastRemoteCommand?,
+    /** S8-C: plan whose configuration is recording now but was not (yet) verified; null otherwise. */
+    val unverifiedPlanRevisionId: String? = null,
 )
 
 data class LastRemoteCommand(
@@ -101,14 +103,21 @@ object MeasurementStatusText {
               remotePermissionActive: Boolean = false, aiChangesSuspended: Boolean = false): List<MeasurementChip> {
         val out = ArrayList<MeasurementChip>()
         val activePlan = summary?.appliedPlanRevisionId?.takeIf { summary.appliedPlanActive }
-        out += MeasurementChip(if (activePlan != null) "計測: 遠隔計画 ${activePlan.take(8)}" else "計測: 端末設定", false)
+        val unverified = summary?.unverifiedPlanRevisionId?.takeIf { activePlan == null }
+        out += when {
+            activePlan != null -> MeasurementChip("計測: 遠隔計画 ${activePlan.take(8)}", false)
+            unverified != null -> MeasurementChip("計測: 遠隔計画 ${unverified.take(8)}（未確認）", true)
+            else -> MeasurementChip("計測: 端末設定", false)
+        }
         summary?.lastCommand?.takeIf { it.action == RemoteActions.APPLY_MEASUREMENT_PLAN }?.let { c ->
             val applied = c.state == CommandState.VERIFIED && c.planRevisionId == activePlan
             if (!applied) {
                 val reason = c.reason?.let { " ($it)".take(48) } ?: ""
                 // "previous settings kept" only when the failure happened before any switch.
                 val kept = if (c.state == CommandState.FAILED && c.reason in FAILED_BEFORE_SWITCH) "・旧設定を維持"
-                    else if (c.state == CommandState.FAILED) "・計測状態を確認" else ""
+                    else if (c.state == CommandState.FAILED) "・計測状態を確認"
+                    // Verified earlier (e.g. in a previous run) is not the configuration in effect now.
+                    else if (c.state == CommandState.VERIFIED) "・現在は使用していません" else ""
                 out += MeasurementChip("遠隔要求 ${c.planRevisionId?.take(8) ?: "?"}: ${stateLabel(c.state)}$kept$reason",
                     c.state in setOf(CommandState.REJECTED, CommandState.FAILED, CommandState.UNKNOWN, CommandState.EXPIRED))
             }

@@ -83,7 +83,7 @@ class RunSequencer(
     }
 
     private fun runStart(attempt: Attempt, callbacks: Callbacks, onMaintenanceTimeout: (Attempt) -> Unit) {
-        if (!awaitNoMaintenance()) {
+        if (!awaitNoMaintenance(attempt)) {
             finishStart(attempt, started = false)
             runCatching { onMaintenanceTimeout(attempt) }
             return
@@ -101,9 +101,10 @@ class RunSequencer(
         }
     }
 
-    private fun awaitNoMaintenance(): Boolean = synchronized(lock) {
+    /** False on timeout. A stop requested meanwhile ends the wait at once (the start is then cancelled). */
+    private fun awaitNoMaintenance(attempt: Attempt): Boolean = synchronized(lock) {
         val end = System.nanoTime() + maintenanceWaitMs * 1_000_000
-        while (maintenance > 0) {
+        while (maintenance > 0 && !attempt.cancelled) {
             val left = (end - System.nanoTime()) / 1_000_000
             if (left <= 0) return false
             lock.wait(left)
@@ -135,6 +136,7 @@ class RunSequencer(
             if (phase != Phase.STARTING && phase != Phase.RUNNING) return false
             phase = Phase.STOPPING
             cancelledGeneration = generation
+            lock.notifyAll()
             generation
         }
         worker.execute {

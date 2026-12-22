@@ -6,12 +6,14 @@ plugins {
 
 // S7: product version, managed by hand (docs/release/README.md). productVersionCode must grow with
 // every APK handed to a device, also when a release candidate of the same version is replaced.
-// The release workflow refuses a tag that differs from productVersion.
-// -Promlogger.updateTestBuild=true makes the "next version" APK of the CI in-place update test
-// only; the release workflow never passes it.
-val productVersion = "0.1.0"
+// productVersion: X.Y.Z-rc.N (release candidate) or X.Y.Z. The release workflow refuses a tag that
+// differs from productVersion or a productVersionCode that is not above every earlier tag's; it
+// reads productVersionCode from the line below, so keep that line a plain number.
+// -Promlogger.updateTestBuild=N (1, 2) makes the Nth following version for the CI in-place update
+// test only; the release workflow never passes it.
+val productVersion = "0.1.0-rc.1"
 val productVersionCode = 100
-val updateTestBuild = providers.gradleProperty("romlogger.updateTestBuild").orNull == "true"
+val updateTestBuild = providers.gradleProperty("romlogger.updateTestBuild").orNull?.toInt() ?: 0
 
 android {
     namespace = "io.github.zawa356.romlogger"
@@ -24,8 +26,8 @@ android {
         // notification channels + foreground services + java.time without desugaring.
         minSdk = 26
         targetSdk = 35
-        versionCode = productVersionCode + (if (updateTestBuild) 1 else 0)
-        versionName = productVersion + (if (updateTestBuild) "-updatetest" else "")
+        versionCode = productVersionCode + updateTestBuild
+        versionName = productVersion + (if (updateTestBuild > 0) "-updatetest$updateTestBuild" else "")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // S4-B: true only in the fieldTest build type (see below). Standard debug/release
         // never contain the field vehicle path; this flag is informational for UI/tests.
