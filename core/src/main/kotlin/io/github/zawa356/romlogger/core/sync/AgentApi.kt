@@ -12,6 +12,8 @@ interface AgentApi {
     fun claim(req: WireClaimRequest): ApiResult<WireClaimResponse>
     fun report(req: WireReportRequest): ApiResult<WireStatusResult>
     fun reconcile(req: WireReconcileRequest): ApiResult<WireReconcileResponse>
+    /** IF-004: immutable per [snapshotId]; repeating the same content is accepted. */
+    fun putCapabilitySnapshot(snapshotId: String, req: WireCapabilitySnapshotRequest): ApiResult<WireStatusResult>
 
     // Display delivery v1 (S12): independent of the command calls above.
     fun claimDisplay(req: WireDisplayClaimRequest): ApiResult<WireDisplayClaimResponse> =

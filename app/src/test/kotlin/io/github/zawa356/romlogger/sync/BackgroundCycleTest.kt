@@ -1,5 +1,6 @@
 package io.github.zawa356.romlogger.sync
 
+import io.github.zawa356.romlogger.core.capability.CapabilitySyncResult
 import io.github.zawa356.romlogger.core.sync.SyncCycleResult
 import io.github.zawa356.romlogger.core.sync.SyncPhase
 import io.github.zawa356.romlogger.core.sync.SyncRunner
@@ -31,6 +32,20 @@ class BackgroundCycleTest {
         assertEquals(listOf(2, 1, 1, 1, 1), listOf(telemetryRuns, status, reconcile, poll, purge))
         now += 31_000; c.runOnce()
         assertEquals(listOf(3, 2, 1, 2, 1), listOf(telemetryRuns, status, reconcile, poll, purge))
+    }
+
+    @Test fun anUndeliveredCapabilitySnapshotKeepsTheOneTimeWorkerRetrying() {
+        var result = CapabilitySyncResult.RETRY_LATER
+        var throws = false
+        val c = BackgroundCycle(telemetry, clock, statusReport = {}, remoteReconcile = {}, remotePoll = {},
+            capabilitySync = { if (throws) error("db") else result })
+        assertEquals(SyncCycleResult.BACKING_OFF, c.runOnce())
+        for (r in CapabilitySyncResult.entries - CapabilitySyncResult.RETRY_LATER) {
+            result = r
+            assertEquals("$r", SyncCycleResult.NOTHING_TO_DO, c.runOnce())
+        }
+        throws = true
+        assertEquals(SyncCycleResult.NOTHING_TO_DO, c.runOnce())
     }
 
     @Test fun fastRemotePollsEveryTwoSecondsBeforeTelemetry() {

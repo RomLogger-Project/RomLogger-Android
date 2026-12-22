@@ -107,10 +107,19 @@ class AppGraph(context: Context) {
     private val credentials by lazy { ScopedCredentials(settings, keystoreTokens) }
 
     /** Saves a token bound to the currently configured server origin (null URL -> cleared). */
-    fun saveToken(token: String?) = credentials.saveToken(token)
+    fun saveToken(token: String?) { credentials.saveToken(token); requestSync() }
 
     /** Settings change: a token entered for another server is discarded, never forwarded. */
-    fun saveSettings(newSettings: AppSettings) = credentials.saveSettings(newSettings)
+    fun saveSettings(newSettings: AppSettings) { credentials.saveSettings(newSettings); requestSync() }
+
+    /**
+     * S11: the registration or what can be measured has changed; sync soon also when nothing is being
+     * recorded. Only schedules background work: never blocks, never fails the caller.
+     */
+    fun requestSync() {
+        runCatching { io.github.zawa356.romlogger.sync.SyncScheduler.requestAfterChange(appContext) }
+            .onFailure { android.util.Log.w("RomLogger", "sync not scheduled: ${it.javaClass.simpleName}") }
+    }
 
     /** Live connection target: URL + token bound to it + assignment, one consistent snapshot. */
     fun connectionScope(): ConnectionScope? =
@@ -124,7 +133,10 @@ class AppGraph(context: Context) {
             else io.github.zawa356.romlogger.core.enrollment.EnrollmentApi { _, _ ->
                 throw java.io.IOException("Server connection is disabled in the field test build")
             },
-            { c -> credentials.applyEnrollment(c.baseUrl, c.deviceId, c.vehicleId, c.vehicleDisplayName, c.deviceToken) },
+            { c ->
+                credentials.applyEnrollment(c.baseUrl, c.deviceId, c.vehicleId, c.vehicleDisplayName, c.deviceToken)
+                requestSync()
+            },
             isRecording = {
                 session.snapshot.value.loggerState.let {
                     it == io.github.zawa356.romlogger.core.acquisition.LoggerState.LOGGING ||
@@ -418,7 +430,14 @@ class AppGraph(context: Context) {
         StatusReporter(api, { settings.settings.value }, SystemClock, BuildConfig.VERSION_NAME)
     }
 
-    /** Single sync responsibility: telemetry + periodic status + remote command poll. */
+    /** S11: what this device can measure -> Server capability snapshot (product builds; nothing elsewhere). */
+    private val capabilitySync by lazy {
+        io.github.zawa356.romlogger.core.capability.CapabilitySync(sqlDriver, ::connectionScope, apiFactory,
+            view = { registrationKey -> vehicle?.capabilityView(registrationKey) },
+            loggerVersion = BuildConfig.VERSION_NAME, clock = SystemClock, ids = UuidGenerator)
+    }
+
+    /** Single sync responsibility: telemetry + periodic status + remote command poll + capability snapshot. */
     val sync: SyncRunner by lazy {
         BackgroundCycle(engine, SystemClock,
             statusReport = { statusReporter.report(snapshotForCurrentAssignment(), spool.stats()) },
@@ -433,7 +452,8 @@ class AppGraph(context: Context) {
             purgeAcked = {
                 val st = settings.settings.value
                 spool.purgeAcked(st.ackedRetentionDays * 86_400_000L, st.maxAckedBytes)
-            })
+            },
+            capabilitySync = { capabilitySync.runOnce() })
     }
 
     /**

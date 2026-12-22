@@ -507,6 +507,26 @@ jobs:
             release-update-out || rc=$?
           cat release-update-out/summary.md >> "$GITHUB_STEP_SUMMARY" || true
           exit $rc
+      # S11-A: the ordinary app route against a real, disposable Server on this runner (public repo, pinned
+      # commit; throwaway DB, CA and pairing code). No capability snapshot is registered by the test.
+      - name: Check out RomRaiderServer (isolated Server for the capability E2E)
+        if: ${{ !cancelled() && steps.boot.outputs.ok == 'true' }}
+        uses: actions/checkout@v4
+        with:
+          repository: zawa356/RomRaiderServer
+          ref: 035fa7a195e34392ecb4617ebdb782782879b0e9
+          path: romraider-server
+          persist-credentials: false
+      - name: Capability sync to AI measurement change (daily app, real isolated Server)
+        if: ${{ !cancelled() && steps.boot.outputs.ok == 'true' }}
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          sudo systemctl start postgresql.service
+          rc=0
+          LIVE_SERVER_REPO="$PWD/romraider-server" LIVE_SERVER_SHA=HEAD \
+            bash docs/testing/scripts/adb-capability-e2e.sh "$(ls daily-apk/*.apk | head -1)" capability-e2e-out || rc=$?
+          cat capability-e2e-out/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+          exit $rc
       - name: Upload release smoke results (synthetic screenshots and logs)
         if: always() && steps.kvm.outputs.available == 'true'
         uses: actions/upload-artifact@v4
@@ -524,6 +544,7 @@ jobs:
           name: daily-emulator-smoke-api${{ env.API }}-${{ github.sha }}
           path: |
             daily-smoke-out/
+            capability-e2e-out/
             emulator.log
           if-no-files-found: ignore
           retention-days: 14
