@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.StateFlow
  * product candidate, supplied by a build variant through [io.github.zawa356.romlogger.variant.VariantModules].
  *
  * Standard debug/release and the #63 fieldTest build return null: their normal UI then hides
- * every vehicle section (never shows a function that does not exist). Only the `daily` build
+ * every vehicle section (never shows a function that does not exist). Only the release build
  * type implements it (app/src/product). Nothing here sends anything by itself: [ecuBindings]
  * only builds sources that the session starts.
  */
@@ -49,6 +49,9 @@ interface VehicleFeature {
 
     /** OPENPORT = real adapter (MEASURED); SYNTHETIC_SSM = in-process synthetic SSM ECU (SYNTHETIC). */
     fun setSourceMode(mode: VehicleSourceMode)
+
+    /** Debug mode (persisted, default OFF). Every change puts the source back to OPENPORT; refused during a run. */
+    fun setDebugMode(enabled: Boolean) {}
 
     fun onUsbDetached()
 
@@ -145,6 +148,8 @@ data class DefinitionUi(
 
 data class VehicleUi(
     val mode: VehicleSourceMode = VehicleSourceMode.OPENPORT,
+    /** Owner's debug switch (default OFF): only then the synthetic source and definition are offered and used. */
+    val debugMode: Boolean = false,
     /** Adapter identification line, e.g. "OpenPort 2.0 / FW 1.17 / 12.6 V", or a reason. */
     val adapterLine: String = "未確認",
     val adapterOk: Boolean = false,

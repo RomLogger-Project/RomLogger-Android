@@ -10,14 +10,14 @@
 # through the Server's own CLI and measurement functions. The run is fed by the app's in-process
 # synthetic ECU. No vehicle, production Server or stored secret.
 #
-# Usage: adb-capability-e2e.sh <apk> <out_dir>      (SMOKE_PKG as in adb-daily-smoke.sh)
+# Usage: adb-capability-e2e.sh <apk> <out_dir>
 #   env: LIVE_SERVER_REPO (required), LIVE_SERVER_SHA, LIVE_VENV, LIVE_PG_PORT: see live-server-up.sh
 #   ANDROID_SERIAL  optional; anything but an emulator is refused (this uninstalls the app)
 # Result: <out_dir>/results.tsv and summary.md; exit 1 when a step FAILed.
 set -u
 APK=${1:?apk}
 OUT=${2:?out dir}
-PKG=${SMOKE_PKG:-io.github.zawa356.romlogger.daily}
+PKG=io.github.zawa356.romlogger
 ACT=$PKG/io.github.zawa356.romlogger.MainActivity
 HERE=$(cd "$(dirname "$0")" && pwd)
 PORT=8443
@@ -96,6 +96,7 @@ launch 40 || abort launch "meter not shown"
 
 # --- 1. definition, pairing: the app reports what it can measure without a run -------------------
 { tap_text exact "設定" 15 && wait_for prefix "← メーター" 10 >/dev/null; } || abort open_settings "settings not shown"
+set_debug_mode true || abort debug_mode "debug mode not switched on"
 tap_slow exact "合成SSM（試験用・合成データ）" || abort source_mode "合成SSM option not found"
 tap_slow exact "合成デモ定義を読込（合成）" || abort definition "合成デモ定義 button not found"
 sleep 4

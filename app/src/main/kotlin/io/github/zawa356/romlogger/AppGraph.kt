@@ -149,7 +149,7 @@ class AppGraph(context: Context) {
         )
     }
     /**
-     * S6: read-only ECU path of the daily product candidate (build type `daily` only); null in
+     * S6: read-only ECU path of the daily product candidate (build type `release` only); null in
      * standard debug/release and fieldTest, where the normal UI shows no vehicle section.
      */
     val vehicle: io.github.zawa356.romlogger.vehicle.VehicleFeature? by lazy {

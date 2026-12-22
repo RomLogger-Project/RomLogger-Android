@@ -106,6 +106,7 @@ launch 40 || abort launch_v1 "meter not shown"
 record install_v1 PASS "$(basename "$V1") versionCode=$C1, meter shown"
 
 open_settings || abort open_settings "settings not shown"
+set_debug_mode true || abort debug_mode "debug mode not switched on"
 tap_slow exact "合成SSM（試験用・合成データ）" || abort source_mode "合成SSM option not found"
 tap_slow exact "合成デモ定義を読込（合成）" || abort definition "合成デモ定義 button not found"
 sleep 4

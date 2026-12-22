@@ -21,17 +21,6 @@ install_throwaway_ca() {
   sh_adb ls /system/etc/security/cacerts | grep -q "^$ca" || abort system_ca "throwaway CA not in the system store: $(tail -1 "$OUT/ca-install.txt")"
 }
 
-slow_find() { # slow_find <mode> <text>: from the top, small steps that cannot fling past a row
-  local i pos wh w h
-  scroll_top
-  for i in $(seq 0 60); do
-    if dump_ui && pos=$(find_node "$1" "$2"); then echo "$pos"; return 0; fi
-    wh=$(screen_box); w=${wh% *}; h=${wh#* }
-    adb shell input swipe $((w / 2)) $((h * 3 / 4)) $((w / 2)) $((h / 2)) 900
-    sleep 1
-  done
-  return 1
-}
 # The on-screen keyboard is not in the uiautomator dump, so taps on fields behind it would type keys.
 # Android re-enables a default keyboard when all are disabled, so close it after each entry instead.
 hide_keyboard() {
@@ -43,4 +32,3 @@ hide_keyboard() {
   return 1
 }
 type_text() { sleep 1; adb shell input text "$1"; sleep 1; hide_keyboard; }
-tap_slow() { local pos; pos=$(slow_find "$1" "$2") || return 1; adb shell input tap $pos; sleep 1; }

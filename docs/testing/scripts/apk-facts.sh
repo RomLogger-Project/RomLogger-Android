@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # S4-A4: facts and policy checks for one CI-built APK (no device, no network).
 #
-# Usage: apk-facts.sh <apk> <variant: debug|release|baseline|field|daily> <out_dir>
+# Usage: apk-facts.sh <apk> <variant: debug|release|baseline|field> <out_dir>
 #   GITHUB_SHA / FACTS_HEAD  head recorded in the output (default: git rev-parse HEAD)
 #   ANDROID_HOME             SDK with build-tools (aapt2, apksigner)
 #
@@ -23,10 +23,6 @@
 #               OpenPortProbeActivity, no USB_DEVICE_ATTACHED filter (FIELD_STAGE=pre-b1 only
 #               notes it: before the B1 field manifest the main manifest is used).
 #               Class-level separation is checked by check-field-apk.sh.
-#   daily     : S6 daily product candidate. Package io.github.zawa356.romlogger.daily, versionName
-#               *-daily, signed with the AGP debug key, no debug-overrides / user CAs (daily does
-#               not use src/debug), no OpenPortProbeActivity. USB attach filter allowed (auto-start
-#               is a user setting, default OFF in daily).
 # It reads the APK only; the vehicle send gate is checked at source level by
 # check-vehicle-gate.sh (the APK facts include that result when it ran first).
 set -u
@@ -134,14 +130,6 @@ case "$VARIANT" in
     else
       case "$sign_kind" in unsigned|throwaway*) ;; *) fail "release APK in CI must be unsigned or throwaway-signed (got: $sign_kind)";; esac
     fi
-    ;;
-  daily)
-    [ "$pkg" = io.github.zawa356.romlogger.daily ] || fail "daily APK package must be io.github.zawa356.romlogger.daily (got: $pkg)"
-    case "$vname" in *-daily) ;; *) fail "daily APK versionName must end with -daily (got: $vname)";; esac
-    case "$sign_kind" in debug*) ;; *) fail "daily APK must be signed with the debug key (got: $sign_kind)";; esac
-    [ "$nsc_debug_overrides" = false ] || fail "daily APK network config contains debug-overrides"
-    [ "$nsc_user_ca" = false ] || fail "daily APK trusts user CAs"
-    [ "$probe" = false ] || fail "daily APK contains the debug-only OpenPortProbeActivity"
     ;;
   field)
     [ "$pkg" = io.github.zawa356.romlogger.fieldtest ] || fail "field APK package must be io.github.zawa356.romlogger.fieldtest (got: $pkg)"

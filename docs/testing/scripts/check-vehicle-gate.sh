@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # S4-A4: light source-level check that app/src/main has no path to a real vehicle. S7: the vehicle
-# path of the product (release, daily) is src/product and is checked by check-field-gate.sh.
+# path of the product (release) is src/product and is checked by check-field-gate.sh.
 # Not a proof; the S4-A1 unit tests are the primary evidence. This only catches obvious
 # regressions in CI and prints one line for the APK facts.
 #
@@ -68,4 +68,4 @@ if [ ${#fails[@]} -gt 0 ]; then
   echo "vehicle_send_gate=FAIL"
   exit 1
 fi
-echo "vehicle_send_gate=no adapter path in app/src/main (release/daily vehicle path: src/product); gate constant: $gate"
+echo "vehicle_send_gate=no adapter path in app/src/main (release vehicle path: src/product); gate constant: $gate"

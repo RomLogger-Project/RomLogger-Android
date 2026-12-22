@@ -243,6 +243,7 @@ fun SettingsScreen(
             UsbStatusLine(runtime)
             sync?.lastError?.let { Text("同期の最終エラー: $it", color = MeterColors.Dim) }
             DeviceSensorSection(runtime, runtimeCallbacks)
+            if (vehicle != null) DebugModeSection(vehicle, logging, vehicleCallbacks)
             if (runtime.remoteTestAvailable || runtime.remotePermissionAvailable) UnknownRemoteAckButton(runtimeCallbacks)
         }
     }
