@@ -31,7 +31,8 @@
 | S7 以降の debug 版 | `io.github.zawa356.romlogger.debug` | 共存できる |
 
 1. 旧アプリで記録を止め、ネットワークにつなぎ、設定の「未送信: 0件」を確認する。
-2. 「隔離」が 0 件でない、または未送信が減らない場合は、消さずに残す（アプリ内に書き出し機能はない）。S6 以前の debug 版でこの状態なら、正式版の導入を待つ。
+   **「未送信」に含まれない記録がある。** 位置送信 OFF（`.daily` の既定）で記録した位置は端末内だけに保存され、後で ON にしても送信されない。旧アプリを消すと失われる。残したい場合は旧アプリを消さない。
+2. 「隔離」が 0 件でない、または未送信が減らない場合は、消さずに残す（アプリ内に書き出し機能はない）。S6 以前の debug 版でこの状態、または残したい位置記録がある場合は、正式版の導入を待つ。
 3. `.daily`・`.fieldtest` は残したまま正式版を入れて動作を確認し、その後に旧アプリを消す。両方入っている間は、OpenPort を挿したときの起動アプリに正式版を選ぶ。2つのアプリで同時に記録しない。
 4. S6 以前の debug 版は、0 件を確認してからアンインストールし、正式版を入れる。
 5. 正式版は新しい端末として登録する。旧アプリの登録は Server の管理者操作で失効させる。
@@ -47,19 +48,27 @@
 
 初回だけ、先に [signing-key.md](signing-key.md) のバックアップと下の「初回設定」を済ませる。
 
-1. 対象の変更が main に統合され、main の `android` workflow が成功していることを確認する。
+1. 対象の変更が main に統合され、main の `android` workflow が成功していることを確認する。`daily-emulator-smoke` の Summary で「Release in-place update」が NOT RUN でなく、FAIL 0 件であることも見る（エミュレーターが起動しないと、試験なしでも緑になる）。
 2. `docs/release/notes/vX.Y.Z.md` を main に用意する。
 3. main のそのコミットにタグを付ける: `git tag vX.Y.Z <sha> && git push origin vX.Y.Z`。
 4. Actions > **release** > Run workflow（branch: main、tag: `vX.Y.Z`）。
-5. `build` の成功後、`sign` が承認待ちになる。`build` の SHA と版を確認して承認する。
+5. `build` の成功後、`sign` が承認待ちになる。`build` の SHA・版・versionCode と、そのコミットの `release.yml`・`scripts/release/` がレビュー済みの内容であることを確認して承認する。
 6. Releases に**下書き**ができる。APK・`.sha256`・facts を確認し、実機受入に使う。
-7. 受入に合格したら、同じ下書きを Publish する。別の APK に差し替えない。やり直すときは下書きを消し、versionCode を上げた新しいコミットで行う。
+7. 受入に合格したら、同じ下書きを Publish する。別の APK に差し替えない。
+   - **Publish 前のやり直し:** 下書きとタグの両方を消し（`git push origin :vX.Y.Z`）、`productVersionCode` を上げた変更を main に統合して、手順 3 からやり直す。古いタグのまま再実行しない（同じ versionCode の別 APK ができる）。
+   - **Publish 後:** タグも APK も変えない。次の版を出す。
 
-workflow は次のどれかで止まる: main 以外からの起動、main に無いタグ、main の CI 未成功、版とタグの不一致、`android-release` の保護不足、証明書の不一致、同じタグの Release が既にある。
+workflow は次のどれかで止まる: main 以外からの起動、main に無いタグ、main の CI 未成功、main の保護不足、版とタグの不一致、`android-release` の保護不足、証明書の不一致、同じタグの Release が既にある。
 
 ### 初回設定（1回だけ）
 
-GitHub の Settings > Environments で **`android-release`** を作り、次を設定する。
+**先に main を保護する**（Settings > Rules > Rulesets > New branch ruleset、Enforcement: Active、対象: Default branch）。保護がないと、書き込み権のあるトークンがレビューなしで workflow を書き換え、鍵を取り出せる。
+
+- Restrict deletions、Block force pushes を ON。
+- Require a pull request before merging を ON、Required approvals は **0**（1 以上だと一人では統合できない）。
+- Bypass list は空にする。
+
+次に、Settings > Environments で **`android-release`** を作り、次を設定する。
 
 - Required reviewers: オーナー自身。**Prevent self-review は OFF**（ON だと一人では承認できない）。
 - Deployment branches and tags: Selected branches and tags で `main` だけ。

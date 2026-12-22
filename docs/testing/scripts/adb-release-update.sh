@@ -175,13 +175,29 @@ for s in v2_installed v2_opened; do
   check "unacked_$s" same "$(cmp -s "$WORK/v1/pending.txt" "$WORK/$s/pending.txt" && echo same || echo different)" "$P1 un-ACKed records, $s has $(n_lines "$WORK/$s/pending.txt")"
   check "definition_$s" same "$([ -s "$WORK/v1/definitions.txt" ] && cmp -s "$WORK/v1/definitions.txt" "$WORK/$s/definitions.txt" && echo same || echo different)" "definition files byte-identical"
 done
+# After v2 has run: every preference v1 had is still there with the same value.
+check settings_v2_opened "" "$(python3 - "$WORK/v1/shared_prefs" "$WORK/v2_opened/shared_prefs" <<'PY'
+import pathlib, sys, xml.etree.ElementTree as ET
+def load(d):
+    out = {}
+    for f in pathlib.Path(d).glob("*.xml"):
+        for n in ET.parse(f).getroot():
+            out[f"{f.name}:{n.get('name')}"] = (n.tag, n.get("value"), n.text)
+    return out
+old, new = map(load, sys.argv[1:3])
+if not old:
+    print("no preferences read")
+print(" ".join(sorted(k for k in old if new.get(k) != old[k])))
+PY
+)" "preferences changed or lost after v2 ran"
 check settings_kept same "$(diff -r "$WORK/v1/shared_prefs" "$WORK/v2_installed/shared_prefs" >/dev/null && echo same || echo different)" "all preference files unchanged by the update"
 
 # --- 4. delivery after the update with the token stored before it ---------------------------------
 echo ack > "$WORK/mode"
 launch 40 || abort launch_deliver "meter not shown"
 missing=$P1
-for _ in $(seq 1 60); do
+# WorkManager may be up to 8 min into its backoff after the refused batches.
+for _ in $(seq 1 120); do
   missing=$(python3 - "$WORK/server.json" "$WORK/v1/pending.txt" <<'PY'
 import json, sys
 acked = set(json.load(open(sys.argv[1]))["acked_records"])

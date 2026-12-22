@@ -18,8 +18,7 @@ RomLogger のAndroid車載クライアント用リポジトリ。車両の読み
 | fieldTest | `….fieldtest` | S4-B の初回停車試験用。同上 |
 | debug | `….debug` | 開発用。実車の経路なし |
 
-- Sprint 1〜5: main 統合済み（模擬入力、Server 結合、端末ペアリング、遠隔計測変更）。
-- Sprint 4-B（実車試験 APK、#63）・Sprint 6（日常利用候補、#65）: レビュー中。台帳 [S4-B](docs/progress/S4B-preflight.md)・[S6](docs/progress/S6.md)。
+- Sprint 1〜6: main 統合済み（Server 結合、端末ペアリング、遠隔計測変更、実車試験 APK #63、日常利用候補 #65）。台帳 [S4-B](docs/progress/S4B-preflight.md)・[S6](docs/progress/S6.md)。
 - Sprint 7（正式 release・固定署名・配布準備、#67）: 進行中。台帳 [S7](docs/progress/S7.md)。
 - 実車・X10 での受入は未実施。オーナーの明示指示と立会いが前提。
 

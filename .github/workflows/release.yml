@@ -56,6 +56,12 @@ jobs:
           git merge-base --is-ancestor "$sha" "$GITHUB_SHA" || fail "$TAG ($sha) is not on main"
           ok=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/android.yml/runs?branch=main&event=push&status=success&head_sha=$sha" --jq .total_count)
           [ "$ok" -gt 0 ] || fail "no successful android run on main for $sha"
+          # Without a pull request rule anybody with a write token could change this workflow on main.
+          # Only catches a missing setup; the rule itself is the protection (docs/release/README.md).
+          rules=$(gh api "repos/$GITHUB_REPOSITORY/rules/branches/main" --jq '[.[].type] | join(" ")')
+          for r in pull_request non_fast_forward deletion; do
+            grep -qw "$r" <<< "$rules" || fail "main has no active ruleset with $r"
+          done
           # GitHub creates a missing environment silently and without protection.
           env=$(gh api "repos/$GITHUB_REPOSITORY/environments/android-release") || fail "environment android-release does not exist"
           echo "$env" | jq -e 'any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length > 0))' > /dev/null \
@@ -159,6 +165,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          # The approval can come much later: the tag must still be the commit that was built.
+          tagged=$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/$TAG" "refs/tags/$TAG^{}" | tail -1 | cut -f1)
+          [ "$tagged" = "$SHA" ] || { echo "::error::$TAG now points to $tagged, built $SHA"; exit 1; }
           # Never replace an existing release or draft: delete a wrong draft by hand first.
           existing=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
           if grep -qxF "$TAG" <<< "$existing"; then echo "::error::a release or draft for $TAG already exists"; exit 1; fi
