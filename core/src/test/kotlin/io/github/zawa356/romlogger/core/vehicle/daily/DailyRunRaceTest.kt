@@ -152,9 +152,11 @@ class DailyRunRaceTest {
         val r1 = Run()
         seq.requestStart(r1.callbacks()) { }
         waitUntil(what = "run 1 reading") { r1.ssm?.state?.value?.status == SourceStatus.RUNNING }
-        seq.requestStop { _, started -> r1.end(started) }
-        // A start while the stop is still queued is refused (never overlaps the stop).
+        val stopping = CountDownLatch(1)
+        seq.requestStop { _, started -> stopping.await(5, TimeUnit.SECONDS); r1.end(started) }
+        // A start while the stop is still in progress is refused (never overlaps the stop).
         assertIs<RunSequencer.StartDecision.Busy>(seq.requestStart(Run().callbacks()) { })
+        stopping.countDown()
         assertTrue(seq.awaitIdle())
         waitUntil(what = "run 1 closed") { openNow.get() == 0 }
         val r2 = Run()
