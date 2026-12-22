@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
@@ -242,5 +243,46 @@ class DailyRunRaceTest {
         assertTrue(r.events.isEmpty(), "nothing started")
         assertEquals(0, usbOpens.get())
         short.endMaintenance()
+    }
+
+    // ---- S8-C (#66 item 1): attempts to break the exclusion --------------------------------
+
+    /** A stop while the start waits for an adapter check ends the start at once and never reports a refusal. */
+    @Test fun stopWhileTheStartWaitsForAnAdapterCheckEndsItAtOnce() {
+        assertTrue(seq.tryBeginMaintenance())
+        val r = Run()
+        val refused = AtomicInteger()
+        seq.requestStart(r.callbacks()) { refused.incrementAndGet() }
+        val t0 = System.nanoTime()
+        assertTrue(seq.requestStop { _, started -> r.end(started) })
+        assertTrue(seq.awaitIdle())
+        val ms = (System.nanoTime() - t0) / 1_000_000
+        assertTrue(ms < 1_500, "the stop does not wait for the check ($ms ms, bound 3000)")
+        assertEquals(0, refused.get(), "stopped by the user, not refused")
+        assertEquals(listOf("cancelled", "ended:false"), r.events.toList())
+        assertEquals(RunSequencer.Phase.IDLE, seq.currentPhase)
+        assertEquals(0, usbOpens.get())
+        seq.endMaintenance()
+        assertTrue(adapterCheck(), "the check's own exclusion is still consistent")
+    }
+
+    /** The adapter is unplugged during the check: both exclusions are released and a later run opens normally. */
+    @Test fun detachDuringAnAdapterCheckReleasesTheExclusion() {
+        assertTrue(seq.tryBeginMaintenance())
+        val release = assertNotNull(access.tryAcquireAdapter())
+        try {
+            val s = OpenPortSession(openUsb(), SystemClock)
+            devices.last().unplug()
+            access.endRun() // onUsbDetached
+            try { assertFailsWith<Exception> { s.identify() } } finally { s.close() }
+        } finally { release(); seq.endMaintenance() }
+        assertEquals(0, openNow.get())
+        val r = Run()
+        assertIs<RunSequencer.StartDecision.Accepted>(seq.requestStart(r.callbacks()) { })
+        waitUntil(what = "reading") { r.ssm?.state?.value?.status == SourceStatus.RUNNING }
+        seq.requestStop { _, started -> r.end(started) }
+        assertTrue(seq.awaitIdle())
+        waitUntil(what = "closed") { openNow.get() == 0 }
+        assertEquals(1, maxOpen.get())
     }
 }
