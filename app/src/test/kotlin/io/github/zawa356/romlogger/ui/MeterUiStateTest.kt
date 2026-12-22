@@ -10,6 +10,7 @@ import io.github.zawa356.romlogger.core.config.display.Freshness
 import io.github.zawa356.romlogger.core.model.ChannelKind
 import io.github.zawa356.romlogger.core.model.ParamValue
 import io.github.zawa356.romlogger.core.model.Provenance
+import io.github.zawa356.romlogger.core.remote.MeasurementChip
 import io.github.zawa356.romlogger.core.spool.SpoolStats
 import io.github.zawa356.romlogger.core.sync.SyncPhase
 import io.github.zawa356.romlogger.core.sync.SyncStatus
@@ -68,6 +69,22 @@ class MeterUiStateTest {
             backgroundScope, MutableStateFlow(MeterUiStateBuilder.emptySnapshot()), MutableStateFlow(preset), clock = { 0L },
         )
         assertEquals("standard", holder.uiState.first().presetId)
+    }
+
+    /** The app wires these inputs as polled flows, which run only while they are collected. */
+    @Test fun holderKeepsThePolledInputsRunning() = runTest {
+        val holder = MeterStateHolder(
+            backgroundScope, MutableStateFlow(MeterUiStateBuilder.emptySnapshot()), MutableStateFlow(preset),
+            spoolStats = pollingStateFlow(backgroundScope, 20) { SpoolStats(12, 1000, 3, 0, 0, null) },
+            measurement = pollingStateFlow(backgroundScope, 20) { listOf(MeasurementChip("表示変更を保留中（停車後に反映）", false)) },
+            profileName = pollingStateFlow(backgroundScope, 20) { "標準" },
+            runStartedAtMs = pollingStateFlow(backgroundScope, 20) { 1L },
+            periodMs = 20,
+        )
+        val s = holder.uiState.first { it.measurement.isNotEmpty() && it.sync.pendingRecords != null && it.profileName != null }
+        assertEquals("表示変更を保留中（停車後に反映）", s.measurement.single().text)
+        assertEquals(12L, s.sync.pendingRecords)
+        assertEquals("標準", s.profileName)
     }
 
     @Test fun cautionsAndLastAckAgeAreShown() {
