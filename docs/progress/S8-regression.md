@@ -11,7 +11,7 @@ branch `task/s8-c-regression`（基点 `ffb0cad`）。合成データのみ。�
 | 1 | アダプター確認と記録開始の競合（USB 2 本） | 解消済み。副次の不具合 1 件を再現・修正 | 保守枠 Seq:158、開始側の待機 Seq:107、共通の 1 リンク semaphore Acc:255、確認側 Feat:308-339。試験 `DailyRunRaceTest`: `adapterCheckIsRefusedWhileARunIsStartingOrRecording`、`aStartDuringAnAdapterCheckWaitsAndTwoUsbOpensNeverOverlap`、`aStartIsRefusedWhenTheMaintenanceDoesNotEnd`、追加 `detachDuringAnAdapterCheckReleasesTheExclusion` | 修正 F1 |
 | 2 | 遠隔切替の「適用」と新リンク open の前後（成功判定） | 主問題（VERIFIED の早出し）は解消済み。周辺の取り違え 5 件を再現・修正 | `EcuLinkReadiness.kt`:57 は「値を見た」かつ「spool へ保存済み」だけを成功にする。試験 `DailySyntheticE2ETest`: `switchIsVerifiedOnlyAfterTheNewLinkDeliveredAnEcuValue`、`verifiedWaitsForTheWriterToStoreTheFirstNewValue`、`failedSpoolWriteOfTheFirstNewValueIsNeverVerified`、`newLinkInitFailureIsReportedFailed` ほか | 修正 F2〜F6、契約事項 K1〜K3 |
 | 3 | ECU 接続後に読めない項目の理由が一律 `not_in_ecu_definition` | 未解消（再現） | `SsmEcuSource.kt`:181。`OfflineDiagnosisScenarioTest.itemNotDefinedForTheConnectedEcuIsRecordedAsMissing` が現状を固定 | 変更なし。理由コードの追加は記録・Server に見える語彙の変更（K4）。UI は `onRebound` で区別済み |
-| 4 | 前 run の遅延 `onRunEnded()` が次 run の認可を失効 | 認可については解消済み。サービス終了側に類似の競合あり（コード） | Acc:243、Feat:405-409。世代なし `onRunEnded()` の製品からの呼出しは 0 件（Svc:103/113/121/179 はすべて世代付き）。試験 `DailyRunRaceTest.lateEndOfThePreviousRunNeverRevokesTheNextRun` | 残課題 R2 |
+| 4 | 前 run の遅延 `onRunEnded()` が次 run の認可を失効 | 認可については解消済み。サービス終了側に類似の競合あり（コード） | Acc:243、Feat:405-409。世代なし `onRunEnded()` の製品からの呼出しは 0 件（Svc:103/113/121/179 はすべて世代付き）。試験 `DailyRunRaceTest.lateEndOfThePreviousRunNeverRevokesTheNextRun` | R2（統合時に修正） |
 | 5 | GNSS/IMU のみの遠隔プラン後に記録中でも定義変更可 | 解消済み | 適用前に拒否（`DailySyntheticE2ETest.sensorOnlyPlanIsRefusedOnDailyAndAnEcuPlanStillWorksAfterwards`）、定義・取得元は run 状態でロック（Feat:274・295・382） | なし |
 | 6 | ERROR 直後に「再接続 n/3」へ戻る文言 | 未解消（コード） | `SsmEcuSource.kt`:166・204 で ERROR の後、待機して CONNECTING に戻る。Feat の表示はそれをそのまま出す | P3。表示は担当 A の範囲 |
 | 7 | daily は使い捨て鍵で上書き更新不可 | 対象外 | S7 #67 の正式署名で扱う | なし |
@@ -49,7 +49,7 @@ Server へ送る項目・状態は変えていない。`result_reason`（自由�
 - **K3** 失敗後の ECU 再開は記録の停止→開始が必要（安全側の仕様）。
 - **K4** 欠測理由コードの細分（#66-3）。
 
-## 残課題（コード確認のみ、未修正）
+## app 側の課題（C 担当の報告時点の記述。R1〜R3 は統合時に `551f524` で修正、R4 は P3 として残す）
 
 - **R1（P1 候補）** 記録の書込失敗で logger が ERROR になっても `RunSequencer` は RUNNING のまま。画面のボタンは「開始」になる（`MeterScreen.kt`:55）が、押しても Busy として無言で無視され（Svc:126）、アダプター確認・定義変更も「記録中」で拒否され続ける。抜け道は通知の「停止」かアプリの終了だけ。データは失われない。案: Svc の `g.session.start(...)` の後で、この世代の間だけ `session.snapshot` の ERROR を待ち、`requestStop { gen, _ -> endSession(gen); requestSyncAfterStop(); leaveForegroundLater() }` を呼ぶ。`session.stop()` は ERROR 表示を残す（`SessionManager.stop`）。
 - **R2（P2）** `leaveForegroundLater()`（Svc:130）は世代を見ずに `stopSelf()` する。main thread に積まれた後で次の開始が受理されると、`onDestroy`→`requestStop` で次の run が止まり得る（狭い窓、停止する方向）。案: 世代を渡し、main 上で `currentGeneration` が一致するときだけ実行する。
@@ -84,3 +84,7 @@ Server へ送る項目・状態は変えていない。`result_reason`（自由�
 - 追加試験は修正前に 7 件 FAIL、修正後 PASS。シナリオと競合試験は 4 回連続で PASS。
 - `:core:test` 全体（変更後、`--rerun`）: 502 件、失敗 0、skip 7（live 環境なし）。
 - `:app`: コンパイル・試験とも NOT RUN（Android SDK なし）。
+
+## 統合後に見つかった不具合
+
+- **F7** 通信断のあと、Server のホスト名に「到達できるアドレス」と「到達できないアドレス」（例: IPv4 と、つながらない IPv6）があると、以後の送信が到達できない側だけを試し続け、アプリを再起動するまで同期が止まる。記録は端末に残る。`OkHttpAgentApi` が接続失敗時に次のアドレスへ進めない設定だったため。GitHub の runner（localhost = 127.0.0.1 + ::1）で `OfflineDiagnosisScenarioTest` が 2 回時間切れになって判明した。次のアドレスへ進むようにし、送信を始めた要求は OkHttp に再送させない（one-shot body）。試験 `AgentApiAddressFallbackTest`（修正前 FAIL、修正後 PASS）。端末登録（`EnrollmentApi`）は 1 回限りのコードを扱うため変更していない。
