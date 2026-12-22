@@ -99,7 +99,8 @@ fun UsbAutoStartSection(ui: RuntimeUi, callbacks: RuntimeCallbacks, showStatus: 
         Text(
             "アダプター接続とUSB許可で記録を開始し、自動開始した記録はアダプターが外れて" +
                 "${UsbAutoStartController.DEFAULT_DETACH_GRACE_MS / 1000}秒以内に戻らなければ停止します。" +
-                "手動で開始した記録は止めません。",
+                "手動で開始した記録は止めません。自動開始した記録は、エンジン始動前など ECU が応答しない間も最長約30分待って読み取りを始めます。" +
+                "停止ボタンで止めたときは、アダプターが${UsbAutoStartController.DEFAULT_DETACH_GRACE_MS / 1000}秒以上外れてから再び接続されるまで自動開始しません。",
             color = MeterColors.Dim, fontSize = 13.sp,
         )
         if (showStatus) UsbStatusLine(ui)

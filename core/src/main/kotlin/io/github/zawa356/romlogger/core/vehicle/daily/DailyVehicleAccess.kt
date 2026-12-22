@@ -43,6 +43,18 @@ object DailyVehicleLimits {
     /** A link that stayed open at least this long resets the consecutive reconnect count. */
     const val STABLE_LINK_MS = 60_000L
 
+    /**
+     * S10: standby of an automatically started run (USB attach / process restart). The adapter is often
+     * attached before the ECU has power (ACC on, engine not started yet) and may stay attached while the
+     * engine is off. After the quick reconnects the link is tried again at this slow pace, at most
+     * [MAX_STANDBY_RETRIES] times (about 30 min) until a link was stable again. Manual runs: no standby.
+     */
+    const val STANDBY_RETRY_MS = 30_000L
+    const val MAX_STANDBY_RETRIES = 60
+
+    /** S10: pace of looking for a detached adapter in the USB device list (nothing is opened or sent). */
+    const val ADAPTER_ABSENT_POLL_MS = 2_000L
+
     /** Remote switch hand-over: the new link waits at most this long for the old one to close. */
     const val LINK_HANDOVER_MS = FieldVehicleLimits.LINK_HANDOVER_MS
 }
@@ -105,6 +117,7 @@ class DailyRunAuthorization internal constructor(
     private val generations = AtomicLong(0)
     private var consecutive = 0
     private var total = 0
+    private var standbyRetries = 0
     private var lastLinkOpenMs: Long? = null
     private var lastLinkDurationMs: Long = 0
     /** Firmware of the adapter seen at the run's first open; later opens must match it. */
@@ -116,6 +129,33 @@ class DailyRunAuthorization internal constructor(
     /** Reconnects used in this run (UI "再接続 n/3"). */
     @get:Synchronized val consecutiveReconnects: Int get() = consecutive
     @get:Synchronized val totalReconnects: Int get() = total
+
+    /** S10: started without the owner's tap (allowed by the auto-start switch): may stand by for the ECU. */
+    val automatic: Boolean get() = trigger != RunStartTrigger.MANUAL
+
+    /** S10: the quick reconnects are used up and the run is waiting for the ECU at the slow pace. */
+    @get:Synchronized val standingBy: Boolean get() = !revoked && standbyRetries > 0
+
+    /** S10: whether another reconnect would still be allowed now. */
+    @get:Synchronized val mayReconnect: Boolean
+        get() = !revoked && (lastLinkDurationMs >= stableLinkMs || quickLeft() || standbyLeft())
+
+    private fun quickLeft() = consecutive < maxConsecutive && total < maxPerRun
+    private fun standbyLeft() = automatic && standbyRetries < DailyVehicleLimits.MAX_STANDBY_RETRIES
+
+    /** A link that stayed open long enough gives the consecutive and standby budgets back. */
+    private fun settleLastLink() {
+        if (lastLinkDurationMs >= stableLinkMs) { consecutive = 0; standbyRetries = 0 }
+        lastLinkDurationMs = 0
+    }
+
+    /** S10: wait before the next [claimReconnect] of an automatic run. */
+    @Synchronized
+    internal fun nextReconnectDelayMs(): Long {
+        settleLastLink()
+        val quick = DailyVehicleLimits.RECONNECT_BACKOFF_MS
+        return if (quickLeft()) quick[minOf(consecutive, quick.size - 1)] else DailyVehicleLimits.STANDBY_RETRY_MS
+    }
 
     fun revoke() { revoked = true }
 
@@ -138,6 +178,7 @@ class DailyRunAuthorization internal constructor(
         if (!ticket.use()) return "switch ticket already used"
         activeGeneration = generation
         consecutive = 0
+        standbyRetries = 0
         return null
     }
 
@@ -145,8 +186,11 @@ class DailyRunAuthorization internal constructor(
     internal fun claimReconnect(generation: Long): String? {
         if (revoked) return "vehicle authorization revoked (stop/detach/run end)"
         if (generation != activeGeneration) return "link replaced by a remote switch; old link not reopened"
-        if (lastLinkDurationMs >= stableLinkMs) consecutive = 0
-        lastLinkDurationMs = 0
+        settleLastLink()
+        if (!quickLeft() && standbyLeft()) {
+            standbyRetries++
+            return null
+        }
         if (consecutive >= maxConsecutive) return "reconnect limit reached ($maxConsecutive in a row)"
         if (total >= maxPerRun) return "reconnect limit reached ($maxPerRun per run)"
         consecutive++
@@ -273,6 +317,10 @@ class DailyVehicleAccess(
  * (revoked, budget spent, replaced link), hand-over timeout, firmware, pin 16. Transient
  * failures (USB open, timeouts) are plain [IOException]s: the source retries with back-off,
  * each retry consuming the run's reconnect budget.
+ *
+ * S10, automatic runs only: pin 16 below the window is transient (cranking dips below 11 V just when
+ * the head unit wakes up). The channel still opens only with pin 16 inside the window; every open
+ * reads it again. While [adapterPresent] is false nothing is opened and no budget is used.
  */
 class DailyVehicleTransportFactory(
     private val authorization: DailyRunAuthorization,
@@ -281,6 +329,7 @@ class DailyVehicleTransportFactory(
     /** Null for the run's first link; the ticket of an approved remote switch otherwise. */
     private val switchTicket: SwitchTicket? = null,
     private val handoverMs: Long = DailyVehicleLimits.LINK_HANDOVER_MS,
+    private val adapterPresent: () -> Boolean = { true },
     private val openUsb: () -> UsbBulkIo,
 ) : VehicleTransportFactory {
     private val generation = authorization.newGeneration()
@@ -293,7 +342,15 @@ class DailyVehicleTransportFactory(
     @Volatile var lastFailedStep: String? = null
         private set
 
+    /** S10: wait before the next open of an automatic run (see [SsmEcuSource]'s reconnectDelay). */
+    fun nextReconnectDelayMs(): Long =
+        if (adapterPresent()) authorization.nextReconnectDelayMs() else DailyVehicleLimits.ADAPTER_ABSENT_POLL_MS
+
     override fun open(): VehicleTransport {
+        if (opened.get() && authorization.automatic && !authorization.isRevoked && !adapterPresent()) {
+            lastFailedStep = "usb_open"
+            throw IOException("adapter not attached")
+        }
         val first = opened.compareAndSet(false, true)
         val refusal = when {
             !first -> authorization.claimReconnect(generation)
@@ -341,6 +398,10 @@ class DailyVehicleTransportFactory(
             try { session.close() } finally { releaseLink() }
             if (e is VehicleSafetyRefusedException) throw e
             val step = session.failedStep
+            if (step == VOLTAGE_WINDOW_STEP && authorization.automatic &&
+                (session.lastVehicleMillivolts ?: Int.MAX_VALUE) < FieldVehicleLimits.MIN_VEHICLE_MV) {
+                throw IOException("pin 16 below the vehicle window")
+            }
             if (step != null && step.startsWith(SAFETY_STEP_PREFIX)) {
                 throw VehicleSafetyRefusedException("OpenPort refused to open K-line ($step)")
             }
@@ -349,7 +410,9 @@ class DailyVehicleTransportFactory(
     }
 
     private companion object {
-        /** `open:vbatt_unreadable` / `open:vbatt_out_of_vehicle_range`: final, never retried. */
+        const val VOLTAGE_WINDOW_STEP = "open:vbatt_out_of_vehicle_range"
+
+        /** `open:vbatt_unreadable` / `open:vbatt_out_of_vehicle_range`: final (S10: except low voltage in an automatic run). */
         const val SAFETY_STEP_PREFIX = "open:vbatt"
     }
 }

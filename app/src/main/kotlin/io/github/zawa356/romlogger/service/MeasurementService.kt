@@ -68,6 +68,11 @@ class MeasurementService : Service() {
         }
         when (intent?.action ?: ACTION_START) {
             ACTION_STOP -> stopMeasurement()
+            ACTION_USER_STOP -> {
+                // S10: same meaning as the stop button in the app (no restart by a USB glitch, no remote change).
+                graph.loggingStoppedByUser = true
+                stopMeasurement()
+            }
             else -> startMeasurement(restarted = intent == null)
         }
         return START_STICKY
@@ -253,7 +258,7 @@ class MeasurementService : Service() {
         val open = PendingIntent.getActivity(this, 0,
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val stop = PendingIntent.getService(this, 1, stopIntent(this),
+        val stop = PendingIntent.getService(this, 1, stopIntent(this).setAction(ACTION_USER_STOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
@@ -272,6 +277,8 @@ class MeasurementService : Service() {
         private const val TAG = "MeasurementService"
         const val ACTION_START = "io.github.zawa356.romlogger.action.START_MEASUREMENT"
         const val ACTION_STOP = "io.github.zawa356.romlogger.action.STOP_MEASUREMENT"
+        /** Stop pressed by the user in the notification. */
+        const val ACTION_USER_STOP = "io.github.zawa356.romlogger.action.USER_STOP_MEASUREMENT"
         const val CHANNEL_ID = "measurement"
         const val NOTIFICATION_ID = 1001
         const val REFUSED_NOTIFICATION_ID = 1002

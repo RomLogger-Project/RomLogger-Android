@@ -366,6 +366,10 @@ class OpenPortSession(
         private set
     private var channelAck: OpenPortCloseAck? = null
 
+    /** Pin 16 read right before the last vehicle open attempt (null = none yet or unreadable). */
+    var lastVehicleMillivolts: Int? = null
+        private set
+
     /** Name of the step that failed last (e.g. "identify:ata"), or null. */
     var failedStep: String? = null
         private set
@@ -444,6 +448,7 @@ class OpenPortSession(
         }
         if (identity == null) identify()
         val mv = step("open:atr16") { readBatteryMillivolts() }
+        lastVehicleMillivolts = mv
         if (mv == null) {
             failedStep = "open:vbatt_unreadable"
             throw OpenPortException("pin 16 voltage unreadable; refusing to open K-line (vehicle mode fails closed)")

@@ -79,6 +79,8 @@ class SsmEcuSource(
      * then just the pre-init view. Null (default) = [catalog] as is (unchanged behaviour).
      */
     private val rebindAfterInit: ((SsmInitResponse) -> Map<String, SsmParameterAddress>)? = null,
+    /** S10: wait before the next reconnect, decided by the owner of the reconnect budget; null = [config]. */
+    private val reconnectDelay: (() -> Long)? = null,
 ) : AcquisitionSource {
     override val channel: ChannelKind = ChannelKind.ECU
 
@@ -129,7 +131,8 @@ class SsmEcuSource(
         suspend fun backoff() {
             reconnects++
             val d = config.reconnectDelaysMs
-            delay(if (d.isEmpty()) config.reconnectDelayMs else d[minOf(reconnects, d.size) - 1])
+            if (reconnectDelay != null) delay(reconnectDelay.invoke())
+            else delay(if (d.isEmpty()) config.reconnectDelayMs else d[minOf(reconnects, d.size) - 1])
         }
         while (isActive) {
             _state.value = SourceState(SourceStatus.CONNECTING)
@@ -163,7 +166,7 @@ class SsmEcuSource(
                     }
                 }
                 if (initError != null) {
-                    _state.value = SourceState(SourceStatus.ERROR, "ECU init failed ($initError)")
+                    _state.value = SourceState(SourceStatus.ERROR, "$INIT_FAILED ($initError)")
                     continue
                 }
                 val rebind = rebindAfterInit
@@ -201,7 +204,7 @@ class SsmEcuSource(
                         if (failedCycles >= config.maxConsecutiveFailedCycles) {
                             val last = result.errors.lastOrNull()
                             _state.value = SourceState(SourceStatus.ERROR,
-                                "ECU stopped responding (${last?.kind ?: "unknown"}); reconnecting")
+                                "$STOPPED_RESPONDING (${last?.kind ?: "unknown"}); reconnecting")
                             break
                         }
                     } else {
@@ -213,12 +216,22 @@ class SsmEcuSource(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.value = SourceState(SourceStatus.ERROR, "ECU polling failed: ${e.javaClass.simpleName}")
+                _state.value = SourceState(SourceStatus.ERROR, "$POLLING_FAILED: ${e.javaClass.simpleName}")
             } finally {
                 // Close (adapter cleanup + USB) before backing off, never hold a failed link open.
                 try { transport.close() } catch (_: Exception) {}
                 if (isActive && !finalStop) backoff()
             }
         }
+    }
+
+    companion object {
+        private const val INIT_FAILED = "ECU init failed"
+        private const val STOPPED_RESPONDING = "ECU stopped responding"
+        private const val POLLING_FAILED = "ECU polling failed"
+
+        /** S10: true for an ERROR this source does not leave by itself (refusals); false while it will reconnect. */
+        fun isFinal(state: SourceState): Boolean = state.status == SourceStatus.ERROR &&
+            listOf(INIT_FAILED, STOPPED_RESPONDING, POLLING_FAILED).none { state.detail.orEmpty().startsWith(it) }
     }
 }

@@ -147,13 +147,34 @@ class UsbAutoStartControllerTest {
         h.userStopped = true
         h.logger.value = LoggerState.STOPPED; runCurrent() // user pressed stop
         h.usb.value = UsbAttachState.NONE; runCurrent()
-        h.t.advance(grace * 2)
+        h.t.advance(grace - 1)
         assertEquals(0, h.stops) // the run already ended
         h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
+        h.c.onAttachIntent(h.usb.value); runCurrent()
         assertEquals(1, h.starts) // glitch / re-plug does not restart after a user stop
         h.userStopped = false // manual start clears the flag
         h.usb.value = UsbAttachState.NONE; runCurrent()
         h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
+        assertEquals(2, h.starts)
+    }
+
+    /** S10: the process often outlives the drive; yesterday's stop must not disable today's auto-start. */
+    @Test fun nextDriveStartsAgainAfterAUserStop() = runTest {
+        val h = Harness(this)
+        h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
+        h.logger.value = LoggerState.LOGGING; runCurrent()
+        h.userStopped = true
+        h.logger.value = LoggerState.STOPPED; runCurrent()
+        h.usb.value = UsbAttachState.NONE; runCurrent()
+        h.t.advance(grace)
+        h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
+        h.c.onAttachIntent(h.usb.value); runCurrent()
+        assertEquals(2, h.starts)
+        assertTrue("the remote gate's flag is not reset by an auto-start", h.userStopped)
+        // Stopped again in the new drive: the same connection does not restart it.
+        h.logger.value = LoggerState.LOGGING; runCurrent()
+        h.logger.value = LoggerState.STOPPED; runCurrent()
+        h.c.onAttachIntent(h.usb.value); runCurrent()
         assertEquals(2, h.starts)
     }
 

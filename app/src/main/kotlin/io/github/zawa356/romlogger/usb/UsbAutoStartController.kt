@@ -38,6 +38,9 @@ interface StopTimer {
  *   granted state the baseline so no transition follows). Only when enabled, only when no run is active and never after a user stop ([userStopped]: the
  *   remote safety gate relies on that flag, so auto-start does not reset it; only a manual
  *   start does). An already running (manual) run is untouched.
+ * - S10: a user stop holds for the connection it was made in. An adapter that comes back after being
+ *   away for at least [detachGraceMs] is a new drive and starts a run again (the process often
+ *   outlives the drive); a shorter glitch never restarts what the user stopped.
  * - A detach stops the run after [detachGraceMs] only if this controller started it. A
  *   re-attach within the grace time cancels the stop and keeps the same run (short
  *   connector glitches do not split runs). Manual runs keep recording GNSS/IMU on detach.
@@ -68,6 +71,8 @@ class UsbAutoStartController(
     private var usbGranted = false
     private var loggerActive = false
     private var startedByUsb = persistedStartedByUsb
+    /** elapsedRealtime of the last detach not yet followed by a grant; see the user-stop rule above. */
+    private var detachedAtMs: Long? = null
     /** Non-null while a delayed stop is pending (elapsedRealtime). */
     private var stopDeadline: Long? = null
     /** Invalidates timer callbacks that belong to a cancelled schedule. */
@@ -145,6 +150,8 @@ class UsbAutoStartController(
     }
 
     private fun onGranted() {
+        val newConnection = detachedAtMs?.let { clock() - it >= detachGraceMs } ?: false
+        detachedAtMs = null
         if (stopDeadline != null) {
             cancelPendingStop()
             if (startedByUsb) {
@@ -153,7 +160,7 @@ class UsbAutoStartController(
                 return
             }
         }
-        if (loggerActive || startPending || !enabled() || userStopped()) return
+        if (loggerActive || startPending || !enabled() || (userStopped() && !newConnection)) return
         try {
             startPending = true
             start()
@@ -172,6 +179,7 @@ class UsbAutoStartController(
     }
 
     private fun onDetached() {
+        detachedAtMs = clock()
         startPending = false
         if (_status.value is UsbAutoStartStatus.StartFailed) _status.value = UsbAutoStartStatus.Idle
         if (!startedByUsb) return
