@@ -52,7 +52,13 @@ finish() {
   } > "$OUT/summary.md"
   [ "$fails" = 0 ]; exit
 }
-abort() { record "$1" FAIL "$2"; screenshot "failed-$1"; finish; }
+texts() { grep -o 'text="[^"]*"' "$OUT/ui-last.xml" | sed 's/^text=//' | grep -v '""' | tr '\n' ' ' | cut -c1-1500; }
+abort() { # everything on screen is synthetic, so it can go to the public log
+  dump_ui; record "$1" FAIL "$2; screen: $(texts)"
+  echo "--- server"; tail -15 "$WORK/server.log" 2>/dev/null
+  echo "--- app log"; adb logcat -d 2>/dev/null | grep -iE "romlogger|AndroidRuntime|CertPath|SSL|TrustAnchor" | tail -25
+  screenshot "failed-$1"; finish
+}
 check() { if [ "$2" = "$3" ]; then record "$1" PASS "$4"; else record "$1" FAIL "$4 (expected: $2, got: $3)"; fi; }
 server_get() { python3 -c 'import json,sys; v=json.load(open(sys.argv[1]))[sys.argv[2]]; print(len(v) if isinstance(v,list) else v)' "$WORK/server.json" "$1"; }
 
@@ -128,12 +134,14 @@ record setup_v1 PASS "synthetic SSM source and synthetic definition active"
 
 tap_slow exact "Server URL (https://...)" || abort pairing "Server URL field not found"
 adb shell input text "$URL"; sleep 1
+dump_ui; find_node exact "$URL" >/dev/null || abort pairing "typed URL not in the field"
 scroll_find exact "ペアリングコード（8桁）" 3 >/dev/null || abort pairing "code field not found"
 tap_text exact "ペアリングコード（8桁）" 5; sleep 1
 adb shell input text 12345678; sleep 1
 scroll_find exact "登録" 3 >/dev/null || abort pairing "登録 button not found"
 tap_text exact "登録" 5
 sleep 5
+dump_ui; echo "after 登録: $(texts)"
 slow_find exact "登録済み: SyntheticCar" >/dev/null || abort pairing "not registered (server: $(server_get enrollments) enrollments)"
 screenshot v1-registered
 record pairing_v1 PASS "registered through the pairing code over HTTPS (system CA)"
