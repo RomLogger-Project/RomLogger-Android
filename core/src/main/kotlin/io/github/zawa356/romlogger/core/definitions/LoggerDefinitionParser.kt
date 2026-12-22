@@ -45,8 +45,9 @@ data class DefinitionLimits(
  * ```
  * Other elements (switches, transports, ...) are ignored.
  *
- * Hardening: the input is read with a byte limit, documents with a DOCTYPE or ENTITY
- * declaration are rejected before parsing (independent of parser support, e.g. on Android),
+ * Hardening: the input is read with a byte limit, documents with an ENTITY declaration or a
+ * DOCTYPE other than RomRaider's own forms (see [precheck]) are rejected before parsing
+ * (independent of parser support, e.g. on Android),
  * and the DocumentBuilderFactory is configured with disallow-doctype-decl, no external
  * entities/DTDs, no XInclude, no entity expansion and FEATURE_SECURE_PROCESSING.
  */
@@ -92,10 +93,12 @@ class LoggerDefinitionParser(private val limits: DefinitionLimits = DefinitionLi
     }
 
     /**
-     * Returns the bytes to parse. RomRaider logger definitions start with
-     * `<!DOCTYPE logger SYSTEM "logger.dtd">`: exactly one such simple external DOCTYPE (no
-     * internal subset) is blanked out (same length, the fingerprint stays over the original);
-     * any other DOCTYPE and every ENTITY declaration is still rejected. The DTD is never read.
+     * Returns the bytes to parse. RomRaider logger definitions start with either
+     * `<!DOCTYPE logger SYSTEM "logger.dtd">` or `<!DOCTYPE logger [ ... ]>` holding the DTD
+     * itself. Exactly one such DOCTYPE is blanked out (same length, the fingerprint stays over
+     * the original); the internal form only when it consists of plain ELEMENT/ATTLIST
+     * declarations (see [internalSubsetDoctypeEnd]). Any other DOCTYPE and every ENTITY
+     * declaration is still rejected. The DTD is never read or applied.
      */
     private fun precheck(bytes: ByteArray): ByteArray {
         var start = 0
@@ -121,16 +124,48 @@ class LoggerDefinitionParser(private val limits: DefinitionLimits = DefinitionLi
         }
         val decls = DOCTYPE_RE.findAll(text).toList()
         if (decls.isEmpty()) return bytes
-        val simple = SIMPLE_DOCTYPE_RE.find(text, decls[0].range.first)
-        if (decls.size != 1 || simple == null || simple.range.first != decls[0].range.first) {
-            throw DefinitionParseException("DOCTYPE is not allowed (only <!DOCTYPE logger SYSTEM \"...\"> is accepted)")
+        val from = decls[0].range.first
+        val simple = SIMPLE_DOCTYPE_RE.find(text, from)?.takeIf { it.range.first == from }
+        val end = simple?.let { it.range.last + 1 } ?: internalSubsetDoctypeEnd(text, from)
+        if (decls.size != 1 || end == null) {
+            throw DefinitionParseException("DOCTYPE is not allowed (only <!DOCTYPE logger SYSTEM \"...\"> or plain ELEMENT/ATTLIST declarations)")
         }
         // The DOCTYPE must come before the root element.
         val root = text.indexOf("<logger")
-        if (root in 0 until simple.range.first) throw DefinitionParseException("DOCTYPE after the root element")
+        if (root in 0 until from) throw DefinitionParseException("DOCTYPE after the root element")
         val out = bytes.copyOf()
-        for (i in simple.range) out[i] = ' '.code.toByte()
+        for (i in from until end) out[i] = ' '.code.toByte()
         return out
+    }
+
+    /**
+     * End (exclusive) of a `<!DOCTYPE logger [ ... ]>` at [from], or null when it is anything but
+     * whitespace and ELEMENT/ATTLIST declarations without quotes, `%`, `&` or brackets. No quotes
+     * means no default or fixed attribute value, so dropping the subset loses no data. One forward
+     * pass by hand: a repeated regex group could overflow the stack on a long subset.
+     */
+    private fun internalSubsetDoctypeEnd(text: String, from: Int): Int? {
+        val open = INTERNAL_DOCTYPE_START_RE.find(text, from)?.takeIf { it.range.first == from } ?: return null
+        var i = skipSpace(text, open.range.last + 1)
+        while (text.startsWith("<!", i)) {
+            val keyword = SUBSET_KEYWORDS.firstOrNull { text.startsWith(it, i) } ?: return null
+            val bodyStart = i + keyword.length
+            val close = text.indexOf('>', bodyStart)
+            if (close < 0) return null
+            val body = text.substring(bodyStart, close)
+            if (body.isEmpty() || body[0] !in XML_SPACE || body.any { it in SUBSET_FORBIDDEN }) return null
+            if (SUBSET_FORBIDDEN_TYPE_RE.containsMatchIn(body)) return null
+            i = skipSpace(text, close + 1)
+        }
+        if (i >= text.length || text[i] != ']') return null
+        i = skipSpace(text, i + 1)
+        return if (i < text.length && text[i] == '>') i + 1 else null
+    }
+
+    private fun skipSpace(text: String, from: Int): Int {
+        var i = from
+        while (i < text.length && text[i] in XML_SPACE) i++
+        return i
     }
 
     private fun newFactory(): DocumentBuilderFactory {
@@ -314,6 +349,11 @@ class LoggerDefinitionParser(private val limits: DefinitionLimits = DefinitionLi
         private val ENTITY_RE = Regex("<!\\s*ENTITY", RegexOption.IGNORE_CASE)
         private val DOCTYPE_RE = Regex("<!\\s*DOCTYPE", RegexOption.IGNORE_CASE)
         private val SIMPLE_DOCTYPE_RE = Regex("<!DOCTYPE\\s+logger(\\s+SYSTEM\\s+\"[^\"<>\\[\\]]{0,256}\"|\\s+PUBLIC\\s+\"[^\"<>\\[\\]]{0,256}\"\\s+\"[^\"<>\\[\\]]{0,256}\")?\\s*>")
+        private val INTERNAL_DOCTYPE_START_RE = Regex("<!DOCTYPE\\s+logger\\s*\\[")
+        private val SUBSET_KEYWORDS = listOf("<!ELEMENT", "<!ATTLIST")
+        private const val SUBSET_FORBIDDEN = "<\"'%&[]"
+        private val SUBSET_FORBIDDEN_TYPE_RE = Regex("\\b(?:ENTITY|ENTITIES|NOTATION)\\b")
+        private const val XML_SPACE = " \t\r\n"
         private val XML_DECL_RE = Regex("^(?:\u00EF\u00BB\u00BF)?\\s*<\\?xml[^>]*\\?>")
         private val ENCODING_RE = Regex("encoding\\s*=\\s*[\"']([A-Za-z0-9._-]+)[\"']")
         private val ALLOWED_ENCODINGS = setOf("UTF-8", "UTF8", "US-ASCII", "ASCII")
