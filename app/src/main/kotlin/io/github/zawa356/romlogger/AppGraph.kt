@@ -23,6 +23,7 @@ import io.github.zawa356.romlogger.core.model.ProfileRevision
 import io.github.zawa356.romlogger.core.remote.CommandJournal
 import io.github.zawa356.romlogger.core.remote.DefaultLocalSafetyGate
 import io.github.zawa356.romlogger.core.remote.LocalRemoteState
+import io.github.zawa356.romlogger.core.remote.ActiveConfiguration
 import io.github.zawa356.romlogger.core.remote.AppliedMeasurementView
 import io.github.zawa356.romlogger.core.remote.MeasurementChip
 import io.github.zawa356.romlogger.core.remote.MeasurementPlanTranslator
@@ -41,6 +42,7 @@ import io.github.zawa356.romlogger.core.remote.display.RemoteDisplayPresetReceiv
 import io.github.zawa356.romlogger.core.remote.display.RemoteDisplayStatus
 import io.github.zawa356.romlogger.core.config.display.BuiltInDisplayPresets
 import io.github.zawa356.romlogger.core.config.display.DisplayPreset
+import io.github.zawa356.romlogger.core.remote.SwitchRecovery
 import io.github.zawa356.romlogger.core.spool.Spool
 import io.github.zawa356.romlogger.core.spool.SqliteSpool
 import io.github.zawa356.romlogger.core.sync.GnssUploadGate
@@ -241,7 +243,9 @@ class AppGraph(context: Context) {
 
     /** Telemetry: pins one scope per cycle and applies results only while it is unchanged. */
     private val engine: SyncEngine by lazy {
-        SyncEngine(spool, apiFactory, ::connectionScope, SystemClock, UuidGenerator, gnssGate = gnssUploadGate)
+        SyncEngine(spool, apiFactory, ::connectionScope, SystemClock, UuidGenerator, gnssGate = gnssUploadGate,
+            // S13: a remote result is accepted only with its profile registered.
+            requiredProfiles = { remote.profilesAwaitedByResults(it) })
     }
 
     /**
@@ -317,18 +321,35 @@ class AppGraph(context: Context) {
             switchReadiness = vehicle?.let { v -> { p: MeasurementProfile -> dailySwitchReadiness(v, p) } },
             // S10: stored owner permission (product builds, default OFF).
             ownerPermission = { VariantPolicy.REMOTE_PERSISTENT_PERMISSION_ALLOWED && runtimePrefs.remoteChangesAllowed.value },
+            recovery = vehicle?.let(::dailySwitchRecovery),
         )
+    }
+
+    /** S13: back to the previous measurement, once, after a failed daily switch. */
+    private fun dailySwitchRecovery(v: io.github.zawa356.romlogger.vehicle.VehicleFeature) = object : SwitchRecovery {
+        override fun refusal(failure: String): String? =
+            if (switchAborted(session.snapshot.value.runId)) "logging_stopping" else v.restoreRefusal(failure)
+        override fun bindings(previous: ActiveConfiguration): List<SourceBinding> =
+            vehicleSourcesFor(v, previous.revision, previous.profile, remoteSwitch = true, restore = true)
+        override fun awaitRestored(previous: ActiveConfiguration): String? {
+            val run = session.snapshot.value.runId
+            return v.awaitRestored(io.github.zawa356.romlogger.core.vehicle.daily.EcuReadinessReasons.SWITCH_READY_TIMEOUT_MS) { switchAborted(run) }
+        }
+        override fun evidence() = v.switchEvidence()
+    }
+
+    /** A local stop or the end of [run] ends every wait of a remote switch and prevents going back. */
+    private fun switchAborted(run: String?): Boolean {
+        val snap = session.snapshot.value
+        return loggingStoppedByUser || snap.loggerState != io.github.zawa356.romlogger.core.acquisition.LoggerState.LOGGING ||
+            snap.runId != run || runSequencer.currentPhase == io.github.zawa356.romlogger.core.acquisition.RunSequencer.Phase.STOPPING
     }
 
     /** P1-1: bounded wait for the new ECU link of a daily switch; a local stop / run end aborts it. */
     private fun dailySwitchReadiness(v: io.github.zawa356.romlogger.vehicle.VehicleFeature, p: MeasurementProfile): String? {
         if (p.ecuParameters.isEmpty()) return null
         val run = session.snapshot.value.runId
-        return v.awaitSwitchReady(io.github.zawa356.romlogger.core.vehicle.daily.EcuReadinessReasons.SWITCH_READY_TIMEOUT_MS) {
-            val snap = session.snapshot.value
-            loggingStoppedByUser || snap.loggerState != io.github.zawa356.romlogger.core.acquisition.LoggerState.LOGGING ||
-                snap.runId != run || runSequencer.currentPhase == io.github.zawa356.romlogger.core.acquisition.RunSequencer.Phase.STOPPING
-        }
+        return v.awaitSwitchReady(io.github.zawa356.romlogger.core.vehicle.daily.EcuReadinessReasons.SWITCH_READY_TIMEOUT_MS) { switchAborted(run) }
     }
 
     /**
@@ -359,6 +380,7 @@ class AppGraph(context: Context) {
                 LocalRemoteState(currentRunId = s.runId, observedProfileRevisionId = s.profileRevisionId,
                     observedProfileRevisionIds = if (s.runId != null) remotePlan.observedRevisionIds() else emptyList())
             },
+            // Only new commands: results of earlier ones are delivered also while OFF or stopped (S13).
             enabled = { RemoteCommandPolicy.CLAIM_RECONCILE_ENABLED || remotePlan.remoteTrafficAllowed() },
             // Server #144-#146 extensions stay off until the Server publishes the confirmed contract.
             features = contractFeatures,
@@ -373,6 +395,12 @@ class AppGraph(context: Context) {
     fun acknowledgeUnknownRemoteCommands(): Int =
         journal.openEntries().filter { it.state == io.github.zawa356.romlogger.core.remote.CommandState.UNKNOWN }
             .count { remote.acknowledgeUnknownByUser(it.commandId) }
+
+    /**
+     * S13: the owner ends the Server's `suspend_ai_changes` on the device. The only way to clear it: not
+     * the permission switch, a restart, a new run or the Server. Nothing refused meanwhile is applied later.
+     */
+    fun resumeAiChangesByOwner() = remoteFlags.resumeAiChangesByUser()
 
     /** Meter chips: configuration in effect, last remote request, missing/stale values (S5-A1). */
     fun measurementChips(nowMs: Long = SystemClock.nowMs()): List<MeasurementChip> {
@@ -449,6 +477,8 @@ class AppGraph(context: Context) {
                 session.snapshot.value.loggerState == io.github.zawa356.romlogger.core.acquisition.LoggerState.LOGGING &&
                     (RemoteCommandPolicy.CLAIM_RECONCILE_ENABLED || remotePlan.remoteTrafficAllowed())
             },
+            // S13: results waiting for the network do not wait for the slow poll.
+            remoteResultsPending = { remote.hasPendingResults() },
             purgeAcked = {
                 val st = settings.settings.value
                 spool.purgeAcked(st.ackedRetentionDays * 86_400_000L, st.maxAckedBytes)
@@ -600,6 +630,7 @@ class AppGraph(context: Context) {
         revision: ProfileRevision,
         profile: MeasurementProfile?,
         remoteSwitch: Boolean,
+        restore: Boolean = false,
     ): List<SourceBinding> {
         val s = settings.settings.value
         val ecuHz = profile?.ecuTargetHz ?: ecuTargetHz()
@@ -609,7 +640,7 @@ class AppGraph(context: Context) {
         val out = ArrayList<SourceBinding>()
         if (ecuIds.isNotEmpty()) {
             try {
-                out += v.ecuBindings(ecuIds, ecuHz, remoteSwitch)
+                out += if (restore) v.restoreBindings(ecuIds, ecuHz) else v.ecuBindings(ecuIds, ecuHz, remoteSwitch)
             } catch (e: io.github.zawa356.romlogger.vehicle.VehicleStartRefused) {
                 if (!remoteSwitch) runCatching { v.onStartRefused(e.userMessage) }
                 throw e

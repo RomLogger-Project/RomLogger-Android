@@ -1,10 +1,14 @@
 package io.github.zawa356.romlogger.core.remote
 
+import io.github.zawa356.romlogger.core.acquisition.SourceBinding
 import io.github.zawa356.romlogger.core.config.profile.InvalidProfileException
 import io.github.zawa356.romlogger.core.config.profile.MeasurementProfile
 import io.github.zawa356.romlogger.core.config.profile.ProfileRevisionFactory
 import io.github.zawa356.romlogger.core.model.ProfileRevision
 import io.github.zawa356.romlogger.core.sync.WireCommandLease
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /**
  * Logger side of a measurement change, implemented by the app's logging session.
@@ -24,6 +28,33 @@ interface MeasurementProfileSwitcher {
     /** S8-C (#66): as above, refused when the current run is no longer [expectedRunId] (null = any). */
     fun switchTo(profile: MeasurementProfile, revision: ProfileRevision, expectedRunId: String?): Boolean =
         switchTo(profile, revision)
+
+    /** S13: what is being recorded now, to return to it when a switch fails; null = unknown (then never restored). */
+    fun activeConfiguration(): ActiveConfiguration? = null
+
+    /** S13: back to [previous] in the same run (new segment, same immutable revision). False = refused. */
+    fun restore(previous: ActiveConfiguration, expectedRunId: String, bindings: (ActiveConfiguration) -> List<SourceBinding>): Boolean = false
+}
+
+/** S13: configuration in effect before a remote switch, with the rates that were really requested. */
+class ActiveConfiguration(val profile: MeasurementProfile, val revision: ProfileRevision)
+
+/**
+ * S13: device side of going back, once, to the configuration in effect before a remote switch whose
+ * new ECU link failed or got clearly worse. The failed link is already stopped when these are called.
+ */
+interface SwitchRecovery {
+    /** Null when going back is safe now, else why not (nothing is opened then). [failure]: why the switch failed. */
+    fun refusal(failure: String): String?
+
+    /** Sources for [previous]; throws when the link may not be opened again. */
+    fun bindings(previous: ActiveConfiguration): List<SourceBinding>
+
+    /** Waits (bounded) until the previous configuration is recorded again; null = back, else a reason with the ECU stopped. */
+    fun awaitRestored(previous: ActiveConfiguration): String?
+
+    /** Measured facts before/after the switch, for the event. */
+    fun evidence(): JsonObject = JsonObject(emptyMap())
 }
 
 /**
@@ -120,6 +151,10 @@ class ApplyMeasurementPlanHandler(
      * null (default) = unchanged behaviour (revision active = verified).
      */
     private val switchReadiness: ((MeasurementProfile) -> String?)? = null,
+    /** S13: one attempt to go back when [switchReadiness] failed; null = never (unchanged behaviour). */
+    private val recovery: SwitchRecovery? = null,
+    /** S13: records the outcome of a failed switch in the run (run ID, event data). */
+    private val recordFallback: (String, JsonObject) -> Unit = { _, _ -> },
 ) : CommandHandler {
     private val flagEnabled = flags.applyMeasurementPlan
     override val enabled: Boolean get() = flagEnabled || sessionEnabled()
@@ -129,7 +164,8 @@ class ApplyMeasurementPlanHandler(
 
     private val accepted = HashMap<String, Accepted>()
     private val targets = HashMap<String, String>()
-    private class Switched(val profile: MeasurementProfile, val runId: String?)
+    /** [previous]: null when nothing was switched or the earlier configuration is unknown. */
+    private class Switched(val profile: MeasurementProfile, val runId: String?, val previous: ActiveConfiguration? = null)
     private val switchedProfiles = HashMap<String, Switched>()
 
     private class LastSwitch(val planRevisionId: String, val profileRevisionId: String, val runId: String?)
@@ -166,10 +202,11 @@ class ApplyMeasurementPlanHandler(
         if (currentRunId() != a.runId) return HandlerResult.Failed("run_changed")
         if (!enabled) return HandlerResult.Failed("remote_apply_disabled_before_apply")
         environmentCheck()?.let { return HandlerResult.Failed(it) }
+        val previous = if (recovery != null) switcher.activeConfiguration() else null
         return when (val r = applier.applyMeasurement(a.profile, a.runId)) {
             is RemoteApplyResult.MeasurementSwitched -> {
                 targets[lease.commandId] = r.profileRevisionId
-                switchedProfiles[lease.commandId] = Switched(a.profile, a.runId)
+                switchedProfiles[lease.commandId] = Switched(a.profile, a.runId, previous)
                 lastSwitch = LastSwitch(lease.planRevisionId, r.profileRevisionId, a.runId)
                 HandlerResult.Ok
             }
@@ -197,7 +234,7 @@ class ApplyMeasurementPlanHandler(
         if (switched != null && currentRunId() != switched.runId) return HandlerResult.Failed(RECORDING_ENDED)
         val readiness = switchReadiness
         if (switched != null && readiness != null) {
-            readiness(switched.profile)?.let { return HandlerResult.Failed(it) }
+            readiness(switched.profile)?.let { return HandlerResult.Failed(recover(switched, target, it)) }
             // A stop / another change during the wait: never persist a plan that is not in effect.
             if (switcher.activeRevision()?.profileRevisionId != target) return HandlerResult.Failed("profile_not_active")
             if (currentRunId() != switched.runId) return HandlerResult.Failed(RECORDING_ENDED)
@@ -205,6 +242,42 @@ class ApplyMeasurementPlanHandler(
         journal.setMeta(appliedKey(lease.planRevisionId), target)
         journal.appliedPlanRevisionId = lease.planRevisionId
         return HandlerResult.Ok
+    }
+
+    /**
+     * S13: after a failed switch, goes back to the previous configuration at most once, and only when
+     * the same run is recording, the owner still allows remote changes and the device side sees no
+     * reason against it. The command stays failed; its reason tells how the device is measuring now.
+     */
+    private fun recover(s: Switched, failedRevision: String, failure: String): String {
+        val r = recovery ?: return failure
+        val run = s.runId ?: return failure
+        val previous = s.previous
+        val evidence = try { r.evidence() } catch (e: Exception) { JsonObject(emptyMap()) }
+        val outcome = try {
+            val skip = when {
+                previous == null -> "no_previous_configuration"
+                currentRunId() != run -> RECORDING_ENDED
+                !enabled -> "permission_withdrawn"
+                else -> environmentCheck() ?: r.refusal(failure)
+            }
+            when {
+                skip != null -> "$RESTORE_SKIPPED:$skip"
+                !switcher.restore(previous!!, run, r::bindings) -> "$RESTORE_FAILED:switch_refused"
+                else -> r.awaitRestored(previous)?.let { "$RESTORE_FAILED:$it" } ?: RESTORED
+            }
+        } catch (e: Exception) {
+            "$RESTORE_FAILED:${e.javaClass.simpleName}"
+        }
+        recordFallback(run, buildJsonObject {
+            put("reason", failure)
+            put("outcome", outcome)
+            put("failed_profile_revision_id", failedRevision)
+            put("previous_profile_revision_id", previous?.revision?.profileRevisionId)
+            // Read again: the first values after going back are known only now.
+            (evidence + runCatching { r.evidence() }.getOrDefault(JsonObject(emptyMap()))).forEach { (k, v) -> put(k, v) }
+        })
+        return "$failure;$outcome"
     }
 
     private fun isApplied(planRevisionId: String) = journal.meta(appliedKey(planRevisionId)) != null
@@ -235,8 +308,13 @@ class ApplyMeasurementPlanHandler(
         return s.planRevisionId.takeIf { currentAppliedPlan() == null }
     }
 
-    private companion object {
+    companion object {
+        /** S13: appended to the failure in `result_reason` (`<failure>;<outcome>[:<why>]`). */
+        const val RESTORED = "previous_restored"
+        const val RESTORE_SKIPPED = "restore_skipped"
+        const val RESTORE_FAILED = "restore_failed"
+
         /** `result_reason`: the run the plan was accepted for stopped, was replaced or failed meanwhile. */
-        const val RECORDING_ENDED = "recording_ended_during_switch"
+        private const val RECORDING_ENDED = "recording_ended_during_switch"
     }
 }

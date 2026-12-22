@@ -77,6 +77,16 @@ interface VehicleFeature {
     fun awaitSwitchReady(timeoutMs: Long, aborted: () -> Boolean): String? = null
 
     /**
+     * S13 additive members: going back once to the previous ECU items after [awaitSwitchReady] failed
+     * (the failed link is stopped by then). [restoreRefusal]: null = may be opened now, else why not.
+     * [restoreBindings]: the one link allowed for it. [awaitRestored]: as [awaitSwitchReady] for that link.
+     */
+    fun restoreRefusal(failure: String): String? = "not_supported"
+    fun restoreBindings(ecuIds: List<String>, targetHz: Double): List<SourceBinding> = throw VehicleStartRefused("復帰に対応していません")
+    fun awaitRestored(timeoutMs: Long, aborted: () -> Boolean): String? = null
+    fun switchEvidence(): kotlinx.serialization.json.JsonObject = kotlinx.serialization.json.JsonObject(emptyMap())
+
+    /**
      * S8 additive member: facts of the vehicle path for the connection details screen. Passive: looks
      * only at the attached device list, the permission flag and in-memory state; opens nothing, asks
      * for nothing, sends nothing. Callable once a second, off the main thread. Null = no vehicle path.

@@ -89,11 +89,16 @@ class MainActivity : ComponentActivity() {
         val cautions: StateFlow<List<String>> = combine(permissions, settingsFlow) { p, s -> notesFor(p, s).map(RuntimeNote::text) }
             .stateIn(lifecycleScope, SharingStarted.Eagerly, emptyList())
         val gnssGate = graph.gnssUploadGate
+        // S13: changed by the sync cycle (Server instruction) or the button below.
+        val aiSuspended = io.github.zawa356.romlogger.ui.pollingStateFlow(lifecycleScope, 1_000) { graph.remoteFlags.aiChangesSuspended }
         val runtimeUi: StateFlow<RuntimeUi> = combine(
             permissions, graph.runtimePrefs.usbAutoStart, usbFlow,
             combine(gnssGate.enabled, gnssGate.committing, gnssGate.failed) { on, pending, failed -> Triple(on, pending, failed) },
-            combine(settingsFlow, graph.runtimePrefs.remoteChangesAllowed, graph.displayReceiver.status) { s, remote, display -> Triple(s, remote, display) },
-        ) { p, auto, usb, gnss, (s, remotePermission, display) ->
+            combine(settingsFlow, graph.runtimePrefs.remoteChangesAllowed, graph.displayReceiver.status, aiSuspended) { s, remote, display, suspended ->
+                Triple(s, remote, display to (suspended == true))
+            },
+        ) { p, auto, usb, gnss, (s, remotePermission, remoteState) ->
+            val (display, suspended) = remoteState
             RuntimeUi(
                 permissionNotes = notesFor(p, s),
                 canRequestPermissions = p != null && RuntimePermissionPolicy.permissionsToRequest(p).isNotEmpty(),
@@ -110,6 +115,7 @@ class MainActivity : ComponentActivity() {
                 remotePermissionAvailable = io.github.zawa356.romlogger.variant.VariantPolicy.REMOTE_PERSISTENT_PERMISSION_ALLOWED,
                 remotePermission = remotePermission,
                 remoteDisplay = display,
+                aiChangesSuspended = suspended,
             )
         }.stateIn(lifecycleScope, SharingStarted.Eagerly, RuntimeUi())
         val holder = MeterStateHolder(
@@ -212,6 +218,15 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onDismissHeldDisplay = { lifecycleScope.launch(Dispatchers.IO) { runCatching { graph.displayReceiver.dismissHeldByUser() } } },
+                    onResumeAiChanges = {
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            val ok = runCatching { graph.resumeAiChangesByOwner() }.isSuccess
+                            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                                android.widget.Toast.makeText(this@MainActivity, if (ok) "遠隔変更の停止を解除しました" else "解除を保存できませんでした。停止したままです",
+                                    android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
                     onAcknowledgeUnknown = {
                         lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
                             val n = runCatching { graph.acknowledgeUnknownRemoteCommands() }.getOrDefault(0)

@@ -219,4 +219,28 @@ class RuntimeUiComposeTest {
         compose.onNodeWithText("古い", substring = true).assertExists() // GNSS speed 10 s old (stale after 3 s)
         assertTrue(compose.onAllNodesWithText("未取得").fetchSemanticsNodes().isNotEmpty()) // ECU widgets, never 0
     }
+
+    /** S13: the Server's stop of AI changes ends only with a confirmed action here, not with the permission. */
+    @Test fun aiSuspensionIsEndedOnlyAfterConfirmation() {
+        var resumed = 0
+        compose.setContent {
+            RomLoggerTheme {
+                RemotePermissionSection(RuntimeUi(remotePermissionAvailable = true, aiChangesSuspended = true),
+                    RuntimeCallbacks(onResumeAiChanges = { resumed++ }))
+            }
+        }
+        compose.onNode(isToggleable()).performClick()
+        compose.onNodeWithText("遠隔変更の停止を解除").performClick()
+        compose.onNodeWithText("やめる").performClick()
+        assertEquals(0, resumed)
+        compose.onNodeWithText("遠隔変更の停止を解除").performClick()
+        compose.onNodeWithText("解除する").performClick()
+        assertEquals(1, resumed)
+        compose.onNodeWithText("解除する").assertDoesNotExist()
+    }
+
+    @Test fun aiSuspensionIsNotShownWhenNotSuspended() {
+        compose.setContent { RomLoggerTheme { RemotePermissionSection(RuntimeUi(remotePermissionAvailable = true), RuntimeCallbacks()) } }
+        compose.onNodeWithText("遠隔変更の停止を解除").assertDoesNotExist()
+    }
 }

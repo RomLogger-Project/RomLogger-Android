@@ -4,10 +4,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -42,6 +48,8 @@ data class RuntimeUi(
     val remotePermission: Boolean = false,
     /** S12: display preset received from the Server (held / last problem). */
     val remoteDisplay: RemoteDisplayStatus = RemoteDisplayStatus(),
+    /** S13: the Server suspended AI changes; only [RuntimeCallbacks.onResumeAiChanges] ends it. */
+    val aiChangesSuspended: Boolean = false,
 )
 
 data class RuntimeCallbacks(
@@ -57,6 +65,8 @@ data class RuntimeCallbacks(
     /** S12: owner shows the held display preset now (parked), or refuses it. */
     val onApplyHeldDisplay: () -> Unit = {},
     val onDismissHeldDisplay: () -> Unit = {},
+    /** S13: owner ends the Server's suspension of AI changes (after a confirmation). */
+    val onResumeAiChanges: () -> Unit = {},
     /** S5: owner confirms `unknown` remote commands after checking the device (never re-executed). */
     val onAcknowledgeUnknown: () -> Unit = {},
 )
@@ -159,8 +169,10 @@ fun RemotePermissionSection(ui: RuntimeUi, callbacks: RuntimeCallbacks) {
                 "設定は次の記録やアプリの再起動後も続き、OFFにすると新しい変更を受け取りません。" +
                 "Serverから記録を開始・再開することや、この設定をONにすることはできません。" +
                 "記録を停止すると変更も止まります。ECUを読み取れていない間は切り替えません。" +
-                "切替の直後にECUを読み取れなかった場合は、その記録のECU読取を停止します（位置と加速度の記録は続きます）。" +
-                "メーターの表示項目の変更も受け取ります。表示は停車を確認できてから切り替え、計測には影響しません。",
+                "切替の直後にECUを正常に読み取れなかった場合は、安全を確認できるときだけ元の計測に1回戻し、" +
+                "戻せないときはその記録のECU読取を停止します（位置と加速度の記録は続きます）。" +
+                "メーターの表示項目の変更も受け取ります。表示は停車を確認できてから切り替え、計測には影響しません。" +
+                "OFFの間も、受け取り済みの変更の結果だけはServerへ報告します。",
             color = MeterColors.Dim, fontSize = 13.sp,
         )
         val display = ui.remoteDisplay
@@ -175,6 +187,25 @@ fun RemotePermissionSection(ui: RuntimeUi, callbacks: RuntimeCallbacks) {
         } else if (problem != null) {
             Text("前回の表示変更は反映していません（${displayReasonText(problem)}）", color = MeterColors.Dim)
         }
+        if (ui.aiChangesSuspended) AiSuspensionSection(callbacks)
+    }
+}
+
+/** S13: shown while the Server's stop instruction holds; ending it takes a confirmation on the device. */
+@Composable
+fun AiSuspensionSection(callbacks: RuntimeCallbacks) {
+    var confirming by remember { mutableStateOf(false) }
+    Text("Serverの指示により、遠隔からの計測変更を停止中です。許可をONにし直しても、アプリを再起動しても解除されません。",
+        color = MeterColors.Caution)
+    OutlinedButton(onClick = { confirming = true }) { Text("遠隔変更の停止を解除") }
+    if (confirming) {
+        AlertDialog(
+            onDismissRequest = { confirming = false },
+            title = { Text("遠隔変更の停止を解除しますか？") },
+            text = { Text("解除後は、許可がONで記録中のときに新しい計測変更を受け取ります。停止中に断った変更は実行しません。") },
+            confirmButton = { TextButton(onClick = { confirming = false; callbacks.onResumeAiChanges() }) { Text("解除する") } },
+            dismissButton = { TextButton(onClick = { confirming = false }) { Text("やめる") } },
+        )
     }
 }
 
@@ -205,6 +236,7 @@ fun RemoteSessionSection(ui: RuntimeUi, callbacks: RuntimeCallbacks, includeAckn
             OutlinedButton(onClick = { callbacks.onRemoteTestSession(true) }) { Text("この記録で試験を開始") }
             OutlinedButton(onClick = { callbacks.onRemoteTestSession(false) }) { Text("終了") }
         }
+        if (ui.aiChangesSuspended && !ui.remotePermissionAvailable) AiSuspensionSection(callbacks)
         if (includeAcknowledge) UnknownRemoteAckButton(callbacks)
         Text(
             "記録中のみ開始できます。開始すると、承認済みの計測計画（読み取り項目と周期だけ）をServerから受け取り、" +

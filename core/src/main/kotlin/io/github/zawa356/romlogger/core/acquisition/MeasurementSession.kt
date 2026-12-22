@@ -1,7 +1,10 @@
 package io.github.zawa356.romlogger.core.acquisition
 
 import io.github.zawa356.romlogger.core.model.ProfileRevision
+import io.github.zawa356.romlogger.core.model.ChannelKind
+import io.github.zawa356.romlogger.core.model.RecordKind
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.serialization.json.JsonObject
 
 /**
  * Single-writer measurement session (T02 implements `SessionManager`).
@@ -31,10 +34,16 @@ interface MeasurementSession {
 
     /**
      * S6 review (a67efd1): true once at least one ECU observation with a value of [runId] /
-     * [profileRevisionId] was actually written to the spool (append succeeded). Queued, dropped or
-     * failed writes do not count. Implementations that cannot tell answer false (never success).
+     * [profileRevisionId], since that revision's current segment began, was actually written to the
+     * spool (append succeeded). Queued, dropped or failed writes do not count. Implementations that cannot tell answer false (never success).
      */
     fun ecuValuePersisted(runId: String, profileRevisionId: String): Boolean = false
+
+    /** S13: what each channel is being asked for now (empty when not logging or unknown). */
+    fun activeRequests(): Map<ChannelKind, AcquisitionRequest> = emptyMap()
+
+    /** S13: records an event or gap of the current segment; ignored when [expectedRunId] is not recording. */
+    fun recordEvent(expectedRunId: String, kind: RecordKind, type: String, data: JsonObject) {}
 }
 
 data class SourceBinding(val source: AcquisitionSource, val request: AcquisitionRequest)
