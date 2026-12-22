@@ -7,11 +7,11 @@
 
 | ファイル | 内容 |
 | --- | --- |
-| `DefinitionCatalogStore.kt` | `ProductCatalogStore` 実装。取込 = サイズ上限 8 MiB → 既存 `LoggerDefinitionParser`（UTF-8 のみ、NUL 拒否、ENTITY 宣言と RomRaider 形式以外の DOCTYPE 拒否、外部実体・外部 DTD・XInclude 無効、式は安全な `ConversionExpression` のみ＝XML からのコード実行なし）→ SSM 項目の有無・標準項目の対応 1 件以上 → `catalog-<sha256>.xml` 書込 → メタ `active_catalog.meta`（コミット点、原子的置換）→ 成功後にのみ active 切替・旧 XML 削除。どの段階の失敗でも旧カタログとファイルは不変。起動時はメタ→XML→sha256 照合→再検証で復元し、破損・不一致は `active()==null`（削除しない、`restoreProblem` に理由）。同梱合成定義と同一バイトは `synthetic=true` を強制。 |
+| `DefinitionCatalogStore.kt` | `ProductCatalogStore` 実装。取込 = サイズ上限 8 MiB → 既存 `LoggerDefinitionParser`（UTF-8 のみ、NUL 拒否、ENTITY 宣言と RomRaider 形式（外部 DTD 参照、または ELEMENT/ATTLIST 宣言だけの内部サブセット）以外の DOCTYPE 拒否、外部実体・外部 DTD・XInclude 無効、式は安全な `ConversionExpression` のみ＝XML からのコード実行なし）→ SSM 項目の有無・標準項目の対応 1 件以上 → `catalog-<sha256>.xml` 書込 → メタ `active_catalog.meta`（コミット点、原子的置換）→ 成功後にのみ active 切替・旧 XML 削除。どの段階の失敗でも旧カタログとファイルは不変。起動時はメタ→XML→sha256 照合→再検証で復元し、破損・不一致は `active()==null`（削除しない、`restoreProblem` に理由）。同梱合成定義と同一バイトは `synthetic=true` を強制。 |
 | `DefinitionFilesImpl.kt` | `DirectoryDefinitionFiles`（temp→fsync→ATOMIC_MOVE、ファイル名のみ許可）と `InMemoryDefinitionFiles`。 |
 | `ProductSsmVocabulary.kt` | 製品語彙（12 標準 ID）。#63 の `FieldSsmVocabulary` は変更なし。 |
 | `DefinitionProductCatalog.kt` | `ProductCatalog` 実装。`items()`（接続前）、追加の `items(init)`（ROM ID・対応ビット反映）、`vocabulary()`、`bind(ids, init)`（標準 ID へ re-key、定義 ID・アドレス・ROM ID は外へ出さない）。 |
-| `KLineCapacity.kt` | `KLineTiming`（時間モデル）、`KLineCapacity.estimate` / `refusal`。 |
+| `KLineCapacity.kt` | `KLineSetting`（時間モデル）、`KLineCapacity.estimate` / `refusal`。 |
 | `SyntheticSsmEcu.kt` | 合成 SSM ECU（0xBF/0xA8 のみ応答、エコー付き、K-Line 時間モデル・無応答注入）、`SyntheticProductDefinition`（同梱合成定義の読込）、`SyntheticSsmEcu.transportFactory(...)`。 |
 | `src/main/resources/.../product/synthetic_product_definition.xml` | 自作の合成定義（ID S*/X*、アドレス 0x0E1xxx、ECU ID `5E5E5E5E5E` はいずれも創作。RomRaider 定義由来ではない）。標準 11 項目＋ECU 固有 1 項目（FBKC）＋充填 12 項目＋計算項目 1。 |
 | `config/profile/BuiltInProfiles.kt` | 製品プリセット `PRODUCT`（下表）。既存 `ALL`/`IDS`（standard/engine/driving/logger）は不変。`byId` は ALL の次に PRODUCT を検索（ID 重複なし、既存 ID の結果は不変）。 |
@@ -59,7 +59,7 @@
 
 ## 測定（仮想 ECU、`ProductThroughputTest`）
 
-条件: `SyntheticSsmEcu`（エコーあり）＋`KLineTiming()` 既定値、仮想クロック、既存 `SsmReader`（既定タイムアウト）で 50 周期。4/8/12 は標準項目（エンジン回転 2 byte、MAF 2 byte）、20 は標準 12＋充填 8。
+条件: `SyntheticSsmEcu`（エコーあり）＋`KLineSetting()` 既定値、仮想クロック、既存 `SsmReader`（既定タイムアウト）で 50 周期。4/8/12 は標準項目（エンジン回転 2 byte、MAF 2 byte）、20 は標準 12＋充填 8。
 
 | 項目数 | アドレス数 | 要求/周期 | バイト/周期 | 実測周期 ms（仮想） | 実効 Hz | 推定周期 ms | 推奨上限 Hz (×0.8) | 欠測 | タイムアウト | 周期数 | 備考 |
 |---|---|---|---|---|---|---|---|---|---|---|---|

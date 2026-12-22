@@ -2,6 +2,10 @@ package io.github.zawa356.romlogger.core.vehicle.openport
 
 import io.github.zawa356.romlogger.core.vehicle.field.FieldVehicleLimits
 import io.github.zawa356.romlogger.core.util.Clock
+import io.github.zawa356.romlogger.core.vehicle.AdapterSetting
+import io.github.zawa356.romlogger.core.vehicle.AdapterSettingResult
+import io.github.zawa356.romlogger.core.vehicle.DroppedRecords
+import io.github.zawa356.romlogger.core.vehicle.EcuLinkFacts
 import io.github.zawa356.romlogger.core.vehicle.VehicleTransport
 import io.github.zawa356.romlogger.core.vehicle.adapter.SsmRequestAllowlist
 import java.io.IOException
@@ -86,6 +90,19 @@ class OpenPortLink(
     var droppedRecords = 0
         private set
 
+    /** Form of the last reply that matched nothing (verb and number of tokens, no text), e.g. `ars/3`. */
+    var lastStrayShape: String? = null
+        private set
+
+    private val droppedByStatus = LinkedHashMap<Int, DroppedRecords>()
+
+    /** [droppedRecords] by status byte with body lengths (no content), most frequent first. */
+    fun droppedByStatus(): List<DroppedRecords> = droppedByStatus.values.sortedByDescending { it.count }
+
+    /** ECU data bytes received on this link. */
+    var receivedDataBytes = 0L
+        private set
+
     private val unmatched = ArrayDeque<String>()
 
     /** A command went unanswered; only cleanup may be sent (see class doc). */
@@ -111,6 +128,7 @@ class OpenPortLink(
     val discardedBytes: Long get() = decoder.discardedBytes
 
     private fun noteUnmatched(ev: OpenPortEvent) {
+        if (ev is OpenPortEvent.Reply) lastStrayShape = "ar${ev.verb}/${ev.tokens.size}"
         val text = when (ev) {
             is OpenPortEvent.Reply -> "ar${ev.verb}${ev.rest}"
             is OpenPortEvent.Frame -> "record ch=${ev.channel} status=0x%02X len=${ev.body.size}".format(ev.status)
@@ -146,7 +164,7 @@ class OpenPortLink(
             }
             if (command.numbered && !isReplyTo(command, n, ev)) { strayReplies++; noteUnmatched(ev); continue }
             // A late numbered reply of an earlier, timed-out command is not ours.
-            if (!command.numbered && ev.verb == 'e' && ev.tokens.size >= 2) { strayReplies++; noteUnmatched(ev); continue }
+            if (!command.numbered && (ev.verb == 'e' && ev.tokens.size >= 2 || ev.verb == 'o' && ev.tokens.isNotEmpty())) { strayReplies++; noteUnmatched(ev); continue }
             if (ev.verb == 'e') {
                 val code = ev.tokens.firstOrNull()?.toIntOrNull()
                 throw OpenPortException("${describe(command)} refused by adapter (J2534 error $code)", code)
@@ -250,9 +268,16 @@ class OpenPortLink(
         val ev = decoder.next() ?: return null
         if (ev is OpenPortEvent.Frame) {
             val data = OpenPortKLineRecords.dataOf(ev)
-            if (data == null) droppedRecords++ else data.forEach { kLineData.add(it) }
+            if (data == null) noteDropped(ev) else { receivedDataBytes += data.size; data.forEach { kLineData.add(it) } }
         }
         return ev
+    }
+
+    private fun noteDropped(ev: OpenPortEvent.Frame) {
+        droppedRecords++
+        val n = ev.body.size
+        val old = droppedByStatus[ev.status] ?: DroppedRecords(ev.status, 0, n, n)
+        droppedByStatus[ev.status] = DroppedRecords(ev.status, old.count + 1, minOf(old.minLength, n), maxOf(old.maxLength, n))
     }
 
     private fun send(bytes: ByteArray) {
@@ -344,10 +369,17 @@ data class OpenPortIdentity(
  */
 class OpenPortSession(
     private val io: UsbBulkIo,
-    clock: Clock,
+    private val clock: Clock,
     timeouts: OpenPortTimeouts = OpenPortTimeouts(),
 ) : AutoCloseable {
     private val link = OpenPortLink(io, clock, timeouts)
+    private val settings = mutableListOf<AdapterSetting>()
+    private var requestsSent = 0
+    private var maxSendMs = 0L
+
+    /** The adapter refused a setting the ECU cannot be read without: trying again gives the same answer. */
+    var requiredSettingRefused = false
+        private set
     private var channelOpen = false
     @Volatile
     private var closed = false
@@ -416,15 +448,7 @@ class OpenPortSession(
             failedStep = "open:vbatt_too_high"
             throw OpenPortException("pin 16 reads $mv mV: a vehicle may be connected; refusing (adapter-only)")
         }
-        step("open:ato3") { link.execute(OpenPortCommand.OpenSsmKLine) }
-        channelOpen = true
-        try {
-            step("open:atf3") { link.execute(OpenPortCommand.PassAllFilter) }
-        } catch (e: OpenPortException) {
-            releaseChannel()
-            throw e
-        }
-        link.discardKLineData()
+        openChannel()
         return Transport()
     }
 
@@ -457,16 +481,42 @@ class OpenPortSession(
             failedStep = "open:vbatt_out_of_vehicle_range"
             throw OpenPortException("pin 16 reads $mv mV: outside the vehicle window; refusing")
         }
+        openChannel()
+        return Transport(authorization)
+    }
+
+    /** `ato3`, the K-line settings, then the pass-all filter; any failure releases the channel. */
+    private fun openChannel() {
         step("open:ato3") { link.execute(OpenPortCommand.OpenSsmKLine) }
         channelOpen = true
         try {
+            step(SETTINGS_STEP) { applySettings() }
             step("open:atf3") { link.execute(OpenPortCommand.PassAllFilter) }
         } catch (e: OpenPortException) {
             releaseChannel()
             throw e
         }
         link.discardKLineData()
-        return Transport(authorization)
+    }
+
+    /** A refused optional setting is noted; a refused [KLineSetting.P4_MIN] or no reply ends the session. */
+    private fun applySettings() {
+        settings.clear()
+        for (s in KLineSetting.entries) {
+            fun note(r: AdapterSettingResult, code: Int? = null) { settings += AdapterSetting(s.factName, r, code) }
+            try {
+                link.execute(OpenPortCommand.SetKLineSetting(s))
+                note(AdapterSettingResult.ACCEPTED)
+            } catch (e: OpenPortException) {
+                if (link.gone) throw e
+                if (link.outOfSync) {
+                    note(AdapterSettingResult.NO_REPLY)
+                    throw OpenPortException("$s: ${e.message}" + (link.lastStrayShape?.let { "; other reply: $it" } ?: ""))
+                }
+                note(AdapterSettingResult.REFUSED, e.j2534Error)
+                if (s == KLineSetting.P4_MIN) { requiredSettingRefused = true; throw OpenPortException("$s: ${e.message}", e.j2534Error) }
+            }
+        }
     }
 
     /**
@@ -530,7 +580,10 @@ class OpenPortSession(
             if (closed) throw IOException("session closed")
             if (authorization?.isRevoked == true) throw IOException("field authorization revoked; not sent")
             SsmRequestAllowlist.check(bytes)?.let { throw IOException("refused: $it") }
+            val t0 = clock.nowMs()
             link.execute(OpenPortCommand.TransmitSsm(bytes))
+            requestsSent++
+            maxSendMs = maxOf(maxSendMs, clock.nowMs() - t0)
             return bytes.size
         }
 
@@ -544,12 +597,17 @@ class OpenPortSession(
             }
         }
 
+        override fun linkFacts() = EcuLinkFacts(settings.toList(), requestsSent, maxSendMs, link.receivedDataBytes, link.droppedByStatus())
+
         override fun close() = this@OpenPortSession.close()
     }
 
     companion object {
         /** Above this, pin 16 looks powered by a vehicle (USB alone reads ~0.1 V publicly). */
         const val VEHICLE_ABSENT_MAX_MV = 3_000
+
+        /** [failedStep] when the K-line settings could not be applied. */
+        const val SETTINGS_STEP = "open:ats3"
         private const val MAX_PLAUSIBLE_MV = 60_000
     }
 }

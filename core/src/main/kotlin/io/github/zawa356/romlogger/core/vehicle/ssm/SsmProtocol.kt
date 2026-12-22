@@ -59,7 +59,8 @@ enum class SsmErrorKind {
     GARBAGE,
 }
 
-data class SsmError(val kind: SsmErrorKind, val detail: String)
+/** [partialBytes]: bytes of an incomplete response received before a [SsmErrorKind.TIMEOUT]. */
+data class SsmError(val kind: SsmErrorKind, val detail: String, val partialBytes: Int? = null)
 
 /** Typed result; failures never carry substitute values. */
 sealed interface SsmOutcome<out T> {

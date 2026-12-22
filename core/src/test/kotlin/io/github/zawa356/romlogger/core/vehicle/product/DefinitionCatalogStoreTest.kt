@@ -56,7 +56,7 @@ class DefinitionCatalogStoreTest {
             ByteArray(DefinitionCatalogStore.MAX_DEFINITION_BYTES + 1) { ' '.code.toByte() } to "大きすぎ",
             ByteArray(0) to "空",
             """<?xml version="1.0"?><!DOCTYPE logger [<!ENTITY x SYSTEM "file:///etc/passwd">]><logger>&x;</logger>""".toByteArray() to "ENTITY",
-            """<!DOCTYPE logger [<!ELEMENT logger ANY>]><logger/>""".toByteArray() to "DOCTYPE",
+            """<!DOCTYPE logger [<!ELEMENT logger ANY><?x y?>]><logger/>""".toByteArray() to "DOCTYPE",
             String(good).replace("Engine Speed", "Engine\u0000Speed").toByteArray() to "UTF-8",
             "<logger><protocols><protocol id=\"SSM\">".toByteArray() to "構文",
             "<notlogger/>".toByteArray() to "<logger>",
@@ -69,6 +69,21 @@ class DefinitionCatalogStoreTest {
             assertSame(old, s.active())
         }
         assertEquals(before, files.names().associateWith { files.read(it)!!.toList() })
+    }
+
+    /** rc.1 on the X10: the owner's definition has its DTD inside the file and was refused. */
+    @Test fun importsAndRestoresADefinitionWithItsDtdInside() {
+        val text = String(good)
+        val at = text.indexOf("<logger")
+        val withDtd = (text.substring(0, at) + "<!DOCTYPE logger [\n<!ELEMENT logger ( protocols ) >\n<!ATTLIST logger version CDATA #IMPLIED >\n]>\n" +
+            text.substring(at)).toByteArray()
+        val files = InMemoryDefinitionFiles()
+        val plain = assertIs<ImportResult.Imported>(DefinitionCatalogStore(InMemoryDefinitionFiles(), clock).import("a.xml", good)).catalog
+        val c = assertIs<ImportResult.Imported>(DefinitionCatalogStore(files, clock).import("a.xml", withDtd)).catalog
+        assertEquals(plain.summary.mappedParameters, c.summary.mappedParameters)
+        // The original bytes are stored, so a restart validates the same file again.
+        assertTrue(files.read(DefinitionCatalogStore.xmlName(LoggerDefinitionParser.sha256Hex(withDtd)))!!.contentEquals(withDtd))
+        assertEquals(c.summary, assertNotNull(DefinitionCatalogStore(files, clock).active()).summary)
     }
 
     @Test fun writeFailureKeepsOldCatalogAndFiles() {

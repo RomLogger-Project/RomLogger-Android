@@ -41,7 +41,7 @@ import io.github.zawa356.romlogger.core.vehicle.adapter.AllowlistedSsmTransport
 import io.github.zawa356.romlogger.core.vehicle.product.DefinitionCatalogStore
 import io.github.zawa356.romlogger.core.vehicle.product.ImportResult
 import io.github.zawa356.romlogger.core.vehicle.product.InMemoryDefinitionFiles
-import io.github.zawa356.romlogger.core.vehicle.product.KLineTiming
+import io.github.zawa356.romlogger.core.vehicle.product.KLineSetting
 import io.github.zawa356.romlogger.core.vehicle.product.ProductCatalog
 import io.github.zawa356.romlogger.core.vehicle.product.SyntheticProductDefinition
 import io.github.zawa356.romlogger.core.vehicle.product.SyntheticSsmEcu
@@ -135,7 +135,7 @@ class LiveCapabilitySyncE2ETest {
         val cat = import()
         val revisions = ProfileRevisionFactory(UuidGenerator, clock, cat.vocabulary())
         val observer = EcuCapabilityObserver()
-        val inner = SyntheticSsmEcu.transportFactory(clock, KLineTiming()) { ms -> if (ms > 0) Thread.sleep(ms) }
+        val inner = SyntheticSsmEcu.transportFactory(clock, KLineSetting()) { ms -> if (ms > 0) Thread.sleep(ms) }
         fun bindings(p: MeasurementProfile, rev: ProfileRevision): List<SourceBinding> {
             val ids = rev.parameters.filter { it.channel == ChannelKind.ECU }.map { it.parameterId }
             val src = SsmEcuSource({ AllowlistedSsmTransport(inner.open()) }, cat.bind(ids, null).addresses, io, clock,

@@ -121,6 +121,17 @@ class UsbAutoStartControllerTest {
         assertEquals(UsbAutoStartStatus.RunningByUsb, h.c.status.value)
     }
 
+    @Test fun adapterBackWithoutPermissionThenUnpluggedStillStopsTheRun() = runTest {
+        val h = Harness(this)
+        h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
+        h.logger.value = LoggerState.LOGGING; runCurrent()
+        h.usb.value = UsbAttachState.PERMISSION_PENDING; runCurrent() // the new attach overtook the old detach
+        h.usb.value = UsbAttachState.PERMISSION_DENIED; runCurrent()
+        h.usb.value = UsbAttachState.NONE; runCurrent()
+        h.t.advance(grace)
+        assertEquals(1, h.stops)
+    }
+
     @Test fun manualRunIsNeverStoppedOrRestartedByUsb() = runTest {
         val h = Harness(this)
         h.logger.value = LoggerState.LOGGING; runCurrent() // started by the user

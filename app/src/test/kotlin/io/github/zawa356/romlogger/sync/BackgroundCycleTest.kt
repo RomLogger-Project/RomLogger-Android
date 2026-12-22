@@ -34,6 +34,20 @@ class BackgroundCycleTest {
         assertEquals(listOf(3, 2, 1, 2, 1), listOf(telemetryRuns, status, reconcile, poll, purge))
     }
 
+    @Test fun aBacklogIsReportedAndDoesNotPollTheServerMoreOften() {
+        var poll = 0; var display = 0
+        val tel = object : SyncRunner {
+            override val status: StateFlow<SyncStatus> = MutableStateFlow(SyncStatus(SyncPhase.IDLE))
+            override val lastBatchFull = true
+            override fun runOnce() = SyncCycleResult.PROGRESS
+        }
+        val c = BackgroundCycle(tel, clock, statusReport = {}, remoteReconcile = {}, remotePoll = { poll++ }, remoteFast = { true },
+            displayPoll = { display++ })
+        repeat(9) { c.runOnce(); now += 500 } // 4 s of back-to-back batches
+        assertEquals(true, c.lastBatchFull)
+        assertEquals(listOf(3, 3), listOf(poll, display)) // at 0, 2 and 4 s
+    }
+
     @Test fun anUndeliveredCapabilitySnapshotKeepsTheOneTimeWorkerRetrying() {
         var result = CapabilitySyncResult.RETRY_LATER
         var throws = false

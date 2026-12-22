@@ -13,7 +13,7 @@ import io.github.zawa356.romlogger.core.util.Clock
  * files stay untouched):
  * 1. size limit [MAX_DEFINITION_BYTES] (also enforced by the parser while reading);
  * 2. [LoggerDefinitionParser]: UTF-8 only, NUL bytes refused, ENTITY declarations and any
- *    DOCTYPE other than the plain RomRaider `<!DOCTYPE logger SYSTEM "...">` refused, external
+ *    DOCTYPE other than RomRaider's own (external reference or plain inline DTD) refused, external
  *    entities/DTD loading/XInclude disabled; conversions only through the safe
  *    [io.github.zawa356.romlogger.core.definitions.ConversionExpression] evaluator (no code
  *    execution from XML);

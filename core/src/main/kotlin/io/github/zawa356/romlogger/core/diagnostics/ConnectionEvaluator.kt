@@ -5,6 +5,7 @@ import io.github.zawa356.romlogger.core.acquisition.SourceStatus
 import io.github.zawa356.romlogger.core.sync.SyncPhase
 import io.github.zawa356.romlogger.core.vehicle.daily.EcuReadinessReasons
 import io.github.zawa356.romlogger.core.vehicle.field.FieldVehicleLimits
+import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortSession
 
 /**
  * S8: connection stages from already observed facts (docs/progress/S8-contract.md). Pure: no I/O,
@@ -216,6 +217,7 @@ fun adapterIssueOfOpenFailure(safetyRefused: Boolean, failedStep: String?, firmw
     safetyRefused && firmware != null && !FieldVehicleLimits.isAcceptedFirmware(firmware) -> DiagIssue.ADAPTER_FIRMWARE_UNSUPPORTED
     failedStep == "open:vbatt_unreadable" -> DiagIssue.ADAPTER_VOLTAGE_UNREADABLE
     failedStep == "open:vbatt_out_of_vehicle_range" -> DiagIssue.ADAPTER_VOLTAGE_OUT_OF_RANGE
+    failedStep == OpenPortSession.SETTINGS_STEP -> DiagIssue.ADAPTER_SETTING_FAILED
     safetyRefused -> null
     failedStep != null && failedStep.startsWith("identify:") -> DiagIssue.ADAPTER_IDENTIFY_FAILED
     else -> DiagIssue.ADAPTER_OPEN_FAILED

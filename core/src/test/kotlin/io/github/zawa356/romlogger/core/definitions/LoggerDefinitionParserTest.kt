@@ -87,12 +87,85 @@ class LoggerDefinitionParserTest {
         val d = parse("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE logger SYSTEM \"logger.dtd\">\n$body")
         assertEquals("P8", d.parameters.single().id)
         assertNotNull(parse("<!DOCTYPE logger>$body"))
-        assertFailsWith<DefinitionParseException>("internal subset") { parse("<!DOCTYPE logger [ ]>$body") }
         assertFailsWith<DefinitionParseException>("other root") { parse("<!DOCTYPE x SYSTEM \"logger.dtd\">$body") }
         assertFailsWith<DefinitionParseException>("two doctypes") { parse("<!DOCTYPE logger><!DOCTYPE logger>$body") }
         assertFailsWith<DefinitionParseException> { parse("<?xml version=\"1.0\"?><!doctype logger SYSTEM \"http://example.invalid/x.dtd\"><logger/>") }
         assertFailsWith<DefinitionParseException> { parse("<!DOCTYPE x [<!ENTITY % p SYSTEM \"http://example.invalid/p\"> %p;]><logger/>") }
         assertFailsWith<DefinitionParseException>("entity without doctype") { parse("<logger><!ENTITY a \"b\"></logger>") }
+    }
+
+    /** Structure of the DTD inside real RomRaider definitions (v370); the content is synthetic. */
+    private val realShapeSubset = """
+        <!ELEMENT address ( #PCDATA ) >
+        <!ATTLIST address length CDATA #IMPLIED >
+        <!ATTLIST address bit ( 0 | 1 | 2 ) #IMPLIED >
+
+        <!ELEMENT ref EMPTY >
+        <!ATTLIST ref parameter IDREF #IMPLIED >
+        <!ELEMENT conversion ( replace* ) >
+        <!ATTLIST conversion format ( 0 | 0.0 | 0.00) #REQUIRED >
+        <!ELEMENT parameter ( ( address+, conversions?) | (depends, conversions?) ) >
+        <!ATTLIST parameter id ID #REQUIRED
+                            name CDATA #REQUIRED >
+        <!ELEMENT logger ( protocols ) >
+        """
+
+    private fun withDoctype(doctype: String) = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!--synthetic header-->\n$doctype\n" +
+        "<logger version=\"370\"><protocols><protocol id=\"SSM\"><parameters><parameter id=\"P8\" name=\"Engine Speed\">" +
+        "<address length=\"2\">0x00000E</address><conversions><conversion units=\"rpm\" expr=\"x/4\"/></conversions></parameter>" +
+        "</parameters></protocol></protocols></logger>"
+
+    @Test fun acceptsAnInternalSubsetOfPlainElementAndAttlistDeclarations() {
+        for (doctype in listOf("<!DOCTYPE logger [$realShapeSubset]>", "<!DOCTYPE logger[]>", "<!DOCTYPE logger [ ] >",
+            "<!DOCTYPE logger [${realShapeSubset.replace("\n", "\r\n")}]>")) {
+            val xml = withDoctype(doctype)
+            val d = parse(xml)
+            assertEquals("370", d.version, doctype)
+            assertEquals("P8", d.parameters.single().id)
+            assertEquals(LoggerDefinitionParser.sha256Hex(xml.toByteArray()), d.fingerprint, "fingerprint is over the original bytes")
+        }
+    }
+
+    @Test fun acceptsALargeInternalSubset() {
+        val many = "<!ELEMENT a ( b | c ) >\n".repeat(50_000)
+        assertEquals("P8", parse(withDoctype("<!DOCTYPE logger [$many]>")).parameters.single().id)
+        val long = "<!ELEMENT a ( b${" | c".repeat(200_000)} ) >"
+        assertEquals("P8", parse(withDoctype("<!DOCTYPE logger [$long]>")).parameters.single().id)
+    }
+
+    @Test fun rejectsEverythingElseInAnInternalSubset() {
+        val ok = "<!ELEMENT logger ANY>"
+        val bad = mapOf(
+            "general entity" to "<!DOCTYPE logger [$ok<!ENTITY a \"b\">]>",
+            "external entity" to "<!DOCTYPE logger [$ok<!ENTITY a SYSTEM \"file:///etc/passwd\">]>",
+            "parameter entity" to "<!DOCTYPE logger [<!ENTITY % p SYSTEM \"http://example.invalid/p\">%p;]>",
+            "parameter reference" to "<!DOCTYPE logger [$ok%p;]>",
+            "parameter reference in a declaration" to "<!DOCTYPE logger [<!ELEMENT logger %p;>]>",
+            "notation" to "<!DOCTYPE logger [$ok<!NOTATION n SYSTEM \"x\">]>",
+            "notation attribute" to "<!DOCTYPE logger [<!ATTLIST logger a NOTATION (n) #IMPLIED>]>",
+            "entity attribute" to "<!DOCTYPE logger [<!ATTLIST logger a ENTITY #IMPLIED>]>",
+            "entities attribute" to "<!DOCTYPE logger [<!ATTLIST logger a ENTITIES #IMPLIED>]>",
+            "processing instruction" to "<!DOCTYPE logger [$ok<?x y?>]>",
+            "comment" to "<!DOCTYPE logger [$ok<!-- c -->]>",
+            "default value" to "<!DOCTYPE logger [<!ATTLIST logger version CDATA \"9\">]>",
+            "default value, single quotes" to "<!DOCTYPE logger [<!ATTLIST logger version CDATA '9'>]>",
+            "fixed value" to "<!DOCTYPE logger [<!ATTLIST logger version CDATA #FIXED \"9\">]>",
+            "conditional section" to "<!DOCTYPE logger [<![INCLUDE[$ok]]>]>",
+            "text" to "<!DOCTYPE logger [$ok x]>",
+            "other declaration name" to "<!DOCTYPE logger [<!ELEMENTX logger ANY>]>",
+            "nested doctype" to "<!DOCTYPE logger [$ok<!DOCTYPE logger>]>",
+            "second doctype" to "<!DOCTYPE logger [$ok]><!DOCTYPE logger>",
+            "other root" to "<!DOCTYPE x [$ok]>",
+            "external DTD and internal subset" to "<!DOCTYPE logger SYSTEM \"logger.dtd\" [$ok]>",
+            "unclosed declaration" to "<!DOCTYPE logger [<!ELEMENT logger ANY",
+            "unclosed subset" to "<!DOCTYPE logger [$ok",
+            "no closing bracket" to "<!DOCTYPE logger [$ok]",
+        )
+        for ((what, doctype) in bad) {
+            // The rejection must come from the byte-level check: Android's parser may ignore the hardening features.
+            val e = assertFailsWith<DefinitionParseException>(what) { parse(withDoctype(doctype)) }
+            assertTrue("DOCTYPE is not allowed" in e.message!! || "ENTITY declarations" in e.message!!, "$what: ${e.message}")
+        }
     }
 
     @Test fun realWorldShapesLongEcuIdListsLongDescAndBadEntriesAreTolerated() {

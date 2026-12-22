@@ -13,6 +13,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -23,7 +24,7 @@ private fun rec(ch: Int, status: Int, vararg body: Int) =
         ByteArray(body.size) { body[it].toByte() }
 
 /** Commands the transport is allowed to put on the wire (by line prefix). */
-private val ALLOWED_LINE = Regex("^(ati|atr 16 \\d+|ata \\d+|ato3 4608 4800 0 \\d+|atf3 1 0 1 \\d+|att3 \\d+ 0 \\d+ \\d+|atc3 \\d+)$")
+private val ALLOWED_LINE = Regex("^(ati|atr 16 \\d+|ata \\d+|ato3 512 4800 0 \\d+|ats3 (7 1|10 1|12 0|32 0|22 0)|atf3 1 0 1 \\d+|att3 \\d+ 0 \\d+ \\d+|atc3 \\d+)$")
 
 class OpenPortTransportTest {
     private val clock = ManualClock()
@@ -40,7 +41,7 @@ class OpenPortTransportTest {
     fun commandEncoding() {
         assertContentEquals(ascii("ati\r\n"), OpenPortCommand.Identify.toBytes(0))
         assertContentEquals(ascii("ata 300\r\n"), OpenPortCommand.CloseAll.toBytes(300))
-        assertContentEquals(ascii("ato3 4608 4800 0 301\r\n"), OpenPortCommand.OpenSsmKLine.toBytes(301))
+        assertContentEquals(ascii("ato3 512 4800 0 301\r\n"), OpenPortCommand.OpenSsmKLine.toBytes(301))
         assertContentEquals(ascii("atf3 1 0 1 302\r\n") + byteArrayOf(0, 0), OpenPortCommand.PassAllFilter.toBytes(302))
         assertContentEquals(ascii("atc3 303\r\n"), OpenPortCommand.CloseSsmKLine.toBytes(303))
         assertContentEquals(ascii("atr 16 304\r\n"), OpenPortCommand.ReadBatteryVoltage.toBytes(304))
@@ -63,7 +64,10 @@ class OpenPortTransportTest {
     fun commandSetIsClosed() {
         val subclasses = OpenPortCommand::class.java.permittedSubclasses.map { it.simpleName }.toSet()
         assertEquals(setOf("Identify", "ReadBatteryVoltage", "CloseAll", "OpenSsmKLine", "PassAllFilter",
-            "CloseSsmKLine", "TransmitSsm"), subclasses)
+            "CloseSsmKLine", "TransmitSsm", "SetKLineSetting"), subclasses)
+        assertEquals(listOf("ats3 7 1\r\n", "ats3 10 1\r\n", "ats3 12 0\r\n",
+            "ats3 32 0\r\n", "ats3 22 0\r\n"),
+            KLineSetting.entries.map { String(OpenPortCommand.SetKLineSetting(it).toBytes(9), Charsets.US_ASCII) })
     }
 
     // ---- decoding ----
@@ -165,7 +169,7 @@ class OpenPortTransportTest {
         assertEquals(mapOf("ecu.engine_speed" to 2000.0, "ecu.coolant_temp" to 82.0), r.values.associate { it.parameterId to it.value })
         s.close()
         val heads = dev.lines.map { it.split(' ').first() }
-        assertEquals(listOf("ati", "atr", "ata", "atr", "ato3", "atf3", "att3", "att3", "atc3", "ata"), heads)
+        assertEquals(listOf("ati", "atr", "ata", "atr", "ato3", "ats3", "ats3", "ats3", "ats3", "ats3", "atf3", "att3", "att3", "atc3", "ata"), heads)
         assertOnlyAllowedLines()
         assertEquals(2, ecu.requests.size)
         assertTrue(ecu.rejected.isEmpty())
@@ -382,7 +386,7 @@ class OpenPortTransportTest {
         assertEquals(mapOf("ecu.engine_speed" to 2000.0, "ecu.coolant_temp" to 82.0), r.values.associate { it.parameterId to it.value })
         s.close()
         assertEquals(
-            listOf("ati", "atr", "ata", "atr", "ato3", "atf3", "att3", "att3", "atc3", "ata"),
+            listOf("ati", "atr", "ata", "atr", "ato3", "ats3", "ats3", "ats3", "ats3", "ats3", "atf3", "att3", "att3", "atc3", "ata"),
             dev.lines.map { it.split(' ').first() },
         )
         assertOnlyAllowedLines()
@@ -566,5 +570,123 @@ class OpenPortTransportTest {
         val s = OpenPortSession(dev, clock)
         assertFailsWith<OpenPortException> { s.openSsmTransport() }
         assertEquals("open:vbatt_too_high", s.failedStep)
+    }
+
+    // ---- K-line timing (rc.1 vehicle check: init answered, address reads not) ----
+
+    private fun ackedSettings(t: io.github.zawa356.romlogger.core.vehicle.VehicleTransport) = t.linkFacts()!!.settings.map { it.name.name to it.result.name }
+
+    @Test
+    fun longReadsAreAnsweredOnceTheAdapterSendsWithoutGaps() {
+        dev.ecuGivesUpAfterMs = 80.0 // init: 6 bytes, about 42 ms with the default gap; the read below: 16 bytes, about 113 ms
+        val plan = listOf(TestParams.rpm, TestParams.coolant)
+        dev.appliesSettings = false
+        val slow = OpenPortSession(dev, clock)
+        SsmReader(slow.openSsmTransport(), clock).let { r ->
+            assertIs<SsmOutcome.Ok<*>>(r.init())
+            assertTrue(r.poll(r.plan(plan)).allFailed, "the symptom of rc.1")
+        }
+        slow.close()
+        dev.appliesSettings = true
+        val s = OpenPortSession(dev, clock)
+        val t = s.openSsmTransport()
+        val r = SsmReader(t, clock)
+        assertIs<SsmOutcome.Ok<*>>(r.init())
+        assertEquals(2, r.poll(r.plan(plan)).values.size)
+        assertEquals(listOf("P1_MAX" to "ACCEPTED", "P3_MIN" to "ACCEPTED", "P4_MIN" to "ACCEPTED",
+            "DATA_BITS" to "ACCEPTED", "PARITY" to "ACCEPTED"), ackedSettings(t))
+        s.close()
+        assertOnlyAllowedLines()
+    }
+
+    @Test
+    fun aRefusedTimingSettingIsNotedAndReadingGoesOn() {
+        dev.errorFor = "ats3 10" to 15
+        val s = OpenPortSession(dev, clock)
+        val t = s.openSsmTransport()
+        assertIs<SsmOutcome.Ok<*>>(SsmReader(t, clock).init())
+        assertTrue(t.linkFacts()!!.summary().startsWith("P1_MAX=ok P3_MIN=err15 P4_MIN=ok DATA_BITS=ok PARITY=ok tx=1 send=1ms rx="), t.linkFacts()!!.summary())
+        s.close()
+        assertTrue(s.closeReport!!.confirmed)
+    }
+
+    @Test
+    fun aRefusedP4MinIsAFailureBecauseTheEcuCannotBeReadWithoutIt() {
+        dev.errorFor = "ats3 12" to 15
+        val s = OpenPortSession(dev, clock)
+        val e = assertFailsWith<OpenPortException> { s.openSsmTransport() }
+        assertTrue("P4_MIN" in e.message!! && "15" in e.message!!, e.message)
+        assertTrue(s.requiredSettingRefused)
+        s.close()
+        assertTrue(s.closeReport!!.confirmed)
+        assertTrue(ecu.requests.isEmpty())
+    }
+
+    @Test
+    fun aLateNumberedReplyIsNotTakenForASetting() {
+        dev.atsReply = { "aro 300" }
+        OpenPortSession(dev, clock).use { s ->
+            val e = assertFailsWith<OpenPortException> { s.openSsmTransport() }
+            assertTrue("P1_MAX" in e.message!! && e.message!!.endsWith("other reply: aro/1"), e.message)
+        }
+    }
+
+    @Test
+    fun anUnansweredTimingSettingClosesTheLinkAndSendsNothingElse() {
+        dev.atsReply = null
+        val s = OpenPortSession(dev, clock)
+        assertFailsWith<OpenPortException> { s.openSsmTransport() }
+        assertEquals("open:ats3", s.failedStep)
+        assertFalse(s.requiredSettingRefused, "may be tried again")
+        s.close()
+        assertEquals(listOf("ati", "atr", "ata", "atr", "ato3", "ats3", "atc3", "ata"), dev.lines.map { it.split(' ').first() })
+        assertTrue(ecu.requests.isEmpty())
+    }
+
+    @Test
+    fun linkFactsCountDroppedRecordsByStatusAndLengthWithoutContent() {
+        dev.loopback = true
+        dev.startEndMarkers = true
+        val s = OpenPortSession(dev, clock)
+        val t = s.openSsmTransport()
+        SsmReader(t, clock).init()
+        val f = t.linkFacts()!!
+        assertEquals(1, f.requestsSent)
+        assertEquals(17L, f.receivedBytes)
+        assertEquals(mapOf(0xA0 to 4, 0x20 to 6, 0x60 to 4, 0x80 to 4), f.dropped.associate { it.status to it.maxLength })
+        assertTrue(Regex("P1_MAX=ok P3_MIN=ok P4_MIN=ok DATA_BITS=ok PARITY=ok tx=1 send=1ms rx=17 drop=[0-9A-F]{2}x1\\([46]\\)(,[0-9A-F]{2}x1\\([46]\\))+").matches(f.summary()), f.summary())
+        s.close()
+    }
+
+    /**
+     * Record layout seen on the vehicle with firmware 1.17.4877 (X270 USBPcap 2026-12-22, content here is
+     * synthetic): START, echo with the `aro` in the middle, END, START, data records of at most 32 bytes, END.
+     */
+    @Test
+    fun readsTheRecordLayoutOfTheVehicleCapture() {
+        dev.loopback = true
+        dev.aroInsideEcho = true
+        dev.startEndMarkers = true
+        dev.dataRecordChunk = 32
+        ecu.capabilities = ByteArray(48) { it.toByte() } // init answer of 62 bytes: 32 + 30
+        val ten = (0 until 10).map { i ->
+            ecu.putMemory(0x300 + i, i + 1)
+            io.github.zawa356.romlogger.core.vehicle.SsmParameterAddress.contiguous("t$i", 0x300 + i, 1) { it[0].toDouble() }
+        }
+        for (numbered in listOf(true, false)) for (packet in listOf(64, 7)) {
+            dev.omitSeq = !numbered
+            dev.packetSize = packet
+            val s = OpenPortSession(dev, clock)
+            val t = s.openSsmTransport()
+            val reader = SsmReader(t, clock)
+            val init = assertIs<SsmOutcome.Ok<io.github.zawa356.romlogger.core.vehicle.ssm.SsmInitResponse>>(reader.init())
+            assertEquals(48, init.value.capabilities.size)
+            repeat(3) {
+                val r = reader.poll(reader.plan(ten))
+                assertEquals((1..10).map { it.toDouble() }, r.values.map { it.value }, "numbered=$numbered packet=$packet")
+            }
+            s.close()
+            assertTrue(s.closeReport!!.confirmed)
+        }
     }
 }
