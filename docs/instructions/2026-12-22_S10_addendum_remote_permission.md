@@ -10,3 +10,8 @@ Server M3.1 #154（RomRaiderServer）と並行。既存のS10車載常用性改�
 - 必要箇所のみ実装、単体・既存模擬試験でON/OFF維持、run切替、プロセス再起動、停止優先、拒否、連続遠隔変更、能力不足を確認。Server M3.1がまだなら既存互換契約で進め、結合試験は後で実施可能。実車・本番・正式署名の操作は不要。
 - S8 #74（診断/記録終了修正）との共通ファイル、特に DailyVehicleFeature.kt と MeasurementService.kt は衝突の可能性。S8をmainに統合した時点で最新mainをS10へ取り込み、双方の変更を保持して解消。S9 #72との版・署名関連の境界を維持。別PRの取り込みやmainへのmergeを独断で行わない。
 - docs/progress/S10.md とPR #73に追加結果、設定初期値・移行、未確認事項を記録。独立レビュー、CI、P0/P1修正後Draft PRを更新。過剰なUI/認証基盤再設計、不要な試験工程追加は避ける。ECU書込み・リセット・FW更新・車両制御禁止。
+
+## 独立レビュー追記
+
+- P1（M3常設配送との既存互換問題）: RemoteCommandProcessor.handleLease は RECEIVED を記録後 flushReports(cfg) の成否を確認せず APPLYING に進む。sendReport は 409 を markReportUndeliverable して続行する。Server #150/#152 は受領報告409で適用を止める契約。明示拒否では適用せず、RECEIVED の受理を確認できない場合も適用を進めない（未受理・不明を成功にしない、既存journalで期限・再送・重複処理を決める）。409、通信失敗、受理成功のテストを追加。S8 #74統合後のコードを基準に解消するか、担当と重複しないよう既存差分を調整する。
+- 統合時のP2: S8のDiagnosticsShareText.VERSIONはRC名 0.1.0-rc.1 およびその flavor suffix を拒否して版を「不明」にする。S9統合後に許可リストの厳格さを維持しつつRC形式に対応しテストする。
