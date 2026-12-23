@@ -1,5 +1,6 @@
 package io.github.zawa356.romlogger.core.config.profile
 
+import io.github.zawa356.romlogger.core.acquisition.AcquisitionRequest
 import io.github.zawa356.romlogger.core.definitions.ParameterCatalog
 import io.github.zawa356.romlogger.core.definitions.StandardParameterCatalog
 import io.github.zawa356.romlogger.core.model.ChannelKind
@@ -62,7 +63,7 @@ class MeasurementProfileValidator(
             }
         }
 
-        checkHz(p.ecuTargetHz, limits.ecuHz, "ecu_target_hz", out, required = p.ecuParameters.isNotEmpty())
+        if (p.ecuTargetHz != AcquisitionRequest.FASTEST) checkHz(p.ecuTargetHz, limits.ecuHz, "ecu_target_hz", out, required = p.ecuParameters.isNotEmpty())
         checkHz(p.gnssHz, limits.gnssHz, "gnss_hz", out, required = p.gnssEnabled)
         checkHz(p.imuHz, limits.imuHz, "imu_hz", out, required = p.imuEnabled)
 

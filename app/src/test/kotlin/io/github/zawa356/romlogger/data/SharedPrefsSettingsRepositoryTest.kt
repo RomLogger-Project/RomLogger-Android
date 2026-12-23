@@ -15,6 +15,7 @@ class SharedPrefsSettingsRepositoryTest {
 
     @Test fun defaultsWhenEmpty() {
         assertEquals(AppSettings(), SharedPrefsSettingsRepository(ctx, "t_defaults").settings.value)
+        assertEquals("monitor", SharedPrefsSettingsRepository(ctx, "t_defaults", "monitor").settings.value.activeDisplayPresetId)
     }
 
     @Test fun roundTripSurvivesNewInstance() {

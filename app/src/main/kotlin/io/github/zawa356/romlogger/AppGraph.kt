@@ -102,7 +102,10 @@ class AppGraph(context: Context) {
         AndroidSqlDriver(db)
     }
 
-    val settings: SettingsRepository by lazy { SharedPrefsSettingsRepository(appContext) }
+    val settings: SettingsRepository by lazy {
+        if (BuildConfig.DAILY_VEHICLE) SharedPrefsSettingsRepository(appContext, defaultDisplayPresetId = BuiltInDisplayPresets.MONITOR)
+        else SharedPrefsSettingsRepository(appContext)
+    }
     private val keystoreTokens by lazy { KeystoreTokenStore(appContext) }
     val tokenStore: TokenStore get() = keystoreTokens
 
@@ -561,12 +564,12 @@ class AppGraph(context: Context) {
     /**
      * Profile of the next run. S6 daily: only the product presets (BuiltInProfiles.PRODUCT) are
      * offered; a stored ID outside them (e.g. the AppSettings default "standard") starts
-     * vehicle_first (2 items, 2 Hz, the #63 first-check conditions). Other builds: unchanged.
+     * vehicle_monitor. Other builds: unchanged.
      */
     fun activeProfile(s: AppSettings = settings.settings.value): MeasurementProfile =
         if (vehicle != null) {
             BuiltInProfiles.PRODUCT.firstOrNull { it.profileId == s.activeMeasurementProfileId }
-                ?: BuiltInProfiles.byId(BuiltInProfiles.VEHICLE_FIRST)!!
+                ?: BuiltInProfiles.byId(BuiltInProfiles.VEHICLE_MONITOR)!!
         } else {
             BuiltInProfiles.byId(s.activeMeasurementProfileId) ?: BuiltInProfiles.byId(BuiltInProfiles.STANDARD)!!
         }

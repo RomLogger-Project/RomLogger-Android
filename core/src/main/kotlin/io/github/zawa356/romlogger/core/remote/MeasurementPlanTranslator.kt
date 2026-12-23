@@ -1,5 +1,6 @@
 package io.github.zawa356.romlogger.core.remote
 
+import io.github.zawa356.romlogger.core.acquisition.AcquisitionRequest
 import io.github.zawa356.romlogger.core.config.profile.MeasurementProfile
 import io.github.zawa356.romlogger.core.config.profile.MeasurementProfileValidator
 import io.github.zawa356.romlogger.core.config.profile.ProfileLimits
@@ -93,7 +94,7 @@ class MeasurementPlanTranslator(
             version = 1,
             name = "Remote plan ${plan.planRevisionId.take(8)}",
             ecuParameters = ecu,
-            ecuTargetHz = ecuRates.singleOrNull() ?: d?.ecuTargetHz ?: DEFAULT_ECU_HZ,
+            ecuTargetHz = ecuRates.singleOrNull() ?: AcquisitionRequest.FASTEST,
             gnssEnabled = gnss,
             gnssHz = gnssRates.singleOrNull() ?: d?.gnssHz ?: DEFAULT_GNSS_HZ,
             imuEnabled = imu,
@@ -108,7 +109,6 @@ class MeasurementPlanTranslator(
         /** RomRaiderServer main b2c46fc `product_v1/measurement/service.py` PAYLOAD_SCHEMA. */
         val SUPPORTED_SCHEMAS = setOf("romlogger.measurement_plan.v1")
 
-        const val DEFAULT_ECU_HZ = 5.0
         const val DEFAULT_GNSS_HZ = 1.0
         const val DEFAULT_IMU_HZ = 20.0
 

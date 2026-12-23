@@ -3,6 +3,7 @@ package io.github.zawa356.romlogger.ui
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -23,6 +24,7 @@ import io.github.zawa356.romlogger.vehicle.VehicleSourceMode
 import io.github.zawa356.romlogger.vehicle.VehicleUi
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -107,7 +109,9 @@ class MeterHeaderTest {
         val meter = state(writeFailure = "disk full", cautions = threeCautions, message = "ECU の読取を停止しました", drops = 12)
         compose.setContent { RomLoggerTheme { MeterScreen(meter, onOpenSettings = {}) } }
         compose.onNodeWithText("保存失敗: disk full").assertIsDisplayed()
-        assertEquals(2, compose.onAllNodesWithText("ほか", substring = true).fetchSemanticsNodes().size) // cautions, details
+        val counts = compose.onAllNodesWithText("ほか", substring = true).fetchSemanticsNodes()
+            .map { n -> n.config[SemanticsProperties.Text].joinToString("") { it.text } }
+        assertTrue("$counts", counts.isNotEmpty() && counts.all { Regex("ほか[1-9]\\d?件").matches(it) })
     }
 
     @Test fun fitLinesKeepsRoomForTheCountOnlyWhenNeeded() {

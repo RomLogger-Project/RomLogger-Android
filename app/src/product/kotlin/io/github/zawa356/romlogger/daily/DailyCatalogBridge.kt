@@ -32,6 +32,12 @@ internal object DailyCatalogBridge {
         return VehicleTransportFactory { AllowlistedSsmTransport(inner.open()) }
     }
 
+    /** Expected cycles per second of [ids] without a fixed rate. */
+    fun fastestHz(binding: SsmDefinitionBinding, ids: List<String>): Double = KLineCapacity.fastestHz(binding, ids)
+
+    /** Items that take turns when there is no fixed rate. */
+    val slowParameters: Set<String> get() = KLineCapacity.SLOW_PARAMETERS
+
     /** K-line capacity refusal (Japanese, user facing) for [ids] at [targetHz], or null. */
     fun kLineRefusal(binding: SsmDefinitionBinding, ids: List<String>, targetHz: Double): String? =
         KLineCapacity.refusal(binding, ids, targetHz)

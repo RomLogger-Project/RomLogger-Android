@@ -147,7 +147,9 @@ fun SettingsScreen(
         if (measurementProfileIds.isEmpty()) {
             Text("選択可能なプロファイルなし", color = MeterColors.Dim)
         } else {
-            RadioList(measurementProfileIds, profileId, label = profileLabel) { profileId = it }
+            RadioList(measurementProfileIds, profileId, label = { id ->
+                profileLabel(id) + (vehicle?.expectedHz?.get(id)?.let { String.format(java.util.Locale.ROOT, "（見込み 毎秒 約%.0f回）", it) } ?: "")
+            }) { profileId = it }
         }
         SectionTitle("表示プリセット")
         RadioList(displayPresets.map { it.first }, presetId,

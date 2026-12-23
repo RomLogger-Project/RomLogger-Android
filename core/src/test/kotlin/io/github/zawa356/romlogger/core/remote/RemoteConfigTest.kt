@@ -1,6 +1,7 @@
 package io.github.zawa356.romlogger.core.remote
 
 import io.github.zawa356.romlogger.core.config.AppSettings
+import io.github.zawa356.romlogger.core.acquisition.AcquisitionRequest
 import io.github.zawa356.romlogger.core.config.profile.BuiltInProfiles
 import io.github.zawa356.romlogger.core.config.profile.MeasurementProfile
 import io.github.zawa356.romlogger.core.config.profile.ProfileRevisionFactory
@@ -140,6 +141,14 @@ class RemoteConfigTest {
         assertEquals(8.0, r.profile.ecuTargetHz)
         assertTrue(r.profile.gnssEnabled)
         assertEquals(false, r.profile.imuEnabled)
+    }
+
+    @Test fun planWithoutAnEcuRateReadsAsFastAsPossibleWhateverIsRunning() {
+        val json = planJson(uuid()).replace(Regex(",\\s*\"rate_hz\":[0-9.]+"), "")
+        val running = BuiltInProfiles.byId(BuiltInProfiles.VEHICLE_FIRST)!!
+        val r = assertIs<MeasurementPlanTranslator.Result.Ok>(
+            MeasurementPlanTranslator(StandardParameterCatalog, defaults = running).translate(MeasurementPlanJson.decode(json)))
+        assertEquals(AcquisitionRequest.FASTEST, r.profile.ecuTargetHz)
     }
 
     private fun rejectCode(json: String): String {

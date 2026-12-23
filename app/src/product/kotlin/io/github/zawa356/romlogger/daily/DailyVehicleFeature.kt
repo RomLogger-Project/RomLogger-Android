@@ -17,6 +17,7 @@ import io.github.zawa356.romlogger.core.acquisition.SourceStatus
 import io.github.zawa356.romlogger.core.capability.CapabilityView
 import io.github.zawa356.romlogger.core.capability.CapabilityViews
 import io.github.zawa356.romlogger.core.capability.EcuCapabilityObserver
+import io.github.zawa356.romlogger.core.config.profile.BuiltInProfiles
 import io.github.zawa356.romlogger.core.config.profile.ProfileLimits
 import io.github.zawa356.romlogger.core.definitions.LoggerDefinitionParser
 import io.github.zawa356.romlogger.core.definitions.ParameterCatalog
@@ -162,12 +163,12 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     }
 
     private inner class Link(val ssm: SsmEcuSource, val factory: DailyVehicleTransportFactory?, val auth: DailyRunAuthorization?,
-        val adapterOpen: AdapterOpenResult, targetHz: Double) {
+        val adapterOpen: AdapterOpenResult, expectedHz: Double) {
         @Volatile var stopped = false
         /** Review P1-1: first ECU value of this link (after open, init and post-init rebind/capacity). */
         val readiness = EcuLinkReadiness()
         /** S13: measured rate and failed reads, compared across a remote switch. */
-        val meter = EcuLinkQualityMeter(targetHz)
+        val meter = EcuLinkQualityMeter(expectedHz)
 
         /** S10: automatic run whose source will still retry by itself in state [st]. */
         fun keepsWaiting(st: SourceState): Boolean =
@@ -249,7 +250,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         if (ids.isEmpty() || ids.size != ecuIds.size) refuse("ECU 項目の指定が不正です")
         val limits = ProfileLimits()
         if (ids.size > limits.maxEcuParameters) refuse("ECU 項目が多すぎます（${ids.size} > ${limits.maxEcuParameters}）")
-        if (!targetHz.isFinite() || targetHz !in limits.ecuHz) refuse("取得周期 $targetHz Hz は使えません")
+        if (targetHz != AcquisitionRequest.FASTEST && targetHz !in limits.ecuHz) refuse("取得周期 $targetHz Hz は使えません")
         val vocab = cat.vocabulary()
         val items = cat.items().associateBy { it.parameterId }
         val notInCatalog = ids.filter { vocab.find(it) == null }
@@ -324,6 +325,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
             SsmEcuSourceConfig(
                 reconnectDelaysMs = DailyVehicleLimits.RECONNECT_BACKOFF_MS,
                 maxTargetHz = limits.ecuHz.endInclusive,
+                slowParameters = DailyCatalogBridge.slowParameters,
             ),
             provenance,
             rebindAfterInit = { init ->
@@ -339,7 +341,9 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                 b.addresses
             },
             reconnectDelay = openPortFactory?.takeIf { auth?.automatic == true }?.let { f -> f::nextReconnectDelayMs })
-        val link = Link(ssm, openPortFactory, auth, adapterOpen, targetHz)
+        // Without a fixed rate a switch is judged against the rate the K-Line should reach.
+        val expectedHz = if (targetHz == AcquisitionRequest.FASTEST) DailyCatalogBridge.fastestHz(pre, ids) else targetHz
+        val link = Link(ssm, openPortFactory, auth, adapterOpen, expectedHz)
         if (restore) restored = link
         else { beforeSwitch = if (remoteSwitch) current else null; switched = link.takeIf { remoteSwitch }; restored = null }
         val tapped = LinkSource(link) { o -> onObservation(o) }
@@ -876,6 +880,10 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
             VehicleParamUi(item.parameterId, item.name, item.unit, item.kind == CatalogItemKind.ECU_SPECIFIC, support,
                 item.detail ?: item.unsupported?.let { reasonText(it) })
         }
+        val expectedHz = cat?.let { c ->
+            BuiltInProfiles.PRODUCT.filter { it.ecuTargetHz == AcquisitionRequest.FASTEST }
+                .associate { it.profileId to DailyCatalogBridge.fastestHz(c.bind(it.ecuParameters, null), it.ecuParameters) }
+        }.orEmpty()
         val blockers = ArrayList<String>()
         if (cat == null) blockers += "定義ファイルが読み込まれていません"
         when (mode) {
@@ -900,6 +908,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                         s.mappedParameters, s.skippedEntries, s.synthetic)
                 },
                 params = params,
+                expectedHz = expectedHz,
                 startBlockers = blockers,
             )
         }

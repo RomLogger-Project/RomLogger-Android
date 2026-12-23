@@ -144,7 +144,9 @@ private fun ChipLines(chips: List<HeaderChip>, lines: Int, modifier: Modifier = 
         val width = constraints.maxWidth
         val gap = 6.dp.roundToPx()
         val lineHeight = 24.sp.roundToPx()
-        val moreWidth = subcompose("reserve") { ChipText(HeaderChip("ほか00件", moreColor, bold = true)) }.single().measure(Constraints()).width
+        val moreWidth = subcompose("reserve") { // measured only, never shown or read out
+            Box(Modifier.clearAndSetSemantics { }) { ChipText(HeaderChip("ほか00件", moreColor, bold = true)) }
+        }.single().measure(Constraints()).width
         val itemMax = if (chips.size > 1) (width - moreWidth - gap).coerceAtLeast(0) else width
         val items = chips.mapIndexed { i, chip -> subcompose(i) { ChipText(chip) }.single().measure(Constraints(maxWidth = itemMax)) }
         val fitted = fitLines(items.map { it.width }, width, lines, gap, moreWidth)

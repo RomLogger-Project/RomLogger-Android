@@ -1,16 +1,20 @@
 package io.github.zawa356.romlogger.core.vehicle.product
 
+import io.github.zawa356.romlogger.core.acquisition.AcquisitionRequest
 import io.github.zawa356.romlogger.core.config.profile.ProfileLimits
+import io.github.zawa356.romlogger.core.model.StandardParameters
 import io.github.zawa356.romlogger.core.util.Clock
 import io.github.zawa356.romlogger.core.vehicle.SsmDefinitionBinding
 import io.github.zawa356.romlogger.core.vehicle.SsmParameterAddress
+import io.github.zawa356.romlogger.core.vehicle.SsmReadSchedule
 import io.github.zawa356.romlogger.core.vehicle.SsmReader
 import io.github.zawa356.romlogger.core.vehicle.VehicleTransport
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmProtocol
 
 /**
  * Time model of one SSM2 exchange on K-Line (ISO 9141, 8N1 = [bitsPerByte] bits per byte).
- * All values are ASSUMPTIONS for estimates and the synthetic ECU, not measured on a vehicle:
+ * [ecuLatencyMs] + [interRequestGapMs] = 8 ms come from RomRaider on the owner's car (2026-12-22, X270,
+ * three request lengths): cycle ms = 35.1 + 8.33 x addresses. The split between the two is assumed:
  * - the request is on the wire once; the half-duplex echo is received while it is sent (no extra time);
  * - the ECU starts answering [ecuLatencyMs] after the request's last byte;
  * - the tester needs [interRequestGapMs] between the response and the next request
@@ -19,8 +23,8 @@ import io.github.zawa356.romlogger.core.vehicle.ssm.SsmProtocol
 data class KLineSetting(
     val baud: Int = 4800,
     val bitsPerByte: Int = 10,
-    val ecuLatencyMs: Double = 20.0,
-    val interRequestGapMs: Double = 5.0,
+    val ecuLatencyMs: Double = 5.0,
+    val interRequestGapMs: Double = 3.0,
 ) {
     init {
         require(baud > 0 && bitsPerByte > 0 && ecuLatencyMs >= 0 && interRequestGapMs >= 0) { "invalid KLineSetting" }
@@ -60,8 +64,12 @@ data class KLineEstimate(
  * over-capacity plan is refused with a Japanese reason that names a rate that would fit.
  */
 object KLineCapacity {
-    /** Accepted share of the estimated maximum rate (headroom for retries, ECU jitter, USB). */
-    const val MARGIN = 0.8
+    /** Accepted share of the estimated maximum for a rate that somebody asked for (it must be kept, so a little headroom). */
+    const val MARGIN = 0.9
+
+    /** Values that change slowly: read in turns when there is no fixed rate ([SsmReadSchedule]). */
+    val SLOW_PARAMETERS: Set<String> = setOf(StandardParameters.COOLANT_TEMP, StandardParameters.INTAKE_AIR_TEMP,
+        StandardParameters.BATTERY_VOLTAGE, StandardParameters.IAM).map { it.parameterId }.toSet()
 
     /** Chunks [parameters] exactly like [SsmReader.plan] (same splitting code) and prices each request. */
     fun estimate(parameters: List<SsmParameterAddress>, timing: KLineSetting = KLineSetting()): KLineEstimate {
@@ -82,12 +90,23 @@ object KLineCapacity {
     }
 
     /**
+     * Expected cycles per second of [ids] when read as fast as possible, from their number of
+     * addresses. An item not bound yet (ECU-specific, before the ECU init) counts as four addresses.
+     */
+    fun fastestHz(binding: SsmDefinitionBinding, ids: List<String>, timing: KLineSetting = KLineSetting()): Double {
+        require(ids.isNotEmpty()) { "no items" }
+        val all = ids.map { binding.addresses[it] ?: SsmParameterAddress.contiguous(it, 0, 4) { 0.0 } }
+        return 1000.0 / SsmReadSchedule(all, SLOW_PARAMETERS).turns.map { estimate(it, timing).cycleMs }.average()
+    }
+
+    /**
      * Refusal reason (Japanese, for the user and the remote-plan failure report) or null when
      * [ids] can be polled at [targetHz]. Rules:
      * - 1..[ProfileLimits.maxEcuParameters] distinct IDs, rate within [ProfileLimits.ecuHz];
      * - at least one ID must be bound in [binding] (unbound IDs are not a refusal: they are
      *   recorded as missing with their reason, never zero-filled);
-     * - [targetHz] must not exceed [KLineEstimate.recommendedMaxHz] of the bound items.
+     * - [targetHz] must not exceed [KLineEstimate.recommendedMaxHz] of the bound items; with
+     *   [AcquisitionRequest.FASTEST] there is no rate to miss.
      */
     fun refusal(
         binding: SsmDefinitionBinding,
@@ -101,13 +120,15 @@ object KLineCapacity {
         if (ids.size > limits.maxEcuParameters) {
             return "ECU 項目が多すぎます（${ids.size} 件 > 上限 ${limits.maxEcuParameters} 件）。間引かずに拒否しました"
         }
-        if (!targetHz.isFinite() || targetHz !in limits.ecuHz) {
+        val fastest = targetHz == AcquisitionRequest.FASTEST
+        if (!fastest && (!targetHz.isFinite() || targetHz !in limits.ecuHz)) {
             return "ECU 取得周期 $targetHz Hz は範囲外です（${limits.ecuHz.start}〜${limits.ecuHz.endInclusive} Hz）"
         }
         val bound = ids.mapNotNull { binding.addresses[it] }
         if (bound.isEmpty()) {
             return "読み取れる ECU 項目がありません: " + ids.joinToString { "$it=${binding.statuses[it]?.support?.wire ?: "unknown"}" }
         }
+        if (fastest) return null
         val e = estimate(bound, timing)
         if (targetHz > e.recommendedMaxHz) {
             return "K-Line 容量超過: ${bound.size} 項目（${e.addresses} アドレス、${e.requests} 要求）の推定周期 " +

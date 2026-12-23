@@ -81,7 +81,7 @@ class ProductThroughputTest {
 
     private fun write(rows: List<Row>) {
         val sb = StringBuilder()
-        sb.append("| 項目数 | アドレス数 | 要求/周期 | バイト/周期 | 実測周期 ms（仮想） | 実効 Hz | 推定周期 ms | 推奨上限 Hz (×0.8) | 欠測 | タイムアウト | 周期数 | 備考 |\n")
+        sb.append("| 項目数 | アドレス数 | 要求/周期 | バイト/周期 | 実測周期 ms（仮想） | 実効 Hz | 推定周期 ms | 推奨上限 Hz (×0.9) | 欠測 | タイムアウト | 周期数 | 備考 |\n")
         sb.append("|---|---|---|---|---|---|---|---|---|---|---|---|\n")
         for (r in rows) {
             sb.append("| ${r.items} | ${r.addresses} | ${r.requests} | ${r.bytes} | ${f(r.cycleMs)} | ${f(r.hz)} | ${f(r.estMs)} | ${f(1000.0 / r.estMs * KLineCapacity.MARGIN)} | ${r.missing} | ${r.timeouts} | ${r.cycles} | ")

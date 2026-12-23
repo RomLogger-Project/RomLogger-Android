@@ -136,9 +136,10 @@ class RemoteDisplayPresetReceiverTest {
 
     // ---------------------------------------------------------------- contract
 
-    @Test fun builtInDefinitionsEqualTheServerCopy() {
+    @Test fun serverCopyOfTheBuiltInDefinitionsIsTheSameAsOurs() {
         val server = (json("builtin_presets") as JsonArray).map { (DisplayPresetValidator.decode(it.toString()) as PresetValidation.Accepted).preset }
-        assertEquals(BuiltInDisplayPresets.all, server)
+        // The Server does not know "monitor" by name (added for the device's own picker).
+        assertEquals(BuiltInDisplayPresets.all.filter { it.presetId != BuiltInDisplayPresets.MONITOR }, server)
     }
 
     @Test fun invalidPresetsOfTheContractAreRejectedAndKeepTheOldDisplay() {

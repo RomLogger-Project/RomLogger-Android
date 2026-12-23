@@ -167,6 +167,8 @@ data class VehicleUi(
     val serverDefinition: ServerDefinitionStatus = ServerDefinitionStatus(),
     val safetyAcknowledged: Boolean = false,
     val params: List<VehicleParamUi> = emptyList(),
+    /** Expected cycles per second of the measurement presets without a fixed rate (by profile ID), from their addresses. */
+    val expectedHz: Map<String, Double> = emptyMap(),
     /** ECU link during a run: "停止中" / "接続中" / "読取中" / "再接続 1/3" / error text. */
     val linkLine: String = "停止中",
     /** Missing readiness items for a vehicle start (empty = ready). */

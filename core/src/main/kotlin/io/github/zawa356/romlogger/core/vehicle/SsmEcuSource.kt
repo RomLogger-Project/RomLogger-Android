@@ -45,6 +45,8 @@ data class SsmEcuSourceConfig(
      * transport factory (it refuses with [VehicleSafetyRefusedException] when the budget is spent).
      */
     val reconnectDelaysMs: List<Long> = emptyList(),
+    /** Read in turns when the request is [AcquisitionRequest.FASTEST] (see [SsmReadSchedule]). */
+    val slowParameters: Set<String> = emptySet(),
 ) {
     init {
         require(initAttempts >= 1 && maxConsecutiveFailedCycles >= 1 && reconnectDelayMs >= 0 && maxTargetHz > 0 &&
@@ -110,8 +112,11 @@ class SsmEcuSource(
                 "too many ECU parameters: ${defined.size} > ${config.maxParameters} (K-Line bandwidth guard)")
             return
         }
-        val hz = request.targetHz.takeIf { it.isFinite() && it > 0 }?.coerceAtMost(config.maxTargetHz) ?: 1.0
-        val periodMs = (1000.0 / hz).toLong().coerceAtLeast(1)
+        // Null = as fast as the ECU answers.
+        val periodMs = if (request.targetHz == AcquisitionRequest.FASTEST) null else {
+            val hz = request.targetHz.takeIf { it.isFinite() && it > 0 }?.coerceAtMost(config.maxTargetHz) ?: 1.0
+            (1000.0 / hz).toLong().coerceAtLeast(1)
+        }
         _state.value = SourceState(SourceStatus.CONNECTING)
         job = scope.launch { runLoop(requested, defined, undefined, periodMs, sink) }
     }
@@ -127,7 +132,7 @@ class SsmEcuSource(
         requested: List<String>,
         initialDefined: List<SsmParameterAddress>,
         initialUndefined: List<String>,
-        periodMs: Long,
+        periodMs: Long?,
         sink: ObservationSink,
     ) {
         var defined = initialDefined
@@ -208,13 +213,18 @@ class SsmEcuSource(
                         return
                     }
                 }
-                val plan = reader.plan(defined)
+                val schedule = SsmReadSchedule(defined, if (periodMs == null) config.slowParameters else emptySet())
+                val firstPlan = reader.plan(schedule.first)
+                val plans = schedule.turns.map { reader.plan(it) }
+                val pause = AdaptivePause()
+                var cycle = 0L
                 _state.value = SourceState(SourceStatus.RUNNING)
                 reconnects = 0
                 var failedCycles = 0
                 while (isActive) {
                     val t0 = clock.nowMs()
-                    val result = reader.poll(plan)
+                    val result = reader.poll(if (cycle == 0L) firstPlan else plans[((cycle - 1) % plans.size).toInt()])
+                    cycle++
                     val obs = result.toRawObservation(provenance)
                     sink.onObservation(if (undefinedMissing.isEmpty()) obs else obs.copy(missing = obs.missing + undefinedMissing))
                     if (result.allFailed) {
@@ -227,8 +237,13 @@ class SsmEcuSource(
                     } else {
                         failedCycles = 0
                     }
-                    val elapsed = clock.nowMs() - t0
-                    delay((periodMs - elapsed).coerceIn(1, periodMs))
+                    if (periodMs == null) {
+                        pause.onCycle(failed = result.errors.isNotEmpty())
+                        delay(pause.ms.coerceAtLeast(1)) // always a suspension point, so stop() is seen
+                    } else {
+                        val elapsed = clock.nowMs() - t0
+                        delay((periodMs - elapsed).coerceIn(1, periodMs))
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
