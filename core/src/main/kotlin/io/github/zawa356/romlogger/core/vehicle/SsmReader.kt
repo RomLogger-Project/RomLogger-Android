@@ -100,7 +100,7 @@ class SsmReader(
     private val clock: Clock,
     timeouts: SsmTimeouts = SsmTimeouts(),
     val maxParameters: Int = DEFAULT_MAX_PARAMETERS,
-    private val maxAddressesPerRequest: Int = SsmProtocol.MAX_ADDRESSES_PER_REQUEST,
+    private val maxAddressesPerRequest: Int = SsmProtocol.ADDRESSES_PER_REQUEST,
 ) {
     init {
         require(maxParameters in 1..MAX_PARAMETERS_HARD_LIMIT) { "maxParameters out of range" }

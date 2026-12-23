@@ -395,7 +395,7 @@ class UsbAutoStartControllerTest {
 
     @Test fun statusTexts() {
         assertNull(usbStatusText(UsbAttachState.NONE, UsbAutoStartStatus.Idle, 0))
-        assertEquals("USB接続（通信未対応） / 自動開始",
+        assertEquals("USB接続 / 自動開始",
             usbStatusText(UsbAttachState.ATTACHED_UNSUPPORTED, UsbAutoStartStatus.RunningByUsb, 0))
         assertEquals("切断: 60秒後に停止", usbStatusText(UsbAttachState.NONE, UsbAutoStartStatus.StopPending(60_000), 0))
         assertEquals("切断: 1秒後に停止", usbStatusText(UsbAttachState.NONE, UsbAutoStartStatus.StopPending(60_000), 59_500))

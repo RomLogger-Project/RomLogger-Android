@@ -368,8 +368,15 @@ class DailyVehicleTransportFactory(
     fun nextReconnectDelayMs(): Long =
         if (adapterPresent()) authorization.nextReconnectDelayMs() else DailyVehicleLimits.ADAPTER_ABSENT_POLL_MS
 
+    @Volatile private var identifiedLast = false
+
+    /** What the adapter said in the last open; null when that open did not get as far as asking it. */
+    fun identified(deviceName: String): IdentifiedAdapter? =
+        lastFirmware?.takeIf { identifiedLast }?.let { IdentifiedAdapter(deviceName, it, lastMillivolts) }
+
     override fun open(): VehicleTransport {
         lastOpenOk = false
+        identifiedLast = false
         return openLink().also { lastOpenOk = true; lastFailedStep = null }
     }
 
@@ -414,6 +421,7 @@ class DailyVehicleTransportFactory(
             val id = session.identify()
             lastFirmware = id.firmware
             lastMillivolts = id.batteryMillivolts
+            identifiedLast = true
             val fw = id.firmware.trim()
             if (!FieldVehicleLimits.isAcceptedFirmware(fw)) throw VehicleSafetyRefusedException("adapter firmware not accepted")
             if (!authorization.pinFirmware(fw)) throw VehicleSafetyRefusedException("adapter firmware differs from the run's adapter")

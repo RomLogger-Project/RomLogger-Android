@@ -94,7 +94,7 @@ class SsmEcuSourceTest {
             assertTrue(got.size > 5 && got.all { o -> o.values.any { it.parameterId == "ecu.coolant_temp" } })
             if (present) assertEquals(setOf<Double?>(40.0), got.map { o -> o.values.single { it.parameterId == "ecu.P104" }.value }.toSet())
             else assertEquals(setOf(SsmMissingReasons.TCU_NO_RESPONSE), got.map { it.missing.single().reason }.toSet())
-            assertEquals(if (present) null else SsmEcuSource.CONTINUOUS, src.state.value.detail)
+            assertEquals(if (present) SsmEcuSource.SINGLE_READS else SsmEcuSource.CONTINUOUS, src.state.value.detail)
             src.stop(); runCurrent()
         }
     }

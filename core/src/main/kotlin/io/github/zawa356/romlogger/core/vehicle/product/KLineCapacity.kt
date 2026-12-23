@@ -109,7 +109,7 @@ object KLineCapacity {
     /** Like [fastestHz] with continuous answers, which always carry every item; there are none with items of the transmission. */
     fun continuousHz(binding: SsmDefinitionBinding, ids: List<String>, timing: KLineSetting = KLineSetting()): Double {
         val addresses = ids.sumOf { binding.addresses[it]?.byteLength ?: 4 }
-        return if (addresses > SsmProtocol.MAX_ADDRESSES_PER_REQUEST || ids.any { binding.addresses[it]?.module == SsmModule.TRANSMISSION }) fastestHz(binding, ids, timing)
+        return if (addresses > SsmProtocol.ADDRESSES_PER_REQUEST || ids.any { binding.addresses[it]?.module == SsmModule.TRANSMISSION }) fastestHz(binding, ids, timing)
         else 1000.0 / timing.continuousMs(addresses)
     }
 

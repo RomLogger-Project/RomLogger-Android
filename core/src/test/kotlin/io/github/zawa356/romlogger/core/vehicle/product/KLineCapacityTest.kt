@@ -71,12 +71,20 @@ class KLineCapacityTest {
     }
 
     @Test fun chunksLikeSsmReaderPlan() {
-        // 40 four-byte parameters = 160 addresses > 84 per request.
+        // 40 four-byte parameters = 160 addresses, 40 per request.
         val params = addr(40, 4)
         val e = KLineCapacity.estimate(params)
         val reader = SsmReader(io.github.zawa356.romlogger.core.vehicle.FakeVehicleTransport(), Clock { 0L }, maxParameters = 64)
         assertEquals(reader.plan(params).requestCount, e.requests)
-        assertEquals(2, e.requests)
+        assertEquals(4, e.requests)
+    }
+
+    @Test fun moreAddressesThanOneRequestHoldsAreNotExpectedToComeContinuously() {
+        val (b40, ids40) = fakeBinding(40)
+        val (b41, ids41) = fakeBinding(41)
+        assertEquals(10.2, KLineCapacity.continuousHz(b40, ids40), 0.2, "measured on the owner's car")
+        assertEquals(2.7, KLineCapacity.fastestHz(b40, ids40), 0.1, "measured on the owner's car")
+        assertEquals(KLineCapacity.fastestHz(b41, ids41), KLineCapacity.continuousHz(b41, ids41), 1e-9)
     }
 
     @Test fun refusesWithoutClampingOrDropping() {

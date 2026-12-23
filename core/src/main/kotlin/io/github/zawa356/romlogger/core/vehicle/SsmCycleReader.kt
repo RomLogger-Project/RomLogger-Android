@@ -63,7 +63,8 @@ class FastReadHealth {
  * are no continuous answers meanwhile. When it stops answering they are given up ([TCU_MAX_FAILURES])
  * and never count as a failure of the engine ECU.
  *
- * An ECU that does not answer a long request is asked for fewer addresses at a time ([MIN_ADDRESSES] or more).
+ * More than [SsmProtocol.ADDRESSES_PER_REQUEST] addresses never fit one request, so they are read singly, in several
+ * requests per cycle. An ECU that does not answer a long request is asked for fewer addresses at a time ([MIN_ADDRESSES] or more).
  */
 class SsmCycleReader(
     private val reader: SsmReader,
@@ -73,7 +74,7 @@ class SsmCycleReader(
 ) {
     private var parameters = requested
     private val hasEngineItems = requested.any { it.module == SsmModule.ENGINE }
-    private var addressesPerRequest = SsmProtocol.MAX_ADDRESSES_PER_REQUEST
+    private var addressesPerRequest = SsmProtocol.ADDRESSES_PER_REQUEST
     private var longRequestFailures = 0
     private var tcuFailures = 0
     private var givenUp: List<MissingValue> = emptyList()

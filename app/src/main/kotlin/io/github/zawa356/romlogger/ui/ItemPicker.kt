@@ -32,6 +32,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.github.zawa356.romlogger.core.config.display.DisplayPresetValidator
 import io.github.zawa356.romlogger.core.config.profile.ProfileLimits
+import io.github.zawa356.romlogger.core.vehicle.ssm.SsmProtocol
 import io.github.zawa356.romlogger.vehicle.VehicleParamUi
 import java.util.Locale
 
@@ -92,6 +93,7 @@ internal fun ItemPickerDialog(
                 Text("計測 ${selection.measured.size}/${ItemSelection.MAX_MEASURED}  表示 ${selection.shown.size}/${DisplayPresetValidator.MAX_WIDGETS}" +
                     (hz?.let { String.format(Locale.ROOT, "  見込み 毎秒 約%.0f回", it) } ?: ""),
                     color = MeterColors.Text, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                if (needsSeveralRequests(params, selection.measured)) Text(SEVERAL_REQUESTS, color = MeterColors.Caution, fontSize = 13.sp)
                 OutlinedButton(onClick = onDismiss) { Text("やめる") }
                 Button(onClick = { onSave(selection.measured, selection.shown) }, enabled = selection.measured.isNotEmpty()) { Text("この項目を使う") }
             }
@@ -111,6 +113,12 @@ internal fun ItemPickerDialog(
         }
     }
 }
+
+/** More addresses than one request holds (an item without a known count is not counted). */
+internal fun needsSeveralRequests(params: List<VehicleParamUi>, measured: List<String>): Boolean =
+    params.filter { it.parameterId in measured }.sumOf { it.addresses ?: 0 } > SsmProtocol.ADDRESSES_PER_REQUEST
+
+internal const val SEVERAL_REQUESTS = "${SsmProtocol.ADDRESSES_PER_REQUEST}番地を超えるため、分けて読みます（遅くなります）"
 
 @Composable
 private fun ItemRow(p: VehicleParamUi, measured: Boolean, shown: Boolean, selection: ItemSelection,

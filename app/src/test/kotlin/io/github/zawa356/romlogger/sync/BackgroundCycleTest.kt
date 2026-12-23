@@ -69,14 +69,14 @@ class BackgroundCycleTest {
     }
 
     @Test fun aBacklogSendsAFewBatchesPerCycleSoSmallRequestsDoNotHoldItBack() {
-        var batchMs = 0L; var full = true; var sent = 0
+        var batchMs = 0L; var full = true; var sent = 0; var told = 0
         val tel = object : SyncRunner {
             override val status: StateFlow<SyncStatus> = MutableStateFlow(SyncStatus(SyncPhase.IDLE))
             override val lastBatchFull get() = full
             override fun runOnce(): SyncCycleResult { sent++; now += batchMs; return SyncCycleResult.PROGRESS }
         }
-        val c = BackgroundCycle(tel, clock, statusReport = {}, remoteReconcile = {}, remotePoll = {})
-        fun batches(): Int { sent = 0; c.runOnce(); return sent }
+        val c = BackgroundCycle(tel, clock, statusReport = {}, remoteReconcile = {}, remotePoll = {}, onTelemetry = { n, _ -> told = n })
+        fun batches(): Int { sent = 0; c.runOnce(); assertEquals(sent, told); return sent }
         batchMs = 1_000
         assertEquals(3, batches())
         batchMs = 3_000 // a very slow link: the claim is not delayed further

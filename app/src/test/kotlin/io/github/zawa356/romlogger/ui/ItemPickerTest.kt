@@ -46,6 +46,12 @@ class ItemPickerTest {
         assertTrue(full.canShow("i1"))
     }
 
+    @Test fun moreAddressesThanOneRequestHoldsAreToldBeforeRecording() {
+        val items = List(11) { VehicleParamUi("ecu.x$it", "X$it", "", true, ParamSupportUi.CANDIDATE, null, addresses = 4) }
+        assertFalse(needsSeveralRequests(items, items.take(10).map { it.parameterId }))
+        assertTrue(needsSeveralRequests(items, items.map { it.parameterId }))
+    }
+
     @Test fun searchFindsEveryWordInNameOrId() {
         fun ids(q: String, only: Boolean = false, selected: Collection<String>? = null) = filterItems(params, q, only, selected).map { it.parameterId }
         assertEquals(listOf("ecu.E2"), ids(" knock  FINE "))

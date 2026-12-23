@@ -50,10 +50,11 @@ import io.github.zawa356.romlogger.core.vehicle.daily.DailyVehicleTransportFacto
 import io.github.zawa356.romlogger.core.vehicle.daily.EcuLinkQualityMeter
 import io.github.zawa356.romlogger.core.vehicle.daily.EcuLinkReadiness
 import io.github.zawa356.romlogger.core.vehicle.daily.EcuReadinessReasons
+import io.github.zawa356.romlogger.core.vehicle.daily.IdentifiedAdapter
 import io.github.zawa356.romlogger.core.vehicle.daily.SwitchEvidence
 import io.github.zawa356.romlogger.core.vehicle.daily.SwitchRestoreRule
 import io.github.zawa356.romlogger.core.vehicle.daily.SwitchTicket
-import io.github.zawa356.romlogger.core.vehicle.field.FieldVehicleLimits
+import io.github.zawa356.romlogger.core.vehicle.daily.adapterStartBlocker
 import io.github.zawa356.romlogger.core.vehicle.EcuLinkFailure
 import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortSession
 import io.github.zawa356.romlogger.core.vehicle.product.CatalogItemKind
@@ -114,9 +115,8 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     override val ui: StateFlow<VehicleUi> = _ui.asStateFlow()
 
     /** Adapter seen by the last [checkAdapter] (cleared on detach). */
-    @Volatile private var checkedDevice: String? = null
-    @Volatile private var checkedFirmware: String? = null
-    @Volatile private var checkedMillivolts: Int? = null
+    /** From the manual check or the newest open of a run; null after a detach. Under [linkLock]. */
+    @Volatile private var identified: IdentifiedAdapter? = null
 
     /** S8 diagnostics: one adapter result; counts only while the device [deviceName] is still attached. */
     private class AdapterResult(val deviceName: String, val issue: DiagIssue?)
@@ -313,12 +313,16 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                 // S8: only notes how the open ended (diagnostics); result and exceptions are unchanged.
                 factory = VehicleTransportFactory {
                     try {
-                        opf.open().also { adapterOpen.last = AdapterResult(openedName, null) }
+                        opf.open().also {
+                            adapterOpen.last = AdapterResult(openedName, null)
+                            onAdapterIdentified(opf.identified(openedName))
+                        }
                     } catch (e: Exception) {
                         // S10: waiting for a detached adapter says nothing about the adapter.
                         if (openPort() != null) {
                             adapterIssueOfOpenFailure(e is VehicleSafetyRefusedException, opf.lastFailedStep, opf.lastFirmware)
                                 ?.let { adapterOpen.last = AdapterResult(openedName, it) }
+                            onAdapterIdentified(opf.identified(openedName))
                         }
                         throw e
                     }
@@ -374,6 +378,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                     SourceStatus.RUNNING -> "読取中" + when (st.detail) {
                         SsmEcuSource.CONTINUOUS -> "・連続"
                         SsmEcuSource.CONTINUOUS_GIVEN_UP -> "・連続は中止"
+                        SsmEcuSource.SINGLE_READS -> "・1回ずつ"
                         else -> ""
                     } + (if (provenance == Provenance.SYNTHETIC) "（合成）" else "")
                     SourceStatus.CONNECTING -> if ((a?.consecutiveReconnects ?: 0) > 0)
@@ -507,31 +512,22 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                 try {
                     val id = s.identify()
                     issue = adapterIssueOfIdentity(id.firmware, id.batteryMillivolts)
-                    checkedDevice = dev.deviceName
-                    checkedFirmware = id.firmware
-                    checkedMillivolts = id.batteryMillivolts
-                    val fwOk = FieldVehicleLimits.isAcceptedFirmware(id.firmware)
-                    val vOk = FieldVehicleLimits.isVehicleVoltage(id.batteryMillivolts)
-                    ok = fwOk && vOk
-                    "OpenPort 2.0 / ${id.firmware.substringAfter(':').trim()} / " +
-                        (id.batteryMillivolts?.let { "%.1f V".format(it / 1000.0) } ?: "電圧読取不可") +
-                        when {
-                            !fwOk -> "（対応外のファームウェア）"
-                            !vOk -> "（車両電圧 11.0〜15.5 V の範囲外）"
-                            else -> ""
-                        }
+                    val a = IdentifiedAdapter(dev.deviceName, id.firmware, id.batteryMillivolts)
+                    identified = a
+                    ok = a.ok
+                    a.line
                 } finally {
                     s.close()
                 }
             } catch (e: Exception) {
-                checkedDevice = null; checkedFirmware = null; checkedMillivolts = null
+                identified = null
                 if (issue == null) issue = DiagIssue.ADAPTER_IDENTIFY_FAILED // identified, but closing it failed
                 "識別に失敗しました（${e.javaClass.simpleName}）"
             }
             if (openPort()?.deviceName != dev.deviceName) {
                 // S8 (#66): detached during the check; its result must not replace the detach.
                 _ui.update { it.copy(busy = false) }
-                clearAdapter("アダプターが外されました")
+                clearAdapter(ADAPTER_DETACHED)
                 return
             }
             checkedAdapter = AdapterResult(dev.deviceName, issue)
@@ -584,6 +580,22 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         scope.launch { refreshUi(); serverDefinition.localDefinitionChanged() }
     }
 
+    /** A run identified the adapter itself: the settings show that instead of "unplugged" or an old check. */
+    private fun onAdapterIdentified(adapter: IdentifiedAdapter?) {
+        if (adapter == null) return
+        synchronized(linkLock) {
+            if (openPort()?.deviceName != adapter.deviceName) return // unplugged again meanwhile
+            identified = adapter
+            _ui.update { it.copy(adapterLine = adapter.line, adapterOk = adapter.ok) }
+        }
+        scope.launch { refreshUi() }
+    }
+
+    override fun onUsbAttached() {
+        _ui.update { if (it.adapterLine == ADAPTER_DETACHED) it.copy(adapterLine = ADAPTER_ATTACHED) else it }
+        scope.launch { refreshUi() }
+    }
+
     override fun onUsbDetached() {
         // S10: a USB-started run is kept for the detach grace time (UsbAutoStartController ends it after
         // that), so its ECU link must be able to come back with the adapter. Other runs: final, as before.
@@ -592,11 +604,10 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         val resumes = keep && current?.let { l ->
             !l.stopped && l.auth?.mayReconnect == true && !SsmEcuSource.isFinal(l.ssm.state.value)
         } == true
-        checkedDevice = null; checkedFirmware = null; checkedMillivolts = null
         // Same lock as endRunState, which hands the open result of the run over to checkedAdapter.
-        synchronized(linkLock) { checkedAdapter = null; current?.adapterOpen?.last = null }
+        synchronized(linkLock) { identified = null; checkedAdapter = null; current?.adapterOpen?.last = null }
         _ui.update {
-            it.copy(adapterLine = "アダプターが外されました", adapterOk = false,
+            it.copy(adapterLine = ADAPTER_DETACHED, adapterOk = false,
                 message = if (current != null && _ui.value.mode == VehicleSourceMode.OPENPORT)
                     if (resumes) RESUME_MESSAGE
                     else "アダプターが外されたため ECU の読取を停止しました"
@@ -790,7 +801,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     }
 
     private fun clearAdapter(line: String) {
-        checkedDevice = null; checkedFirmware = null; checkedMillivolts = null
+        identified = null
         checkedAdapter = null
         _ui.update { it.copy(adapterLine = line, adapterOk = false) }
         scope.launch { refreshUi() }
@@ -923,7 +934,9 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                     UnsupportedReason.AMBIGUOUS, UnsupportedReason.NOT_IN_DEFINITION, null -> ParamSupportUi.NOT_IN_DEFINITION
                 }
             VehicleParamUi(item.parameterId, item.name, item.unit, item.kind == CatalogItemKind.ECU_SPECIFIC, support,
-                if (item.transmission) "変速機の項目は実車で確認していません" else if (onThisEcu != null) null else item.detail ?: item.unsupported?.let { reasonText(it) },
+                // The catalog only knows the definition; what the connected ECU showed says more.
+                if (support == ParamSupportUi.VERIFIED) null else if (item.transmission) "変速機の項目は実車で確認していません"
+                else if (onThisEcu != null || runtimeSupport[item.parameterId] != null) null else item.detail ?: item.unsupported?.let { reasonText(it) },
                 kindLabel = listOfNotNull("変速機".takeIf { item.transmission }, when (item.kind) {
                     CatalogItemKind.CALCULATED -> "計算"
                     CatalogItemKind.SWITCH -> "スイッチ"
@@ -941,10 +954,8 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
             VehicleSourceMode.OPENPORT -> {
                 if (cat?.summary?.synthetic == true) blockers += "合成定義では実車を読み取りません"
                 if (!acked) blockers += "車両読取の安全確認（初回のみ）"
-                if (openPort() == null) blockers += "OpenPort が接続されていません"
-                else if (checkedDevice == null) blockers += "アダプター確認が済んでいません"
-                else if (!FieldVehicleLimits.isAcceptedFirmware(checkedFirmware)) blockers += "対応外のファームウェアです"
-                else if (!FieldVehicleLimits.isVehicleVoltage(checkedMillivolts)) blockers += "車両電圧が範囲外です（11.0〜15.5 V）"
+                val dev = openPort()
+                adapterStartBlocker(dev?.deviceName, dev != null && usb?.hasPermission(dev) == true, identified)?.let { blockers += it }
             }
             VehicleSourceMode.SYNTHETIC_SSM -> {
                 if (cat != null && !cat.summary.synthetic) blockers += "合成 ECU モードでは合成定義を使います"
@@ -1000,6 +1011,8 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
 
     private companion object {
         const val PREFS = "daily_vehicle"
+        const val ADAPTER_DETACHED = "アダプターが外されました"
+        const val ADAPTER_ATTACHED = "接続されています（記録開始時に確認します）"
         const val KEY_MODE = "source_mode"
         const val KEY_DEBUG = "debug_mode"
         const val KEY_FAST_READS = "fast_reads"

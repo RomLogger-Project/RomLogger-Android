@@ -84,11 +84,40 @@ class SsmCycleReaderTest {
 
     @Test fun anEcuThatIgnoresLongRequestsIsAskedForLess() {
         repeat(0x40) { ecu.putMemory(0x1000 + it * 2, it) }
-        ecu.silentWhen = { (it.size - 7) / 3 > 40 }
+        ecu.silentWhen = { (it.size - 7) / 3 > 35 }
         val c = SsmCycleReader(reader, List(64) { p("i$it", 0x1000 + it * 2) }, emptySet(), null)
         val results = List(6) { c.next() }
-        assertEquals(listOf(0, 0, 64, 64, 64, 64), results.map { it.values.size })
+        assertEquals(listOf(24, 24, 64, 64, 64, 64), results.map { it.values.size })
         assertEquals(63.0, results.last().values.last().value)
+    }
+
+    /** The owner's car: 43 addresses in one request are answered, 44 never, and nothing reports an error. */
+    private fun ignoresFrom44() { ecu.silentWhen = { it[4].toInt() and 0xFF == 0xA8 && (it.size - 7) / 3 >= 44 } }
+
+    @Test fun fortyAddressesComeContinuously() {
+        ignoresFrom44()
+        val c = cycles(items = List(40) { p("p$it", 0x100 + it) })
+        repeat(5) { assertEquals(emptyList(), c.next().missing) }
+        assertTrue(c.continuous)
+        assertEquals(1, ecu.requests.size)
+    }
+
+    @Test fun moreThanFortyAreSplitFromTheStartAndNothingIsEverMissing() {
+        ignoresFrom44()
+        // Every other address: no block reads.
+        repeat(64) { ecu.putMemory(0x200 + 2 * it, it) }
+        for (n in listOf(41, 44, 64)) {
+            ecu.requests.clear()
+            val c = cycles(items = List(n) { p("p$it", 0x200 + 2 * it) })
+            repeat(6) { i ->
+                val r = c.next()
+                assertEquals(emptyList(), r.missing, "$n items, cycle $i")
+                assertEquals(n, r.values.size)
+            }
+            assertFalse(c.continuous)
+            assertTrue(ecu.requests.all { (it.size - 7) / 3 <= 40 })
+            assertEquals(12, ecu.requests.size, "two requests per cycle")
+        }
     }
 
     @Test fun aStopTheEcuMissedIsRepeated() {

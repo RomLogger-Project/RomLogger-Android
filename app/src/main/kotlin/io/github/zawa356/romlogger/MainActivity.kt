@@ -80,7 +80,8 @@ class MainActivity : ComponentActivity() {
             else io.github.zawa356.romlogger.core.config.display.DisplayPreset(1, SelectedItems.ID, 1, SelectedItems.NAME, emptyList())
         val definitionShown = (graph.vehicle?.ui ?: MutableStateFlow<io.github.zawa356.romlogger.vehicle.VehicleUi?>(null))
             .map { it?.definition?.fingerprintShort }.distinctUntilChanged()
-        val presetFlow = combine(settingsFlow, definitionShown) { _, _ -> graph.displayReceiver.displayed() }
+        val measuredShown = graph.session.snapshot.map { it.loggerState to it.profileRevisionId }.distinctUntilChanged()
+        val presetFlow = combine(settingsFlow, definitionShown, measuredShown) { _, _, _ -> graph.meterPreset() }
             // S12: a received preset (remote.<id>) comes from the local store; unknown IDs show Standard.
             .flowOn(Dispatchers.Default)
             .stateIn(lifecycleScope, SharingStarted.Eagerly, firstPreset)

@@ -28,11 +28,14 @@ object SelectedItems {
      * Null when nothing can be shown.
      */
     fun display(s: AppSettings, find: (String) -> ParameterDef?, gauge: (String) -> GaugeHint?): DisplayPreset? {
-        val widgets = s.selectedDisplayParameters.mapNotNull { id -> known[id] ?: find(id)?.let { widget(it, gauge(id)) } }
+        val widgets = s.selectedDisplayParameters.mapNotNull { id -> widget(id, find, gauge) }
             .take(DisplayPresetValidator.MAX_WIDGETS)
         return if (widgets.isEmpty()) null
         else DisplayPreset(DisplayPresetValidator.SCHEMA_VERSION, ID, 1, NAME, widgets)
     }
+
+    fun widget(id: String, find: (String) -> ParameterDef?, gauge: (String) -> GaugeHint?): DisplayWidget? =
+        known[id] ?: find(id)?.let { widget(it, gauge(id)) }
 
     private val known: Map<String, DisplayWidget> by lazy {
         BuiltInDisplayPresets.all.asReversed().flatMap { it.widgets }.associateBy { it.parameterId }

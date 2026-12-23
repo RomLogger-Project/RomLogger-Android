@@ -162,13 +162,13 @@ class RuntimeUiComposeTest {
         )
         val state = MeterUiStateBuilder.build(
             snapshot, null, SyncStatus(SyncPhase.IDLE, lastAckAtMs = now - 3_000),
-            BuiltInDisplayPresets.resolve("standard"), "USB接続（通信未対応） / 自動開始", emptyList(), now,
+            BuiltInDisplayPresets.resolve("standard"), "USB接続 / 自動開始", emptyList(), now,
             cautions = listOf("位置権限なし: GNSS未記録（ECU/IMUは継続）"),
         )
         compose.setContent { RomLoggerTheme { MeterScreen(state, onOpenSettings = {}) } }
         compose.onNodeWithText("SYNTHETIC / 合成データ").assertExists()
         compose.onNodeWithText("記録中").assertExists()
-        compose.onNodeWithText("USB接続（通信未対応） / 自動開始").assertExists()
+        compose.onNodeWithText("USB接続 / 自動開始").assertExists()
         compose.onNodeWithText("位置権限なし: GNSS未記録（ECU/IMUは継続）").assertExists()
         compose.onNodeWithText("最終ACK 3.0s前").assertExists()
         compose.onNodeWithText("42").assertExists() // boost value (synthetic)

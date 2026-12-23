@@ -11,6 +11,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.DpRect
+import androidx.compose.ui.unit.dp
 import io.github.zawa356.romlogger.core.acquisition.LoggerState
 import io.github.zawa356.romlogger.core.acquisition.SourceState
 import io.github.zawa356.romlogger.core.acquisition.SourceStatus
@@ -103,6 +104,14 @@ class MeterHeaderTest {
 
     @Config(qualifiers = "w411dp-h891dp-port-xxhdpi")
     @Test fun gaugesNeverMoveOnAPhone() = assertGaugesNeverMove()
+
+    /** rc.3 on the car: three rows of status took the room of the meter. */
+    @Config(qualifiers = "w1280dp-h800dp-land-mdpi")
+    @Test fun theGaugesKeepMostOfTheHeadUnit() {
+        compose.setContent { RomLoggerTheme { MeterScreen(state(cautions = threeCautions), onOpenSettings = {}) } }
+        val b = compose.onNodeWithTag(METER_GAUGES_TAG).getUnclippedBoundsInRoot()
+        assertTrue("$b", b.bottom - b.top >= 800.dp * 0.83f)
+    }
 
     @Config(qualifiers = "w853dp-h480dp-land-hdpi")
     @Test fun itemsThatDoNotFitAreCounted() {

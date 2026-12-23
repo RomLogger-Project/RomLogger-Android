@@ -23,6 +23,12 @@ object MeterColors {
     val Ok = Color(0xFF66BB6A)
     val Warn = Color(0xFFFF5252)
     val Caution = Color(0xFFFFB300)
+    /** Gauge lighting: scale, needle and bars. Never the only sign of a problem; that is [Alert] with a text. */
+    val Gauge = Color(0xFFFF2D23)
+    val GaugeScale = Color(0xFFB3261E)
+    val GaugeTrack = Color(0xFF33110F)
+    /** A value outside its limits; not red, which every gauge already is. */
+    val Alert = Color(0xFFFFD600)
     val Synthetic = Color(0xFFFF6D00)
 }
 
@@ -44,7 +50,7 @@ fun RomLoggerTheme(content: @Composable () -> Unit) {
 internal fun valueColor(d: WidgetDisplay): Color = when {
     d.freshness == Freshness.NOT_RECEIVED -> MeterColors.Dim
     d.freshness == Freshness.STALE -> MeterColors.Dim
-    d.warning != WarningLevel.NONE -> MeterColors.Warn
+    d.warning != WarningLevel.NONE -> MeterColors.Alert
     else -> MeterColors.Text
 }
 

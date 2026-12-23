@@ -70,6 +70,9 @@ interface VehicleFeature {
     /** Owner's switch for continuous answers and block reads . Refused while recording. */
     fun setFastReads(enabled: Boolean) {}
 
+    /** An adapter is attached, or its USB permission changed. */
+    fun onUsbAttached() {}
+
     fun onUsbDetached()
 
     /** The run ended (stop, error, service end): drop per-run link state. Idempotent. */

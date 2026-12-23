@@ -1,6 +1,7 @@
 package io.github.zawa356.romlogger.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -11,6 +12,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -20,6 +24,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontFamily
@@ -73,66 +78,111 @@ fun ValueBadges(display: WidgetDisplay, modifier: Modifier = Modifier, missing: 
     }
 }
 
+/** Shown only for a current value: an old one says nothing about now. */
+private fun alerts(display: WidgetDisplay) = display.freshness == Freshness.FRESH && display.warning != WarningLevel.NONE
+
+private fun Modifier.tile(display: WidgetDisplay): Modifier = clip(TileShape).background(MeterColors.Panel)
+    .then(if (alerts(display)) Modifier.border(3.dp, MeterColors.Alert, TileShape) else Modifier)
+
+/** Direction of a value outside its limits, as text: the colour alone is not enough on a red meter. */
+@Composable
+private fun AlertBadge(display: WidgetDisplay) {
+    Text(
+        if (display.warning == WarningLevel.HIGH) "▲ 上限" else "▼ 下限", color = Color.Black, fontSize = 13.sp, lineHeight = 16.sp,
+        fontWeight = FontWeight.Bold, maxLines = 1,
+        modifier = Modifier.background(MeterColors.Alert, RoundedCornerShape(3.dp)).padding(horizontal = 5.dp),
+    )
+}
+
+/** Fractions of a gauge's square, shared by the drawing and the texts so that they never overlap. */
+internal object GaugeGeometry {
+    const val STROKE = 0.05f
+    const val OUTER_RADIUS = 0.5f - STROKE / 2f
+    /** The needle covers only the outer part of the dial; the value has the inner circle for itself. */
+    const val NEEDLE_FROM = 0.33f
+    const val NEEDLE_TO = 0.49f
+    const val TICK_FROM = 0.40f
+    const val TICK_TO = OUTER_RADIUS - STROKE / 2f
+    const val VALUE_WIDTH = 0.56f
+    const val VALUE_HEIGHT = 0.2f
+    /** The two scale ends stand below the ends of the arc, inside its open bottom. */
+    const val SCALE_WIDTH = 0.56f
+    const val SCALE_BOTTOM = 0.04f
+    const val TICKS = 10
+}
+
 /**
- * Analog arc gauge (270°). Drawing objects are created in drawWithCache (rebuilt only on
- * size change); per-frame work is a few arcs and one line.
+ * Analog arc gauge (270°), lit red on black with a white value. Drawing objects are created in
+ * drawWithCache (rebuilt only on size change); per-frame work is a few arcs and lines.
  */
 @Composable
 fun AnalogGauge(display: WidgetDisplay, modifier: Modifier = Modifier, missing: String? = null) {
     val fraction = display.fraction
     val warnHighFraction = display.warnHigh?.let { GaugeValueFormatter.fraction(it, display.min, display.max) }
     val warnLowFraction = display.warnLow?.let { GaugeValueFormatter.fraction(it, display.min, display.max) }
-    val active = display.freshness == Freshness.FRESH
-    val arcColor = if (!active) MeterColors.Dim else if (display.warning != WarningLevel.NONE) MeterColors.Warn else MeterColors.Value
+    val lit = if (display.freshness == Freshness.STALE) MeterColors.Dim else MeterColors.Gauge
     BoxWithConstraints(
         modifier
-            .clip(TileShape)
-            .background(MeterColors.Panel)
+            .tile(display)
             .padding(8.dp)
             .drawWithCache {
-                val strokeWidth = size.minDimension * 0.07f
-                val diameter = size.minDimension - strokeWidth
-                val topLeft = Offset((size.width - diameter) / 2f, (size.height - diameter) / 2f)
-                val arcSize = Size(diameter, diameter)
-                val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
+                val side = size.minDimension
                 val center = Offset(size.width / 2f, size.height / 2f)
-                val needleLen = diameter / 2f - strokeWidth
+                val radius = side * GaugeGeometry.OUTER_RADIUS
+                val topLeft = Offset(center.x - radius, center.y - radius)
+                val arcSize = Size(radius * 2f, radius * 2f)
+                val stroke = Stroke(width = side * GaugeGeometry.STROKE, cap = StrokeCap.Butt)
+                val limit = Stroke(width = side * GaugeGeometry.STROKE * 0.35f, cap = StrokeCap.Butt)
+                fun at(part: Float, r: Float): Offset {
+                    val rad = Math.toRadians((START_ANGLE + SWEEP * part).toDouble())
+                    return Offset(center.x + side * r * cos(rad).toFloat(), center.y + side * r * sin(rad).toFloat())
+                }
+                val ticks = List(GaugeGeometry.TICKS + 1) { i ->
+                    val part = i / GaugeGeometry.TICKS.toFloat()
+                    val from = if (i % 5 == 0) GaugeGeometry.TICK_FROM else (GaugeGeometry.TICK_FROM + GaugeGeometry.TICK_TO) / 2f
+                    at(part, from) to at(part, GaugeGeometry.TICK_TO)
+                }
                 onDrawBehind {
-                    drawArc(MeterColors.Track, START_ANGLE, SWEEP, false, topLeft, arcSize, style = stroke)
+                    drawArc(MeterColors.GaugeTrack, START_ANGLE, SWEEP, false, topLeft, arcSize, style = stroke)
+                    if (fraction != null) drawArc(lit.copy(alpha = 0.55f), START_ANGLE, SWEEP * fraction, false, topLeft, arcSize, style = stroke)
+                    // Limits as a thin yellow line, visible on the unlit and the lit part.
                     if (warnHighFraction != null) {
-                        drawArc(MeterColors.Warn.copy(alpha = 0.35f), START_ANGLE + SWEEP * warnHighFraction,
-                            SWEEP * (1f - warnHighFraction), false, topLeft, arcSize, style = stroke)
+                        drawArc(MeterColors.Alert, START_ANGLE + SWEEP * warnHighFraction,
+                            SWEEP * (1f - warnHighFraction), false, topLeft, arcSize, style = limit)
                     }
                     if (warnLowFraction != null) {
-                        drawArc(MeterColors.Warn.copy(alpha = 0.35f), START_ANGLE, SWEEP * warnLowFraction,
-                            false, topLeft, arcSize, style = stroke)
+                        drawArc(MeterColors.Alert, START_ANGLE, SWEEP * warnLowFraction, false, topLeft, arcSize, style = limit)
                     }
+                    for ((from, to) in ticks) drawLine(MeterColors.GaugeScale, from, to, strokeWidth = side * 0.008f)
                     if (fraction != null) {
-                        drawArc(arcColor, START_ANGLE, SWEEP * fraction, false, topLeft, arcSize, style = stroke)
-                        val rad = Math.toRadians((START_ANGLE + SWEEP * fraction).toDouble())
-                        val tip = Offset(center.x + needleLen * cos(rad).toFloat(), center.y + needleLen * sin(rad).toFloat())
-                        drawLine(arcColor, center, tip, strokeWidth = strokeWidth * 0.35f, cap = StrokeCap.Round)
+                        drawLine(lit, at(fraction, GaugeGeometry.NEEDLE_FROM), at(fraction, GaugeGeometry.NEEDLE_TO),
+                            strokeWidth = side * 0.022f, cap = StrokeCap.Round)
                     }
                 }
             },
         contentAlignment = Alignment.Center,
     ) {
         val dim = minOf(maxWidth, maxHeight)
-        val valueSize = fitTextSize(display.text, dim * 0.55f, dim * 0.2f, if (fraction == null) 28.dp else 72.dp)
+        val valueSize = fitTextSize(display.text, dim * GaugeGeometry.VALUE_WIDTH, dim * GaugeGeometry.VALUE_HEIGHT, if (fraction == null) 28.dp else 96.dp)
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Spacer(Modifier.height(dim * 0.06f))
-            Text(display.label, color = MeterColors.Dim, fontSize = 16.sp, maxLines = 1)
+            Text(display.label, color = MeterColors.Dim, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = dim * GaugeGeometry.VALUE_WIDTH))
             Text(
                 display.text, color = valueColor(display), fontSize = valueSize,
                 fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false,
             )
             Text(display.unit, color = MeterColors.Dim, fontSize = 14.sp, maxLines = 1)
+            if (alerts(display)) AlertBadge(display)
             ValueBadges(display, missing = missing)
         }
-        // Scale ends in the open bottom of the 270° arc, so the needle position is readable.
-        Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth(0.72f), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(GaugeValueFormatter.format(display.min, 0), color = MeterColors.Dim, fontSize = 11.sp)
-            Text(GaugeValueFormatter.format(display.max, 0), color = MeterColors.Dim, fontSize = 11.sp)
+        Box(Modifier.size(dim)) {
+            Row(
+                Modifier.align(Alignment.BottomCenter).padding(bottom = dim * GaugeGeometry.SCALE_BOTTOM).width(dim * GaugeGeometry.SCALE_WIDTH),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(GaugeValueFormatter.format(display.min, 0), color = MeterColors.Dim, fontSize = 13.sp, maxLines = 1)
+                Text(GaugeValueFormatter.format(display.max, 0), color = MeterColors.Dim, fontSize = 13.sp, maxLines = 1)
+            }
         }
     }
 }
@@ -141,7 +191,7 @@ fun AnalogGauge(display: WidgetDisplay, modifier: Modifier = Modifier, missing: 
 @Composable
 fun DigitalTile(display: WidgetDisplay, modifier: Modifier = Modifier, missing: String? = null) {
     BoxWithConstraints(
-        modifier.clip(TileShape).background(MeterColors.Panel).padding(horizontal = 10.dp, vertical = 6.dp),
+        modifier.tile(display).padding(horizontal = 10.dp, vertical = 6.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
         val unitWidth = if (display.unit.isEmpty()) 0.dp else (display.unit.length * 10 + 8).dp
@@ -150,7 +200,11 @@ fun DigitalTile(display: WidgetDisplay, modifier: Modifier = Modifier, missing: 
             if (display.value == null) 32.dp else 96.dp,
         )
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
-            Text(display.label, color = MeterColors.Dim, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(display.label, color = MeterColors.Dim, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false))
+                if (alerts(display)) AlertBadge(display)
+            }
             Row(verticalAlignment = Alignment.Bottom) {
                 Text(
                     display.text, color = valueColor(display), fontSize = valueSize,
@@ -173,19 +227,20 @@ fun BarGauge(display: WidgetDisplay, modifier: Modifier = Modifier, missing: Str
     val origin = if (display.min < 0.0 && display.max > 0.0) {
         GaugeValueFormatter.fraction(0.0, display.min, display.max)
     } else 0f
-    val fill = valueColor(display).let { if (it == MeterColors.Text) MeterColors.Value else it }
+    val fill = valueColor(display).let { if (it == MeterColors.Text) MeterColors.Gauge else it }
     Column(
-        modifier.clip(TileShape).background(MeterColors.Panel).padding(horizontal = 10.dp, vertical = 6.dp),
+        modifier.tile(display).padding(horizontal = 10.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.Center,
     ) {
         Row(verticalAlignment = Alignment.Bottom) {
             Text(display.label, color = MeterColors.Dim, fontSize = 14.sp, maxLines = 1, modifier = Modifier.weight(1f))
+            if (alerts(display)) { AlertBadge(display); Spacer(Modifier.width(6.dp)) }
             Text(display.text, color = valueColor(display), fontSize = 24.sp, fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace, maxLines = 1)
             if (display.unit.isNotEmpty()) Text(" ${display.unit}", color = MeterColors.Dim, fontSize = 12.sp)
         }
         Box(
-            Modifier.fillMaxWidth().height(14.dp).clip(RoundedCornerShape(4.dp)).background(MeterColors.Track)
+            Modifier.fillMaxWidth().height(14.dp).clip(RoundedCornerShape(4.dp)).background(MeterColors.GaugeTrack)
                 .drawWithCache {
                     onDrawBehind {
                         if (fraction != null) {

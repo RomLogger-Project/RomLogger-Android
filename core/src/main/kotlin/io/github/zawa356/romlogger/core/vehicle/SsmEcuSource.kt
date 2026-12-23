@@ -240,7 +240,7 @@ class SsmEcuSource(
                     val t0 = clock.nowMs()
                     val result = cycles.next()
                     if (fastReadHealth != null && periodMs == null) {
-                        val how = if (cycles.continuous) CONTINUOUS else if (fastReadHealth.continuousAllowed) null else CONTINUOUS_GIVEN_UP
+                        val how = if (cycles.continuous) CONTINUOUS else if (fastReadHealth.continuousAllowed) SINGLE_READS else CONTINUOUS_GIVEN_UP
                         if (_state.value.status == SourceStatus.RUNNING && _state.value.detail != how) _state.value = SourceState(SourceStatus.RUNNING, how)
                     }
                     val obs = result.toRawObservation(provenance)
@@ -283,6 +283,8 @@ class SsmEcuSource(
         /** Detail of a RUNNING state while the ECU answers continuously / after that was given up. */
         const val CONTINUOUS = "continuous"
         const val CONTINUOUS_GIVEN_UP = "continuous_given_up"
+        /** The fast ways are on, but these items do not fit one continuous request. */
+        const val SINGLE_READS = "single_reads"
         private const val TCU_INIT_ATTEMPTS = 2
         private const val INIT_FAILED = "ECU init failed"
         private const val STOPPED_RESPONDING = "ECU stopped responding"

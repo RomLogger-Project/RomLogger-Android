@@ -44,6 +44,12 @@ object SsmProtocol {
 
     /** (255 data bytes - command - mode) / 3 bytes per address. */
     const val MAX_ADDRESSES_PER_REQUEST: Int = (MAX_DATA_LENGTH - 2) / 3
+
+    /**
+     * What the app asks for at most in one request. On the owner's car (2026-12-23) 43 addresses were
+     * answered and 44 never, without an error; 40 also continuously, 201 answers in a row.
+     */
+    const val ADDRESSES_PER_REQUEST: Int = 40
     const val MAX_ADDRESS: Int = 0xFFFFFF
 
     /** Init response: 0xFF + SSM ID (3) + ROM ID (5) + capability bytes. */

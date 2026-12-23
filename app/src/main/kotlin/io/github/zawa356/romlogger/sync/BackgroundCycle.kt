@@ -45,6 +45,8 @@ class BackgroundCycle(
      */
     private val displayPoll: () -> Any? = { },
     private val displayScheduler: RemotePollScheduler = RemotePollScheduler(slowMs = remoteIntervalMs),
+    /** Told after the telemetry part of every cycle: how many batches were tried and how it ended. */
+    private val onTelemetry: (Int, SyncCycleResult) -> Unit = { _, _ -> },
 ) : SyncRunner {
     override val status: StateFlow<SyncStatus> get() = telemetry.status
     override val lastBatchFull: Boolean get() = telemetry.lastBatchFull
@@ -100,6 +102,7 @@ class BackgroundCycle(
             result = telemetry.runOnce()
             batches++
         }
+        runCatching { onTelemetry(batches, result) }
         return result
     }
 
