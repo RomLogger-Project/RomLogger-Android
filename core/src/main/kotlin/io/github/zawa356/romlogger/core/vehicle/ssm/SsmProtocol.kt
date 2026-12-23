@@ -1,5 +1,7 @@
 package io.github.zawa356.romlogger.core.vehicle.ssm
 
+import io.github.zawa356.romlogger.core.vehicle.LinkFault
+
 /**
  * SSM2 over K-Line (ISO 9141, 4800 bps 8N1) constants, written from the public packet
  * description: `0x80, destination, source, length, data..., checksum`, where the checksum
@@ -59,8 +61,11 @@ enum class SsmErrorKind {
     GARBAGE,
 }
 
-/** [partialBytes]: bytes of an incomplete response received before a [SsmErrorKind.TIMEOUT]. */
-data class SsmError(val kind: SsmErrorKind, val detail: String, val partialBytes: Int? = null)
+/**
+ * [partialBytes]: bytes of an incomplete response received before a [SsmErrorKind.TIMEOUT].
+ * [fault]: the adapter-side reason of a [SsmErrorKind.TRANSPORT], when known.
+ */
+data class SsmError(val kind: SsmErrorKind, val detail: String, val partialBytes: Int? = null, val fault: LinkFault? = null)
 
 /** Typed result; failures never carry substitute values. */
 sealed interface SsmOutcome<out T> {
@@ -68,7 +73,7 @@ sealed interface SsmOutcome<out T> {
     data class Failed(val error: SsmError) : SsmOutcome<Nothing>
 }
 
-internal fun <T> failed(kind: SsmErrorKind, detail: String): SsmOutcome<T> =
-    SsmOutcome.Failed(SsmError(kind, detail))
+internal fun <T> failed(kind: SsmErrorKind, detail: String, fault: LinkFault? = null): SsmOutcome<T> =
+    SsmOutcome.Failed(SsmError(kind, detail, fault = fault))
 
 internal fun ByteArray.toHex(): String = joinToString(" ") { "%02X".format(it.toInt() and 0xFF) }

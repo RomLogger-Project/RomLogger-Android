@@ -6,6 +6,7 @@ import io.github.zawa356.romlogger.core.vehicle.AdapterSetting
 import io.github.zawa356.romlogger.core.vehicle.AdapterSettingResult
 import io.github.zawa356.romlogger.core.vehicle.DroppedRecords
 import io.github.zawa356.romlogger.core.vehicle.EcuLinkFacts
+import io.github.zawa356.romlogger.core.vehicle.LinkFault
 import io.github.zawa356.romlogger.core.vehicle.VehicleTransport
 import io.github.zawa356.romlogger.core.vehicle.adapter.SsmRequestAllowlist
 import java.io.IOException
@@ -33,7 +34,7 @@ interface UsbBulkIo : AutoCloseable {
 }
 
 /** Adapter-level failure with the reply that caused it (no ECU data in the message). */
-class OpenPortException(message: String, val j2534Error: Int? = null) : IOException(message)
+class OpenPortException(message: String, val j2534Error: Int? = null, val fault: LinkFault? = null) : IOException(message)
 
 data class OpenPortTimeouts(
     val identifyMs: Long = 1_500,
@@ -148,7 +149,7 @@ class OpenPortLink(
         waitMs: Long = defaultWait(command),
         cleanup: Boolean = false,
     ): OpenPortEvent.Reply {
-        if (outOfSync && !cleanup) throw OpenPortException(OUT_OF_SYNC)
+        if (outOfSync && !cleanup) throw OpenPortException(OUT_OF_SYNC, fault = LinkFault.NO_ADAPTER_REPLY)
         val n = if (command.numbered) nextSeq() else 0
         dropStaleReplies()
         send(command.toBytes(n))
@@ -156,7 +157,7 @@ class OpenPortLink(
         while (true) {
             val ev = pollEvent(deadline) ?: run {
                 outOfSync = true
-                throw OpenPortException("no reply to ${describe(command)} within ${waitMs}ms; link out of sync")
+                throw OpenPortException("no reply to ${describe(command)} within ${waitMs}ms; link out of sync", fault = LinkFault.NO_ADAPTER_REPLY)
             }
             if (ev !is OpenPortEvent.Reply) {
                 if (ev is OpenPortEvent.Frame && OpenPortKLineRecords.dataOf(ev) == null) noteUnmatched(ev)
@@ -167,7 +168,7 @@ class OpenPortLink(
             if (!command.numbered && (ev.verb == 'e' && ev.tokens.size >= 2 || ev.verb == 'o' && ev.tokens.isNotEmpty())) { strayReplies++; noteUnmatched(ev); continue }
             if (ev.verb == 'e') {
                 val code = ev.tokens.firstOrNull()?.toIntOrNull()
-                throw OpenPortException("${describe(command)} refused by adapter (J2534 error $code)", code)
+                throw OpenPortException("${describe(command)} refused by adapter (J2534 error $code)", code, LinkFault.ADAPTER_REFUSED)
             }
             if (ev.verb != command.replyVerb) { strayReplies++; noteUnmatched(ev); continue }
             return ev
@@ -206,11 +207,11 @@ class OpenPortLink(
                     is OpenPortEvent.Frame -> if (OpenPortKLineRecords.dataOf(ev) == null) noteUnmatched(ev)
                 }
             }
-            if (gone) throw OpenPortException("adapter disconnected")
+            if (gone) throw OpenPortException("adapter disconnected", fault = LinkFault.DISCONNECTED)
             if (reads++ >= MAX_DRAIN_READS) return
             val got = io.bulkIn(inBuf, DRAIN_READ_MS)
             when {
-                got < 0 -> { gone = true; throw OpenPortException("adapter disconnected") }
+                got < 0 -> { gone = true; throw OpenPortException("adapter disconnected", fault = LinkFault.DISCONNECTED) }
                 got == 0 -> return
                 else -> decoder.feed(inBuf, 0, got)
             }
@@ -219,7 +220,7 @@ class OpenPortLink(
 
     /** Writes newlines so a half-parsed previous line ends (adapter parser resync). */
     fun resync() {
-        if (outOfSync) throw OpenPortException(OUT_OF_SYNC)
+        if (outOfSync) throw OpenPortException(OUT_OF_SYNC, fault = LinkFault.NO_ADAPTER_REPLY)
         send("\r\n\r\n".toByteArray(Charsets.US_ASCII))
     }
 
@@ -251,13 +252,13 @@ class OpenPortLink(
         var polled = false
         while (true) {
             takeDecoded()?.let { return it }
-            if (gone) throw OpenPortException("adapter disconnected")
+            if (gone) throw OpenPortException("adapter disconnected", fault = LinkFault.DISCONNECTED)
             val remaining = deadline - clock.nowMs()
             if (remaining <= 0 && (polled || !atLeastOnce)) return null
             polled = true
             val n = io.bulkIn(inBuf, minOf(remaining, timeouts.readSliceMs.toLong()).toInt().coerceAtLeast(1))
             when {
-                n < 0 -> { gone = true; throw OpenPortException("adapter disconnected") }
+                n < 0 -> { gone = true; throw OpenPortException("adapter disconnected", fault = LinkFault.DISCONNECTED) }
                 n > 0 -> decoder.feed(inBuf, 0, n)
             }
         }
@@ -281,12 +282,12 @@ class OpenPortLink(
     }
 
     private fun send(bytes: ByteArray) {
-        if (gone) throw OpenPortException("adapter disconnected")
+        if (gone) throw OpenPortException("adapter disconnected", fault = LinkFault.DISCONNECTED)
         // One write per command: a payload sent separately from its line is misparsed.
         val n = io.bulkOut(bytes, timeouts.commandMs.toInt())
         if (n != bytes.size) {
             gone = true
-            throw OpenPortException("USB write failed ($n of ${bytes.size} bytes); link closed")
+            throw OpenPortException("USB write failed ($n of ${bytes.size} bytes); link closed", fault = LinkFault.USB_WRITE)
         }
     }
 

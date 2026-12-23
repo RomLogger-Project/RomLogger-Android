@@ -171,7 +171,7 @@ class SsmEcuSource(
                 val reader = SsmReader(transport, clock, config.timeouts, config.maxParameters)
                 fun problem(phase: EcuLinkFailure.Phase, what: String, error: SsmError?): String {
                     val facts = transport.linkFacts()
-                    lastFailure = EcuLinkFailure(phase, error?.kind, error?.partialBytes, facts)
+                    lastFailure = EcuLinkFailure(phase, error?.kind, error?.partialBytes, facts, error?.fault)
                     val why = error?.let { "${it.kind}: ${it.detail}" } ?: "unknown"
                     return "$what ($why${facts?.let { "; ${it.summary()}" } ?: ""})".also { lastProblem = it }
                 }

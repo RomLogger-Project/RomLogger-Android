@@ -101,7 +101,8 @@
 | `core/vehicle/openport/OpenPortProtocol.kt` | `OpenPortCommand`（閉じた 8 コマンド）、`OpenPortStreamDecoder`（任意分割・ゴミ混入に耐える増分デコーダ、行長 256 上限、非印字文字の行は破棄）、`OpenPortKLineRecords`（K-line data だけを通す） |
 | `core/vehicle/openport/OpenPortTransport.kt` | `UsbBulkIo`（bulk pipe 抽象）、`OpenPortLink`（番号付け・応答照合・待ち時間・抜去検出、待機中に届いた K-line data を保持）、`OpenPortSession`（identify → 車両未接続確認 → open/filter → `VehicleTransport` → close で `atc3`/`ata`） |
 | `core/vehicle/adapter/VehicleAdapters.kt` | SSM allowlist を `SsmRequestAllowlist` に切り出し、`AllowlistedSsmTransport` と `TransmitSsm` が共用 |
-| `app/usb/AndroidUsbBulkIo.kt` | `UsbDeviceConnection` 上の `UsbBulkIo`。`BulkPipeSelector` が選んだ interface だけを claim、標準 CDC SET_CONTROL_LINE_STATE（DTR/RTS）だけを送る。`bulkTransfer` の負値はタイムアウトと失敗を区別できないため、機器一覧に残っていればタイムアウト扱い |
+| `app/usb/AndroidUsbBulkIo.kt` | `UsbDeviceConnection` 上の `UsbBulkIo`。`BulkPipeSelector` が選んだ interface だけを claim、標準 CDC SET_CONTROL_LINE_STATE（DTR/RTS）だけを送る。受信は `UsbRequest`（1 パケット分）を `PendingBulkReader` で出したままにする（§3.1） |
+| `core/vehicle/openport/PendingBulkReader.kt` | タイムアウトしても受信要求を取り消さない `bulkIn` |
 | `app/usb/OpenPortProbe.kt` | S3-A 用ベンチ確認（§5） |
 | `app/src/debug/.../debug/OpenPortProbeActivity.kt` | probe の debug 限定起動口（adb 明示 intent）。release には含まれない |
 
@@ -112,11 +113,20 @@
 - 抜去: bulk IN/OUT の失敗で `gone`。以後の write は例外、read は -1。`SsmEcuSource` が既存の再接続ループで新しいセッションを開く。
 - **部分書込み**（行だけ届いて payload が欠けた等）でも `gone` にし、以後一切書かない（`close()` の `atc3`/`ata` も送らない）。アダプタが次の行を payload として K-line に流すのを防ぐため。
 - スレッド: リンクは単一の所有スレッド（ポーリングループ）からだけ使う。USB 抜去の通知を受けた別スレッドから `close()` を呼ばない。
-- `AndroidUsbBulkIo`: 読取の負値が timeout の半分未満で3回続いたら、機器が残っていてもエンドポイント異常として -1。
+- `PendingBulkReader`: 受信要求を出せない、空のまま完了する、待ちが timeout の半分未満で終わる、のどれかが3回続いたら、機器が残っていてもエンドポイント異常として -1。
 - **タイムアウト後は通常コマンドを送らない**（統合レビュー P1、2026-12-20）: 応答のないコマンドが1つでもあるとリンクを `outOfSync` にし、以後の `atr`/`ata`/`ato3`/`atf3`/`att3`/resync は送らずに例外（`link out of sync …; reconnect required`）。`identify` 中の `atr 16` タイムアウトも「読めない値（null）」ではなく失敗（`identify:atr16`）。transport の read は -1（抜去と同じ扱い）を返し、既存の再接続ループが新しいセッションを開く。終了処理の `atc3`/`ata` だけは best effort で送るが、その応答は遅延応答の可能性があるため `UNCONFIRMED` とする。
 - 終了結果（`closeReport`）: `atc3`（チャネルを開いた場合）と `ata` ごとに `ACKED`（タイムアウト前の応答）/`REFUSED`（`are`）/`FAILED`（無応答・USB 失敗）/`UNCONFIRMED`（タイムアウト後の応答）/`NOT_SENT`（抜去済み）。全部 `ACKED` のときだけ `confirmed`。
 - 応答照合（F4・F15）: 番号付き（語数 = 引数＋1）は番号一致が必須。番号なし（語数 = 引数）は、そのリンクでアダプタが番号を返したことがなければ受理し、返したことがあれば破棄。語数がどちらでもない・verb 違いも破棄（`strayReplies` に計数）。
 - 遅延応答の取り違え対策: 各コマンドの送信直前に、既に届いている応答を読み捨てる（bulk IN 1 ms × 最大 16 回、K-line data は従来どおり保持。`staleRepliesDropped` に計数）。番号を返さないアダプタでは、タイムアウトしたコマンドの応答が**読み捨ての後**に届くと次のコマンドの応答と区別できない。安全側の要の `atr 16` は `ato3` 直前に毎回読み直し、3,000 mV 超・読めない場合は開かない点は変えていない。
+
+### 3.1 受信要求をタイムアウトで取り消さない（rc.3 より後）
+
+- 症状（X10 の rc.3、2026-12-23、停車中、fw 1.17.4877 の互換機）: 4 項目・5 Hz（22 バイトの要求）で、約 22 秒の間に送信の失敗が 4 回出て、再接続の上限で停止した。最後の接続では、33 回目の要求にも ECU の応答データは届いており、足りないのは `aro` だけと見られる（受信バイト数からの逆算）。同じ設定の 2 回目は約 37 秒、2 項目は約 5 分半、失敗なし。
+- rc.3 までは、50 ms ごとの `bulkTransfer` で待っていた。Linux の usbfs は、同期の bulk 読取がタイムアウトすると、それまでに受け取ったデータをアプリへ渡さず捨てる（`do_proc_bulk`、v5.10 のソースで確認）。
+- 22 バイトの送信は約 46 ms かかり、`aro` の到着が 50 ms の区切りに近い。16 バイトなら約 34 ms で離れている。症状と合うが、**X10 で実際にこの取りこぼしが起きたことは確認できていない【推測】**。
+- また、4,096 バイトの要求は、ちょうど 64 バイトのパケットが届いても完了せず、次の短いパケットを待つ。その間にタイムアウトすると、そのパケットも捨てられる。
+- 対策: 1 パケット分の `UsbRequest` を出したまま待つ。タイムアウトは待つのをやめるだけで、届いたデータは次の読取で返す。
+- 送信・受信の失敗には理由（`LinkFault`: `NO_ADAPTER_REPLY` / `ADAPTER_REFUSED` / `USB_WRITE` / `DISCONNECTED`）を残し、画面と診断テキストに出す。
 
 ## 4. 試験（`core/src/test/.../vehicle/openport/`、合成のみ）
 

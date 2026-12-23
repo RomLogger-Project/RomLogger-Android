@@ -1,7 +1,9 @@
 package io.github.zawa356.romlogger.core.vehicle.ssm
 
 import io.github.zawa356.romlogger.core.util.Clock
+import io.github.zawa356.romlogger.core.vehicle.LinkFault
 import io.github.zawa356.romlogger.core.vehicle.VehicleTransport
+import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortException
 
 /**
  * Parsed 0xFF init response. [romId] identifies the ECU/vehicle calibration: do not log
@@ -110,7 +112,7 @@ class SsmExchanger(
             }
         } catch (e: Exception) {
             needsDrain = true
-            return failed(SsmErrorKind.TRANSPORT, "write failed: ${e.javaClass.simpleName}")
+            return failed(SsmErrorKind.TRANSPORT, "write failed: ${reason(e)}", (e as? OpenPortException)?.fault)
         }
         val expectedBytes = (expectedResponseDataLength ?: 64) + SsmProtocol.FRAME_OVERHEAD
         val deadline = clock.nowMs() + timeouts.responseMs + timeouts.perByteMs.toLong() * (out.size * 2 + expectedBytes)
@@ -133,11 +135,11 @@ class SsmExchanger(
                 transport.read(readBuf, minOf(remaining, timeouts.readSliceMs.toLong()).toInt())
             } catch (e: Exception) {
                 needsDrain = true
-                return failed(SsmErrorKind.TRANSPORT, "read failed: ${e.javaClass.simpleName}")
+                return failed(SsmErrorKind.TRANSPORT, "read failed: ${reason(e)}", (e as? OpenPortException)?.fault)
             }
             if (n < 0) {
                 needsDrain = true
-                return failed(SsmErrorKind.TRANSPORT, "transport closed")
+                return failed(SsmErrorKind.TRANSPORT, "transport closed", LinkFault.DISCONNECTED)
             }
             if (n == 0) idleReads++ else decoder.feed(readBuf, 0, n)
         }
@@ -152,6 +154,9 @@ class SsmExchanger(
                 "no response before deadline (${decoder.bufferedBytes} partial bytes)", decoder.bufferedBytes))
         }
     }
+
+    /** An [OpenPortException] names the adapter command only (no ECU data); other messages may hold device paths. */
+    private fun reason(e: Exception) = e.javaClass.simpleName + if (e is OpenPortException) " (${e.message})" else ""
 
     private fun drain() {
         needsDrain = false
