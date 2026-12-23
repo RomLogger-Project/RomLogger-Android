@@ -114,6 +114,8 @@ const val API_PREFIX = "/api/agent/v1"
     @SerialName("profile_revision_id") val profileRevisionId: String? = null,
     @SerialName("ecu_state") val ecuState: String? = null,
     @SerialName("link_error_count") val linkErrorCount: Long? = null,
+    /** Recording start v1 §4; the key is left out when null (older Servers refuse unknown keys). */
+    @SerialName("logger_state_reason") val loggerStateReason: String? = null,
 )
 
 @Serializable data class WireClaimRequest(

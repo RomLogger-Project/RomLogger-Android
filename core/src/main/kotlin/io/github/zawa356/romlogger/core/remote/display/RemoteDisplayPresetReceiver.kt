@@ -30,7 +30,7 @@ class DisplayReceiverHost(
     val scope: () -> Pair<String?, String?>,
     /** The owner's stored permission for remote changes. */
     val permitted: () -> Boolean,
-    /** Local stop in force (reject reason), or null. */
+    /** Remote changes suspended (reject reason), or null. A stopped recording is none (display delivery 1.3). */
     val stopReason: () -> String?,
     /** Measurement plan applied, verified and in effect now. */
     val appliedPlan: () -> String?,
@@ -43,6 +43,8 @@ class DisplayReceiverHost(
     val lookup: (String) -> ParameterDef? = { null },
     /** A display the user made on this device, by its selection ID; null for any other ID. */
     val ownPreset: (String) -> DisplayPreset? = { null },
+    /** Nothing is recorded, but the app waits for a start and may take display changes meanwhile. */
+    val waiting: () -> Boolean = { false },
 )
 
 /** Shown to the user; null fields = nothing to show. */
@@ -123,14 +125,14 @@ class RemoteDisplayPresetReceiver(
     }
 
     /**
-     * Sends stored results, then asks for a request (only with the permission and while recording).
+     * Sends stored results, then asks for a request (only with the permission, while recording or waiting for a start).
      * The answer also withdraws a request that is still open here.
      */
     fun pollOnce(): PollOutcome {
         flushReports()?.let { return it }
         val (device, vehicle) = host.scope()
         if (!isUuid(device) || !isUuid(vehicle)) return PollOutcome.NotConfigured("device_not_provisioned")
-        if (!host.permitted() || host.snapshot().loggerState != LoggerState.LOGGING) return PollOutcome.NotConfigured("display_claim_off")
+        if (!host.permitted() || (host.snapshot().loggerState != LoggerState.LOGGING && !host.waiting())) return PollOutcome.NotConfigured("display_claim_off")
         if (clock.nowMs() < claimPausedUntilMs) return PollOutcome.NotConfigured("display_delivery_not_supported")
         val body = when (val r = api.claimDisplay(WireDisplayClaimRequest(deviceId = device!!, vehicleId = vehicle!!))) {
             is ApiResult.Ok -> r.body

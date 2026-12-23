@@ -92,7 +92,7 @@ class OkHttpAgentApi(
 
     override fun postStatus(req: WireStatusRequest): ApiResult<WireStatusResult> =
         call("POST", listOf("status"),
-            WireJson.keepNulls.encodeToString(WireStatusRequest.serializer(), req),
+            encodeStatus(req),
             WireStatusResult.serializer())
 
     override fun claim(req: WireClaimRequest): ApiResult<WireClaimResponse> =
@@ -123,6 +123,16 @@ class OkHttpAgentApi(
     override fun reportDisplay(req: WireDisplayReportRequest): ApiResult<WireStatusResult> =
         call("POST", listOf("display", req.displayRequestId, "reports"),
             WireJson.keepNulls.encodeToString(WireDisplayReportRequest.serializer(), req),
+            WireStatusResult.serializer())
+
+    override fun claimRecording(req: WireRecordingClaimRequest): ApiResult<WireRecordingClaimResponse> =
+        call("POST", listOf("recording", "claim"),
+            WireJson.keepNulls.encodeToString(WireRecordingClaimRequest.serializer(), req),
+            WireRecordingClaimResponse.serializer())
+
+    override fun reportRecording(req: WireRecordingReportRequest): ApiResult<WireStatusResult> =
+        call("POST", listOf("recording", req.recordingRequestId, "reports"),
+            WireJson.keepNulls.encodeToString(WireRecordingReportRequest.serializer(), req),
             WireStatusResult.serializer())
 
     override fun checkDefinition(req: WireDefinitionCheckRequest): ApiResult<WireDefinitionCheckResponse> =
@@ -233,6 +243,12 @@ class OkHttpAgentApi(
     }
 
     companion object {
+        /** `logger_state_reason` is left out when there is none: Servers before recording start v1 refuse unknown keys. */
+        fun encodeStatus(req: WireStatusRequest): String {
+            val all = WireJson.keepNulls.encodeToJsonElement(WireStatusRequest.serializer(), req).jsonObject
+            return (if (req.loggerStateReason == null) JsonObject(all - "logger_state_reason") else all).toString()
+        }
+
         /**
          * Claim JSON. `applied_plan_revision_id` is present only when [WireClaimRequest.includeAppliedPlan]
          * (wire v1.3), then as a UUID or an explicit null; otherwise the key is absent (legacy).

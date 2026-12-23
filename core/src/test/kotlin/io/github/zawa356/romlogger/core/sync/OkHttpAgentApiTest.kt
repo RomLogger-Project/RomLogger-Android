@@ -200,6 +200,61 @@ class StatusReporterTest {
         assertEquals("running", (sent["ecu_state"] as JsonPrimitive).content)
     }
 
+    @Test fun stateReasonIsLeftOutWithoutOneAndForAServerThatRefusesIt() {
+        val settings = AppSettings(serverBaseUrl = server.baseUrl, deviceId = server.deviceId, vehicleId = server.vehicleId)
+        val api = OkHttpAgentApi({ settings.serverBaseUrl }, { server.token })
+        var reason: String? = null
+        val sent = mutableListOf<WireStatusRequest>()
+        val rep = StatusReporter(object : AgentApi by api {
+            override fun postStatus(req: WireStatusRequest) = api.postStatus(req).also { sent += req }
+        }, { settings }, clock, "v") { reason }
+        assertIs<ApiResult.Ok<WireStatusResult>>(rep.report(snapshot(LoggerState.STOPPED, 1.0), stats))
+        assertTrue("logger_state_reason" !in server.statusReports.single().keys)
+        // The synthetic Server is the one before recording start v1: 422 for the key, then the same report without it.
+        reason = LoggerStateReason.STOPPED_BY_USER
+        assertIs<ApiResult.Ok<WireStatusResult>>(rep.report(snapshot(LoggerState.STOPPED, 1.0), stats))
+        assertIs<ApiResult.Ok<WireStatusResult>>(rep.report(snapshot(LoggerState.STOPPED, 1.0), stats))
+        assertEquals(listOf(null, "stopped_by_user", null, null), sent.map { it.loggerStateReason })
+        assertEquals(3, server.statusReports.size)
+        assertTrue(OkHttpAgentApi.encodeStatus(sent[1]).contains("\"logger_state_reason\":\"stopped_by_user\""))
+    }
+
+    @Test fun stateReasons() {
+        fun of(s: LoggerState, ecu: io.github.zawa356.romlogger.core.acquisition.SourceStatus? = null, stopped: Boolean = false, auto: Boolean = false) =
+            LoggerStateReason.of(snapshot(s, 1.0).copy(sources = ecu?.let {
+                mapOf(io.github.zawa356.romlogger.core.model.ChannelKind.ECU to io.github.zawa356.romlogger.core.acquisition.SourceState(it))
+            }.orEmpty()), stopped, auto)
+        val running = io.github.zawa356.romlogger.core.acquisition.SourceStatus.RUNNING
+        val connecting = io.github.zawa356.romlogger.core.acquisition.SourceStatus.CONNECTING
+        assertEquals(null, of(LoggerState.LOGGING, running))
+        assertEquals("waiting_for_ecu", of(LoggerState.LOGGING, connecting))
+        assertEquals(null, of(LoggerState.LOGGING)) // no ECU item measured
+        assertEquals("stopped_by_user", of(LoggerState.STOPPED, stopped = true, auto = true))
+        assertEquals("waiting_for_ecu", of(LoggerState.NOT_STARTED, auto = true))
+        assertEquals(null, of(LoggerState.STOPPED))
+    }
+
+    @Test fun recordingPathsAndKeys() {
+        val mock = okhttp3.mockwebserver.MockWebServer().also { it.start() }
+        try {
+            val api = OkHttpAgentApi({ mock.url("/").toString() }, { "t" })
+            mock.enqueue(MockResponse().setBody("""{"status":"offered","recording":{"recording_request_id":"r","device_id":"d","vehicle_id":"v",
+                "action":"start","issued_at":"a","expires_at":"b","age_seconds":8.4,"valid_for_seconds":111.6}}"""))
+            mock.enqueue(MockResponse().setBody("""{"status":"recorded","server_received_at":"x"}"""))
+            val c = assertIs<ApiResult.Ok<WireRecordingClaimResponse>>(api.claimRecording(WireRecordingClaimRequest(deviceId = "d", vehicleId = "v")))
+            assertEquals(8.4, c.body.recording!!.ageSeconds)
+            api.reportRecording(WireRecordingReportRequest(deviceId = "d", vehicleId = "v", recordingRequestId = "r", reportId = "p",
+                state = "waiting_ecu", resultReason = null, runId = null, reportedAt = "x"))
+            val claim = mock.takeRequest()
+            assertEquals("/api/agent/v1/recording/claim", claim.path)
+            assertEquals(setOf("protocol_version", "device_id", "vehicle_id"), Json.parseToJsonElement(claim.body.readUtf8()).jsonObject.keys)
+            val report = mock.takeRequest()
+            assertEquals("/api/agent/v1/recording/r/reports", report.path)
+            assertEquals(setOf("protocol_version", "device_id", "vehicle_id", "recording_request_id", "report_id", "state", "result_reason",
+                "run_id", "reported_at"), Json.parseToJsonElement(report.body.readUtf8()).jsonObject.keys)
+        } finally { mock.shutdown() }
+    }
+
     @Test fun loggerStateMapping() {
         assertEquals(listOf("not_started", "starting", "logging", "stopped", "error"),
             LoggerState.entries.map { StatusReporter.loggerState(it) })

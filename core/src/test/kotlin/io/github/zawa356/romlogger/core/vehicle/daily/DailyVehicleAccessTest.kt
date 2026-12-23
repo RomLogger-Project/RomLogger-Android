@@ -92,8 +92,10 @@ class DailyVehicleAccessTest {
 
     @Test fun runNeedsAcknowledgementAndAutomaticStartsNeedTheAutoStartSwitch() {
         assertIs<DailyVehicleAccess.Result.Refused>(access.authorizeRun(RunStartTrigger.MANUAL, true))
+        assertIs<DailyVehicleAccess.Result.Refused>(access.authorizeRun(RunStartTrigger.REMOTE_REQUEST, true))
         access.acknowledgement.set(true)
         assertIs<DailyVehicleAccess.Result.Authorized>(access.authorizeRun(RunStartTrigger.MANUAL, false))
+        assertTrue(assertIs<DailyVehicleAccess.Result.Authorized>(access.authorizeRun(RunStartTrigger.REMOTE_REQUEST, false)).authorization.automatic)
         assertIs<DailyVehicleAccess.Result.Refused>(access.authorizeRun(RunStartTrigger.USB_ATTACH, false))
         assertIs<DailyVehicleAccess.Result.Refused>(access.authorizeRun(RunStartTrigger.PROCESS_RESTART, false))
         assertIs<DailyVehicleAccess.Result.Authorized>(access.authorizeRun(RunStartTrigger.USB_ATTACH, true))
