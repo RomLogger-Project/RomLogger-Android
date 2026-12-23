@@ -68,6 +68,9 @@ class FakeVehicleTransport(
         private set
 
     private val rx = ArrayDeque<Byte>()
+    /** The broken-off answer arrives this long after the stop (seen on the car: about 500 ms); 0 = at once. */
+    var cutAnswerAfterMs = 0L
+    private var cutAnswer: Pair<Long, ByteArray>? = null
 
     fun putMemory(address: Int, vararg bytes: Int) {
         bytes.forEachIndexed { i, b -> memory[address + i] = b.toByte() }
@@ -87,8 +90,10 @@ class FakeVehicleTransport(
         if (continuous != null) {
             if (ignoredWhileContinuous > 0) { ignoredWhileContinuous--; return bytes.size }
             // As on the owner's car: the current answer is broken off and the request itself is not answered.
+            val data = byteArrayOf(SsmProtocol.RESP_READ_ADDRESSES.toByte()) + ByteArray(continuous!!.size) { memory[continuous!![it]] ?: 0 }
+            val cut = SsmFrame.response(data).toBytes().dropLast(3).toByteArray()
             continuous = null
-            enqueueRaw(byteArrayOf(0x80.toByte(), 0xF0.toByte(), 0x10, req.size.toByte()))
+            if (cutAnswerAfterMs == 0L) enqueueRaw(cut) else cutAnswer = clock!!.now + cutAnswerAfterMs to cut
             return bytes.size
         }
         val response: ByteArray = when (req[0].toInt() and 0xFF) {
@@ -130,6 +135,7 @@ class FakeVehicleTransport(
 
     override fun read(buffer: ByteArray, timeoutMs: Int): Int {
         if (closed) return -1
+        cutAnswer?.let { (at, b) -> if (clock!!.now >= at) { cutAnswer = null; enqueueRaw(b) } }
         val addresses = continuous
         if (rx.isEmpty() && addresses != null) {
             clock?.let { it.now += continuousEveryMs }

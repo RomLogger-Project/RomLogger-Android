@@ -117,9 +117,10 @@ class SsmExchanger(
 
     /**
      * Ends continuous answers. Any request does that, but the ECU does not answer the one it was
-     * interrupted by: it breaks off its current answer and is quiet (owner's car, 2026-12-23, 4 of 4).
-     * So [stop] is sent, everything still arriving is thrown away, and [QUIET_MS] of silence mean
-     * success; answers that go on mean that the ECU missed it. Null = quiet, otherwise the failure.
+     * interrupted by: it breaks off its current answer and is quiet (owner's car, 2026-12-23, every time).
+     * The start of that answer may still come about 500 ms later. So [stop] is sent, everything arriving
+     * within [SETTLE_MS] is thrown away, and [QUIET_MS] of silence at the end mean success; answers that
+     * go on mean that the ECU missed it. Null = quiet, otherwise the failure.
      */
     fun stopContinuous(stop: SsmRequest): SsmError? {
         val length = continuousLength ?: return null
@@ -127,10 +128,12 @@ class SsmExchanger(
         repeat(STOP_ATTEMPTS) {
             send(stop.toBytes())?.let { return it.error }
             var received = 0
-            var quietSince = clock.nowMs()
+            val sentAt = clock.nowMs()
+            var quietSince = sentAt
             var idleReads = 0
             while (received <= MAX_LEFTOVERS * (length + SsmProtocol.FRAME_OVERHEAD)) {
-                if (clock.nowMs() - quietSince >= QUIET_MS || idleReads > QUIET_MS / timeouts.readSliceMs) {
+                val now = clock.nowMs()
+                if (now - quietSince >= QUIET_MS && now - sentAt >= SETTLE_MS || idleReads > SETTLE_MS / timeouts.readSliceMs) {
                     continuousLength = null
                     decoder.clear()
                     return null
@@ -223,8 +226,10 @@ class SsmExchanger(
         const val MAX_LEFTOVERS = 4
         const val STOP_ATTEMPTS = 3
 
-        /** Silence before the next request. 300 ms worked on the car; shorter waits were not tried. */
-        const val QUIET_MS = 300L
+        const val QUIET_MS = 200L
+
+        /** From the stop to the next request: longer than the latest rest of an answer seen on the car (about 500 ms). */
+        const val SETTLE_MS = 700L
     }
 
     private fun drain() {

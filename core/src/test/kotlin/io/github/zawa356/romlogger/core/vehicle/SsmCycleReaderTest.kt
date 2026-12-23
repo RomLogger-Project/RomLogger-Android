@@ -42,8 +42,22 @@ class SsmCycleReaderTest {
         reader.startContinuous(fast); repeat(3) { reader.nextContinuous() }
         val t0 = clock.now
         assertNull(reader.stopContinuous())
-        assertTrue(clock.now - t0 in 300..400, "${clock.now - t0} ms")
+        assertTrue(clock.now - t0 in 700..800, "${clock.now - t0} ms")
         assertEquals(2, ecu.requests.size)
+    }
+
+    /** Seen on the car: 16 to 20 bytes of the broken-off answer came about 500 ms after the stop. */
+    @Test fun aCutAnswerArrivingLateIsNeitherAFailureNorPartOfTheNextAnswer() {
+        ecu.cutAnswerAfterMs = 500
+        reader.startContinuous(fast + slow); repeat(3) { reader.nextContinuous() }
+        val t0 = clock.now
+        assertNull(reader.stopContinuous())
+        assertTrue(clock.now - t0 in 700..900, "${clock.now - t0} ms")
+        ecu.putMemory(0x101, 9)
+        val c = cycles()
+        assertEquals(setOf("a=9 b=17 S=32 T=34"), List(50) { c.next() }.map { it.text() }.toSet(), "continuous again")
+        assertNull(reader.stopContinuous())
+        assertEquals("a=9", reader.poll(reader.plan(listOf(p("a", 0x101)))).text())
     }
 
     @Test fun aStopTheEcuMissedIsRepeated() {
