@@ -22,16 +22,7 @@ SHOT=0
 . "$(dirname "$0")/adb-ui-lib.sh"
 
 adb logcat -c 2>/dev/null || true
-# Small, slow steps: the shared swipe (55 %, 300 ms) can fling past a short section, which made
-# the settings search miss the definition buttons on one run (7f65d38 push run). 25 % per step at
-# 900 ms does not fling, so every node passes through the visible window.
-step_scroll() { # step_scroll up|down
-  local wh w h
-  dump_ui >/dev/null 2>&1; wh=$(screen_box); w=${wh% *}; h=${wh#* }
-  if [ "$1" = up ]; then adb shell input swipe $((w / 2)) $((h * 3 / 4)) $((w / 2)) $((h / 2)) 900
-  else adb shell input swipe $((w / 2)) $((h / 2)) $((w / 2)) $((h * 3 / 4)) 900; fi
-  sleep 1
-}
+# Uses the slow step_scroll: the shared swipe can fling past a short section.
 find_in_settings() { # find_in_settings <mode> <text>: scan down from the current position, then from the top
   local i pos
   for i in $(seq 0 30); do
