@@ -73,7 +73,9 @@ fun MeterScreen(
             if (landscape) {
                 Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (analogs.isNotEmpty()) {
-                        Row(Modifier.weight(if (tiles.isEmpty()) 1f else 1.2f).fillMaxHeight(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        // The width limits a round gauge: two side by side get more of it.
+                        val analogWeight = if (tiles.isEmpty()) 1f else if (analogs.size > 1) 1.6f else 1.2f
+                        Row(Modifier.weight(analogWeight).fillMaxHeight(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             for (a in analogs) Widget(a, state, Modifier.weight(1f).fillMaxHeight())
                         }
                     }

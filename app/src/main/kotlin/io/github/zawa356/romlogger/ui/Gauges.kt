@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
@@ -27,6 +28,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.LocalDensity
@@ -86,11 +88,11 @@ private fun Modifier.tile(display: WidgetDisplay): Modifier = clip(TileShape).ba
 
 /** Direction of a value outside its limits, as text: the colour alone is not enough on a red meter. */
 @Composable
-private fun AlertBadge(display: WidgetDisplay) {
+private fun AlertBadge(display: WidgetDisplay, modifier: Modifier = Modifier) {
     Text(
         if (display.warning == WarningLevel.HIGH) "▲ 上限" else "▼ 下限", color = Color.Black, fontSize = 13.sp, lineHeight = 16.sp,
         fontWeight = FontWeight.Bold, maxLines = 1,
-        modifier = Modifier.background(MeterColors.Alert, RoundedCornerShape(3.dp)).padding(horizontal = 5.dp),
+        modifier = modifier.background(MeterColors.Alert, RoundedCornerShape(3.dp)).padding(horizontal = 5.dp),
     )
 }
 
@@ -153,7 +155,7 @@ fun AnalogGauge(display: WidgetDisplay, modifier: Modifier = Modifier, missing: 
                     if (warnLowFraction != null) {
                         drawArc(MeterColors.Alert, START_ANGLE, SWEEP * warnLowFraction, false, topLeft, arcSize, style = limit)
                     }
-                    for ((from, to) in ticks) drawLine(MeterColors.GaugeScale, from, to, strokeWidth = side * 0.008f)
+                    for ((from, to) in ticks) drawLine(MeterColors.GaugeScale, from, to, strokeWidth = side * 0.013f)
                     if (fraction != null) {
                         drawLine(lit, at(fraction, GaugeGeometry.NEEDLE_FROM), at(fraction, GaugeGeometry.NEEDLE_TO),
                             strokeWidth = side * 0.022f, cap = StrokeCap.Round)
@@ -165,14 +167,16 @@ fun AnalogGauge(display: WidgetDisplay, modifier: Modifier = Modifier, missing: 
         val dim = minOf(maxWidth, maxHeight)
         val valueSize = fitTextSize(display.text, dim * GaugeGeometry.VALUE_WIDTH, dim * GaugeGeometry.VALUE_HEIGHT, if (fraction == null) 28.dp else 96.dp)
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(display.label, color = MeterColors.Dim, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            Text(display.label, color = MeterColors.GaugeText, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = dim * GaugeGeometry.VALUE_WIDTH))
             Text(
                 display.text, color = valueColor(display), fontSize = valueSize,
                 fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false,
             )
-            Text(display.unit, color = MeterColors.Dim, fontSize = 14.sp, maxLines = 1)
+            Text(display.unit, color = MeterColors.GaugeText, fontSize = 15.sp, maxLines = 1)
+            // Its place is kept, so that the value does not jump when a limit is crossed.
             if (alerts(display)) AlertBadge(display)
+            else if (display.warnHigh != null || display.warnLow != null) AlertBadge(display, Modifier.alpha(0f).clearAndSetSemantics { })
             ValueBadges(display, missing = missing)
         }
         Box(Modifier.size(dim)) {
@@ -180,8 +184,8 @@ fun AnalogGauge(display: WidgetDisplay, modifier: Modifier = Modifier, missing: 
                 Modifier.align(Alignment.BottomCenter).padding(bottom = dim * GaugeGeometry.SCALE_BOTTOM).width(dim * GaugeGeometry.SCALE_WIDTH),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(GaugeValueFormatter.format(display.min, 0), color = MeterColors.Dim, fontSize = 13.sp, maxLines = 1)
-                Text(GaugeValueFormatter.format(display.max, 0), color = MeterColors.Dim, fontSize = 13.sp, maxLines = 1)
+                Text(GaugeValueFormatter.format(display.min, 0), color = MeterColors.GaugeText, fontSize = 15.sp, maxLines = 1)
+                Text(GaugeValueFormatter.format(display.max, 0), color = MeterColors.GaugeText, fontSize = 15.sp, maxLines = 1)
             }
         }
     }
@@ -201,7 +205,7 @@ fun DigitalTile(display: WidgetDisplay, modifier: Modifier = Modifier, missing: 
         )
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(display.label, color = MeterColors.Dim, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                Text(display.label, color = MeterColors.GaugeText, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false))
                 if (alerts(display)) AlertBadge(display)
             }
@@ -211,7 +215,7 @@ fun DigitalTile(display: WidgetDisplay, modifier: Modifier = Modifier, missing: 
                     fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false,
                 )
                 if (display.unit.isNotEmpty()) {
-                    Text(" ${display.unit}", color = MeterColors.Dim, fontSize = 16.sp, maxLines = 1,
+                    Text(" ${display.unit}", color = MeterColors.GaugeText, fontSize = 16.sp, maxLines = 1,
                         modifier = Modifier.padding(bottom = 6.dp))
                 }
             }
@@ -233,11 +237,11 @@ fun BarGauge(display: WidgetDisplay, modifier: Modifier = Modifier, missing: Str
         verticalArrangement = Arrangement.Center,
     ) {
         Row(verticalAlignment = Alignment.Bottom) {
-            Text(display.label, color = MeterColors.Dim, fontSize = 14.sp, maxLines = 1, modifier = Modifier.weight(1f))
+            Text(display.label, color = MeterColors.GaugeText, fontSize = 16.sp, maxLines = 1, modifier = Modifier.weight(1f))
             if (alerts(display)) { AlertBadge(display); Spacer(Modifier.width(6.dp)) }
             Text(display.text, color = valueColor(display), fontSize = 24.sp, fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace, maxLines = 1)
-            if (display.unit.isNotEmpty()) Text(" ${display.unit}", color = MeterColors.Dim, fontSize = 12.sp)
+            if (display.unit.isNotEmpty()) Text(" ${display.unit}", color = MeterColors.GaugeText, fontSize = 12.sp)
         }
         Box(
             Modifier.fillMaxWidth().height(14.dp).clip(RoundedCornerShape(4.dp)).background(MeterColors.GaugeTrack)
