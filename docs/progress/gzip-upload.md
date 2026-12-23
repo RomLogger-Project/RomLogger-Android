@@ -29,4 +29,12 @@
 
 `GzipUploadTest`（模擬 Server）: 対応、旧 Server、旧版への巻き戻し（400・413・415・422）、圧縮の拒否、5xx、応答の喪失、Server 側での停止、展開後の 413、不正な記録の隔離、小さい本文。
 
-NOT RUN: 実 Server との結合、Cloudflare / nginx 経由、端末での CPU 時間、実車の通信量。
+`LiveGzipUploadE2ETest`（使い捨ての実 Server、`docs/testing/scripts/live-server-up.sh`、合成400件、2026-12-23）: どちらの Server でも、保存された値は記録した値とすべて一致した。
+
+| Server | 結果 |
+| --- | --- |
+| 936a1dc（gzip 対応） | 2回目から圧縮。128件（2項目）が約48 KB から約4.7 KB |
+| 37c44d1（対応前の main） | すべて非圧縮で 200 |
+| 37c44d1 に、対応していると誤認させた場合 | gzip は 400。非圧縮の送り直しで全件保存 |
+
+NOT RUN: Cloudflare / nginx 経由、端末での CPU 時間、実車の通信量。
