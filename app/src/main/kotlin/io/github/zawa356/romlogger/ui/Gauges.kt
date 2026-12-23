@@ -50,7 +50,7 @@ private const val SWEEP = 270f
 /** Line height of one line of text, in font sizes. */
 private const val LINE = 1.2f
 /** Kept free next to the name of a tile, so that an alert does not move or shrink the name. */
-private val ALERT_WIDTH = 64.dp
+private val ALERT_WIDTH = 74.dp
 private val TileShape = RoundedCornerShape(8.dp)
 
 /**
@@ -85,15 +85,15 @@ private fun TextUnit.asDp(): Dp = with(LocalDensity.current) { toDp() }
 fun ValueBadges(display: WidgetDisplay, modifier: Modifier = Modifier, missing: String? = null) {
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         when (display.provenance) {
-            Provenance.SYNTHETIC -> Text("合成", color = MeterColors.Synthetic, fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.Bold)
-            Provenance.MEASURED -> Text("実測", color = MeterColors.Ok, fontSize = 12.sp, lineHeight = 15.sp)
+            Provenance.SYNTHETIC -> Text("合成", color = MeterColors.Synthetic, fontSize = 14.sp, lineHeight = 17.sp, fontWeight = FontWeight.Bold)
+            Provenance.MEASURED -> Text("実測", color = MeterColors.Ok, fontSize = 14.sp, lineHeight = 17.sp)
             null -> Unit
         }
         val age = display.ageMs
         if (display.freshness == Freshness.STALE && age != null) {
-            Text("古い ${GaugeValueFormatter.ageText(age)}", color = MeterColors.Caution, fontSize = 12.sp, lineHeight = 15.sp)
+            Text("古い ${GaugeValueFormatter.ageText(age)}", color = MeterColors.Caution, fontSize = 14.sp, lineHeight = 17.sp)
         }
-        if (missing != null) Text(missing, color = MeterColors.Caution, fontSize = 12.sp, lineHeight = 15.sp, maxLines = 1)
+        if (missing != null) Text(missing, color = MeterColors.Caution, fontSize = 14.sp, lineHeight = 17.sp, maxLines = 1)
     }
 }
 
@@ -107,7 +107,7 @@ private fun Modifier.tile(display: WidgetDisplay): Modifier = clip(TileShape).ba
 @Composable
 private fun AlertBadge(display: WidgetDisplay, modifier: Modifier = Modifier) {
     Text(
-        if (display.warning == WarningLevel.HIGH) "▲ 上限" else "▼ 下限", color = Color.Black, fontSize = 13.sp, lineHeight = 16.sp,
+        if (display.warning == WarningLevel.HIGH) "▲ 上限" else "▼ 下限", color = Color.Black, fontSize = 15.sp, lineHeight = 18.sp,
         fontWeight = FontWeight.Bold, maxLines = 1,
         modifier = modifier.background(MeterColors.Alert, RoundedCornerShape(3.dp)).padding(horizontal = 5.dp),
     )
@@ -196,8 +196,8 @@ fun AnalogGauge(display: WidgetDisplay, modifier: Modifier = Modifier, missing: 
             val unitSize = fitTextSize(display.unit, dim * GaugeGeometry.NAME_WIDTH, dim * GaugeGeometry.UNIT_HEIGHT, 28.dp)
             Text(display.unit, color = MeterColors.GaugeText, fontSize = unitSize, lineHeight = unitSize * LINE, maxLines = 1)
             // Its place is always kept: the value does not jump, and gauges side by side are level.
-            if (alerts(display)) AlertBadge(display)
-            else AlertBadge(display, Modifier.alpha(0f).clearAndSetSemantics { })
+            if (alerts(display)) AlertBadge(display, Modifier.padding(vertical = 3.dp))
+            else AlertBadge(display, Modifier.padding(vertical = 3.dp).alpha(0f).clearAndSetSemantics { })
             ValueBadges(display, missing = missing)
         }
         Box(Modifier.size(dim)) {
@@ -205,8 +205,9 @@ fun AnalogGauge(display: WidgetDisplay, modifier: Modifier = Modifier, missing: 
                 Modifier.align(Alignment.BottomCenter).padding(bottom = dim * GaugeGeometry.SCALE_BOTTOM).width(dim * GaugeGeometry.SCALE_WIDTH),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(GaugeValueFormatter.format(display.min, 0), color = MeterColors.GaugeText, fontSize = 15.sp, maxLines = 1)
-                Text(GaugeValueFormatter.format(display.max, 0), color = MeterColors.GaugeText, fontSize = 15.sp, maxLines = 1)
+                val scaleSize = fitTextSize("-00000", dim * GaugeGeometry.SCALE_WIDTH / 2f, dim * GaugeGeometry.UNIT_HEIGHT, 24.dp)
+                Text(GaugeValueFormatter.format(display.min, 0), color = MeterColors.GaugeText, fontSize = scaleSize, maxLines = 1)
+                Text(GaugeValueFormatter.format(display.max, 0), color = MeterColors.GaugeText, fontSize = scaleSize, maxLines = 1)
             }
         }
     }
@@ -224,7 +225,7 @@ fun DigitalTile(display: WidgetDisplay, modifier: Modifier = Modifier, missing: 
         val unitSize = fitTextSize(display.unit, maxWidth * 0.35f, nameSize.asDp() * 0.7f, 28.dp)
         val unitWidth = if (display.unit.isEmpty()) 0.dp else unitSize.asDp() * (display.unit.length + 1) * 0.65f
         val valueSize = fitTextSize(
-            display.text, maxWidth - unitWidth, (maxHeight - nameSize.asDp() * LINE - 18.dp) / 1.25f,
+            display.text, maxWidth - unitWidth, (maxHeight - nameSize.asDp() * LINE - 20.dp) / 1.25f,
             if (display.value == null) 32.dp else 96.dp,
         )
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
