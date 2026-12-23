@@ -16,6 +16,7 @@ import io.github.zawa356.romlogger.core.config.AcquisitionMode
 import io.github.zawa356.romlogger.core.config.AcquisitionModePolicy
 import io.github.zawa356.romlogger.core.config.SettingsRepository
 import io.github.zawa356.romlogger.core.config.TokenStore
+import io.github.zawa356.romlogger.core.config.SelectedItems
 import io.github.zawa356.romlogger.core.config.profile.BuiltInProfiles
 import io.github.zawa356.romlogger.core.config.profile.ProfileRevisionFactory
 import io.github.zawa356.romlogger.core.model.ChannelKind
@@ -437,7 +438,8 @@ class AppGraph(context: Context) {
             snapshot = { session.snapshot.value },
             selectedPresetId = { settings.settings.value.activeDisplayPresetId },
             selectPreset = { id -> runCatching { settings.update { it.copy(activeDisplayPresetId = id) } }.isSuccess },
-            lookup = productVocabulary::find,
+            lookup = { productVocabulary.find(it) },
+            ownPreset = ::ownDisplayPreset,
         )).also { receiver ->
             if (VariantPolicy.REMOTE_PERSISTENT_PERMISSION_ALLOWED) appScope.launch(Dispatchers.IO) {
                 // Only settles requests left open by a process end or an old version.
@@ -457,8 +459,15 @@ class AppGraph(context: Context) {
     fun displayPresetChoices(selectedId: String, status: RemoteDisplayStatus): List<Pair<String, DisplayPreset>> {
         val shown = displayReceiver.resolve(selectedId)?.let { selectedId to it }
         val received = shown ?: status.customPreset?.let { p -> status.customPresetId?.let { it to p } }
-        return BuiltInDisplayPresets.all.map { it.presetId to it } + listOfNotNull(received)
+        // Only the name is used here; the meter gets the widgets from [ownDisplayPreset].
+        val own = DisplayPreset(1, SelectedItems.ID, 1, SelectedItems.NAME, emptyList())
+            .takeIf { settings.settings.value.selectedDisplayParameters.isNotEmpty() }
+        return listOfNotNull(own?.let { it.presetId to it }) + BuiltInDisplayPresets.all.map { it.presetId to it } + listOfNotNull(received)
     }
+
+    /** The user's own items take their name and unit from the loaded definition, which may have to be read first: not on the main thread. */
+    private fun ownDisplayPreset(selectedId: String): DisplayPreset? =
+        if (selectedId == SelectedItems.ID) SelectedItems.display(settings.settings.value, productVocabulary::find) { vehicle?.gauge(it) } else null
 
     private val statusReporter by lazy {
         StatusReporter(api, { settings.settings.value }, SystemClock, BuildConfig.VERSION_NAME)
@@ -563,12 +572,13 @@ class AppGraph(context: Context) {
 
     /**
      * Profile of the next run. S6 daily: only the product presets (BuiltInProfiles.PRODUCT) are
-     * offered; a stored ID outside them (e.g. the AppSettings default "standard") starts
-     * vehicle_monitor. Other builds: unchanged.
+     * and the user's own items ([SelectedItems]) are offered; a stored ID outside them (e.g. the
+     * AppSettings default "standard") starts vehicle_monitor. Other builds: unchanged.
      */
     fun activeProfile(s: AppSettings = settings.settings.value): MeasurementProfile =
         if (vehicle != null) {
-            BuiltInProfiles.PRODUCT.firstOrNull { it.profileId == s.activeMeasurementProfileId }
+            SelectedItems.profile(s)?.takeIf { it.profileId == s.activeMeasurementProfileId }
+                ?: BuiltInProfiles.PRODUCT.firstOrNull { it.profileId == s.activeMeasurementProfileId }
                 ?: BuiltInProfiles.byId(BuiltInProfiles.VEHICLE_MONITOR)!!
         } else {
             BuiltInProfiles.byId(s.activeMeasurementProfileId) ?: BuiltInProfiles.byId(BuiltInProfiles.STANDARD)!!

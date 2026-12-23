@@ -81,8 +81,8 @@ class SsmPollPlan internal constructor(
  * Read-only SSM2 reader: ECU init and polling of a fixed parameter list over a
  * [VehicleTransport]. Not thread-safe; use from one polling thread.
  *
- * Bandwidth guard: at most [maxParameters] parameters per plan (K-Line cycle time grows
- * with every address; too many caused complete data loss in the PC logger, default 20).
+ * At most [maxParameters] parameters per plan. K-Line cycle time grows with every address, and the
+ * response deadline with it, so many items are slow but not lost; the first limit of 20 came from the PC logger.
  */
 class SsmReader(
     transport: VehicleTransport,
@@ -204,7 +204,7 @@ class SsmReader(
     }
 
     companion object {
-        const val DEFAULT_MAX_PARAMETERS = 20
+        const val DEFAULT_MAX_PARAMETERS = 64
         const val MAX_PARAMETERS_HARD_LIMIT = 64
     }
 }

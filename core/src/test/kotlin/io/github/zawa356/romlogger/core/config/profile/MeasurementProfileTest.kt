@@ -57,14 +57,14 @@ class MeasurementProfileTest {
     }
 
     @Test fun kLineParameterLimit() {
-        val tooMany = base.copy(ecuParameters = (1..21).map { "p$it" })
+        val tooMany = base.copy(ecuParameters = (1..65).map { "p$it" })
         val catalogAll = object : io.github.zawa356.romlogger.core.definitions.ParameterCatalog {
             override fun find(parameterId: String) =
                 io.github.zawa356.romlogger.core.model.ParameterDef(parameterId, parameterId, "", ChannelKind.ECU)
         }
         val v = MeasurementProfileValidator(catalogAll)
         assertEquals(listOf(MeasurementProfileValidator.TOO_MANY_ECU_PARAMETERS), v.validate(tooMany).codes())
-        assertTrue(v.validate(tooMany.copy(ecuParameters = tooMany.ecuParameters.take(20))).isValid)
+        assertTrue(v.validate(tooMany.copy(ecuParameters = tooMany.ecuParameters.take(64))).isValid)
     }
 
     @Test fun noFixedEcuRateIsValid() {

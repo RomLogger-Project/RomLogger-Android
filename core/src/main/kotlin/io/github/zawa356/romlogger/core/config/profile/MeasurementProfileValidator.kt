@@ -20,11 +20,11 @@ class InvalidProfileException(val result: ValidationResult) :
     IllegalArgumentException("invalid profile: " + result.issues.joinToString { "${it.code}(${it.field})" })
 
 /**
- * Bounds. [maxEcuParameters] carries over the RRBridge `profile.maxParams` K-Line bandwidth
- * guard (default 20): more parameters lengthen each SSM cycle and can starve all reads.
+ * Bounds. [maxEcuParameters] is what one reader accepts; more items only make each cycle longer
+ * (see KLineCapacity for the resulting rate). The Server accepts fewer per remote plan.
  */
 data class ProfileLimits(
-    val maxEcuParameters: Int = 20,
+    val maxEcuParameters: Int = 64,
     val ecuHz: ClosedFloatingPointRange<Double> = 0.1..20.0,
     val gnssHz: ClosedFloatingPointRange<Double> = 0.2..10.0,
     val imuHz: ClosedFloatingPointRange<Double> = 1.0..100.0,

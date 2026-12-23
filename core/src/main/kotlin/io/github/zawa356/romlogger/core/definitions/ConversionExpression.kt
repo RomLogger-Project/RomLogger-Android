@@ -19,12 +19,26 @@ class ConversionExpressionException(message: String) : IllegalArgumentException(
  * exponent notation) is rejected. Evaluation fails when any intermediate or final result
  * is not finite (division by zero, overflow).
  */
-class ConversionExpression private constructor(val source: String, private val root: Node) {
+class ConversionExpression private constructor(
+    val source: String,
+    private val root: Node,
+    /** Other parameters the value is calculated from; only [parseCalculated] accepts any. */
+    val references: List<Ref> = emptyList(),
+) {
+    /** `[P8:rpm]`, or `P8` with [unit] null: the value of parameter [id] in its first unit. */
+    data class Ref(val id: String, val unit: String?)
+
+    /** Evaluates a calculated parameter from the values of its [references] (same order). */
+    fun evaluateCalculated(values: List<Double>): Double {
+        require(values.size == references.size) { "one value per reference" }
+        if (values.any { !it.isFinite() }) throw ConversionExpressionException("input is not finite")
+        return root.eval(0.0, values)
+    }
 
     /** Evaluates with the given raw value. Throws [ConversionExpressionException] if not finite. */
     fun evaluate(x: Double): Double {
         if (!x.isFinite()) throw ConversionExpressionException("input x is not finite")
-        return root.eval(x)
+        return root.eval(x, emptyList())
     }
 
     override fun toString(): String = "ConversionExpression($source)"
@@ -40,19 +54,48 @@ class ConversionExpression private constructor(val source: String, private val r
             if (text.length > MAX_LENGTH) throw ConversionExpressionException("expression longer than $MAX_LENGTH")
             val trimmed = text.trim()
             if (trimmed.isEmpty()) throw ConversionExpressionException("empty expression")
-            val p = Parser(tokenize(trimmed))
-            val node = p.parseExpr(0)
-            p.expectEnd()
-            return ConversionExpression(trimmed, node)
+            return ConversionExpression(trimmed, treeOf(tokenize(trimmed)))
         }
 
-        private fun tokenize(s: String): List<Tok> {
+        /** Like [parse] for a `<depends>` parameter: references to [ids] instead of `x`. */
+        fun parseCalculated(text: String, ids: Collection<String>): ConversionExpression {
+            if (text.length > MAX_LENGTH) throw ConversionExpressionException("expression longer than $MAX_LENGTH")
+            val refs = ArrayList<Ref>()
+            val tokens = tokenize(text.trim(), ids, refs)
+            if (refs.isEmpty() || Tok.X in tokens) throw ConversionExpressionException("not a calculated expression")
+            return ConversionExpression(text.trim(), treeOf(tokens), refs)
+        }
+
+        private fun treeOf(tokens: List<Tok>): Node {
+            val p = Parser(tokens)
+            return p.parseExpr(0).also { p.expectEnd() }
+        }
+
+        private fun refAt(s: String, start: Int, ids: Collection<String>): Pair<Ref, Int>? {
+            if (s[start] == '[') {
+                val end = s.indexOf(']', start)
+                val colon = s.indexOf(':', start)
+                if (end < 0 || colon !in start until end) return null
+                return Ref(s.substring(start + 1, colon).takeIf { it in ids } ?: return null, s.substring(colon + 1, end)) to end + 1
+            }
+            var end = start
+            while (end < s.length && (s[end].isLetterOrDigit() || s[end] == '_')) end++
+            return s.substring(start, end).takeIf { it in ids }?.let { Ref(it, null) to end }
+        }
+
+        private fun tokenize(s: String, ids: Collection<String> = emptyList(), refs: MutableList<Ref> = ArrayList()): List<Tok> {
             val out = ArrayList<Tok>()
             var i = 0
             while (i < s.length) {
                 val c = s[i]
                 when {
                     c == ' ' || c == '\t' -> i++
+                    ids.isNotEmpty() && (c == '[' || c.isLetter()) -> {
+                        val (ref, end) = refAt(s, i, ids) ?: throw ConversionExpressionException("unknown reference at $i")
+                        if (ref !in refs) refs += ref
+                        out += Tok.R(refs.indexOf(ref))
+                        i = end
+                    }
                     c == 'x' -> { out += Tok.X; i++ }
                     c in "+-*/^()" -> { out += Tok.Op(c); i++ }
                     c.isAsciiDigit() || c == '.' -> {
@@ -87,15 +130,16 @@ class ConversionExpression private constructor(val source: String, private val r
     // --- AST ---------------------------------------------------------------------------
 
     private sealed class Node {
-        abstract fun eval(x: Double): Double
+        abstract fun eval(x: Double, refs: List<Double>): Double
     }
-    private class Num(val v: Double) : Node() { override fun eval(x: Double) = v }
-    private object Var : Node() { override fun eval(x: Double) = x }
-    private class Neg(val a: Node) : Node() { override fun eval(x: Double) = -a.eval(x) }
+    private class Num(val v: Double) : Node() { override fun eval(x: Double, refs: List<Double>) = v }
+    private object Var : Node() { override fun eval(x: Double, refs: List<Double>) = x }
+    private class RefValue(val index: Int) : Node() { override fun eval(x: Double, refs: List<Double>) = refs[index] }
+    private class Neg(val a: Node) : Node() { override fun eval(x: Double, refs: List<Double>) = -a.eval(x, refs) }
     private class Bin(val op: Char, val a: Node, val b: Node) : Node() {
-        override fun eval(x: Double): Double {
-            val l = a.eval(x)
-            val r = b.eval(x)
+        override fun eval(x: Double, refs: List<Double>): Double {
+            val l = a.eval(x, refs)
+            val r = b.eval(x, refs)
             val v = when (op) {
                 '+' -> l + r
                 '-' -> l - r
@@ -117,6 +161,7 @@ class ConversionExpression private constructor(val source: String, private val r
     private sealed class Tok {
         data class N(val v: Double) : Tok()
         object X : Tok()
+        data class R(val index: Int) : Tok()
         data class Op(val c: Char) : Tok()
     }
 
@@ -162,6 +207,7 @@ class ConversionExpression private constructor(val source: String, private val r
             return when (val t = peek() ?: throw ConversionExpressionException("unexpected end of expression")) {
                 is Tok.N -> { i++; Num(t.v) }
                 Tok.X -> { i++; Var }
+                is Tok.R -> { i++; RefValue(t.index) }
                 is Tok.Op -> {
                     if (t.c != '(') throw ConversionExpressionException("unexpected '${t.c}'")
                     i++

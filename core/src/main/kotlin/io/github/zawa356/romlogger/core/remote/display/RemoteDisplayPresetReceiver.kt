@@ -41,6 +41,8 @@ class DisplayReceiverHost(
     val selectPreset: (String) -> Boolean,
     /** Parameters of the loaded definition outside the standard vocabulary. */
     val lookup: (String) -> ParameterDef? = { null },
+    /** A display the user made on this device, by its selection ID; null for any other ID. */
+    val ownPreset: (String) -> DisplayPreset? = { null },
 )
 
 /** Shown to the user; null fields = nothing to show. */
@@ -106,7 +108,7 @@ class RemoteDisplayPresetReceiver(
     }
 
     /** What the meter shows for the stored selection. */
-    fun displayed(): DisplayPreset = host.selectedPresetId().let { resolve(it) ?: BuiltInDisplayPresets.resolve(it) }
+    fun displayed(): DisplayPreset = host.selectedPresetId().let { resolve(it) ?: host.ownPreset(it) ?: BuiltInDisplayPresets.resolve(it) }
 
     private fun cacheKey(selectedId: String) = "$selectedId/${host.scope().second}"
 

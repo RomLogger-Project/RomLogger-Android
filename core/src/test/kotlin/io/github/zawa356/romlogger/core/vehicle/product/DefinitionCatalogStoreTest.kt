@@ -61,7 +61,7 @@ class DefinitionCatalogStoreTest {
             "<logger><protocols><protocol id=\"SSM\">".toByteArray() to "構文",
             "<notlogger/>".toByteArray() to "<logger>",
             """<logger><protocols><protocol id="OBD"><parameters><parameter id="O1" name="Engine Speed"><address>0x0C</address><conversions><conversion units="rpm" expr="x"/></conversions></parameter></parameters></protocol></protocols></logger>""".toByteArray() to "SSM",
-            """<logger><protocols><protocol id="SSM"><parameters><parameter id="Z1" name="Something Else"><address>0x01</address><conversions><conversion units="x" expr="x"/></conversions></parameter></parameters></protocol></protocols></logger>""".toByteArray() to "標準 ECU 項目",
+            """<logger><protocols><protocol id="SSM"><parameters><parameter id="Z1" name="Something Else"><address>0x01</address><conversions><conversion units="x" expr="sqrt(x)"/></conversions></parameter></parameters></protocol></protocols></logger>""".toByteArray() to "読み取れる ECU 項目",
         )
         for ((bytes, expect) in cases) {
             val reason = rejected(s, bytes)

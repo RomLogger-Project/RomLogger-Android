@@ -73,6 +73,8 @@ class RemoteDisplayPresetReceiverTest {
     /** Synthetic vehicle speed in km/h; null = not known. */
     private var speed: Double? = null
     private var selections = 0
+    /** A display the user made on the device. */
+    private var own: DisplayPreset? = null
     private var state = LoggerState.LOGGING
     private val api = FakeApi()
     private var r = receiver()
@@ -89,7 +91,7 @@ class RemoteDisplayPresetReceiverTest {
                 if (saveWorks) { selected = it; selections++ }
                 if (dieAfterSave) throw Death()
                 saveWorks
-            }))
+            }, ownPreset = { id -> own.takeIf { it?.presetId == id } }))
 
     private fun snapshot() = SessionSnapshot(state, "run-1", null, null, listOfNotNull(speed?.let {
         val p = StandardParameters.VEHICLE_SPEED
@@ -199,6 +201,16 @@ class RemoteDisplayPresetReceiverTest {
     }
 
     /** Received by an app version that waited for a standstill, or interrupted by a process end. */
+    /** The Server must hear what is really shown, not "standard", while the user's own items are on the screen. */
+    @Test fun theUsersOwnDisplayIsShownAndReportedAsSuch() {
+        own = r.displayed().copy(presetId = "selected", name = "選んだ項目"); selected = "selected"
+        assertEquals(own, r.displayed())
+        stop = "ai_changes_suspended"
+        api.offer = offer("offer_custom"); r.pollOnce()
+        assertEquals("rejected" to "selected", api.reports.last().let { it.state to it.displayedPresetId })
+        assertEquals(own, r.displayed())
+    }
+
     @Test fun waitingRequestOfTheOldVersionIsShownOnTheNextCheck() {
         waiting()
         r = receiver(); speed = 40.0; seconds(1)

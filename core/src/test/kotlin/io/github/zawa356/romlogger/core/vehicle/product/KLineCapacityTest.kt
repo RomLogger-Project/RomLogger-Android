@@ -59,7 +59,7 @@ class KLineCapacityTest {
     @Test fun fastestHasNoRateToRefuseAndIsEstimatedFromTheAddresses() {
         val (b, ids) = fakeBinding(20)
         assertNull(KLineCapacity.refusal(b, ids, AcquisitionRequest.FASTEST))
-        assertTrue(KLineCapacity.refusal(b, ids + "x${ids[0]}", AcquisitionRequest.FASTEST)!!.contains("多すぎ"))
+        assertTrue(KLineCapacity.refusal(b, ids + List(45) { "x$it" }, AcquisitionRequest.FASTEST)!!.contains("多すぎ"))
         assertEquals(KLineCapacity.estimate(addr(20)).maxHz, KLineCapacity.fastestHz(b, ids), 1e-9)
         assertEquals(KLineCapacity.estimate(addr(1, 4)).maxHz, KLineCapacity.fastestHz(b, listOf("unknown")), 1e-9, "not bound yet")
         // Slow values take turns, so adding them costs less than an address in every cycle.
@@ -82,8 +82,8 @@ class KLineCapacityTest {
     @Test fun refusesWithoutClampingOrDropping() {
         val (b20, ids20) = fakeBinding(20)
         assertNull(KLineCapacity.refusal(b20, ids20, 2.0))
-        val (b21, ids21) = fakeBinding(21)
-        assertTrue(KLineCapacity.refusal(b21, ids21, 1.0)!!.contains("多すぎ"))
+        val (b65, ids65) = fakeBinding(65)
+        assertTrue(KLineCapacity.refusal(b65, ids65, 1.0)!!.contains("多すぎ"))
         val tooFast = KLineCapacity.refusal(b20, ids20, 10.0)
         assertNotNull(tooFast)
         assertTrue("K-Line 容量超過" in tooFast && "Hz 以下" in tooFast, tooFast)

@@ -81,9 +81,9 @@ class SsmReaderTest {
 
     @Test
     fun itemCountGuard() {
-        val many = List(21) { i -> SsmParameterAddress.contiguous("p$i", 0x1000 + i, 1) { 0.0 } }
+        val many = List(65) { i -> SsmParameterAddress.contiguous("p$i", 0x1000 + i, 1) { 0.0 } }
         assertFailsWith<IllegalArgumentException> { reader.plan(many) }
-        reader.plan(many.take(20))
+        reader.plan(many.take(64))
         val small = SsmReader(fake, clock, maxParameters = 2)
         assertFailsWith<IllegalArgumentException> { small.plan(many.take(3)) }
         assertFailsWith<IllegalArgumentException> { SsmReader(fake, clock, maxParameters = 0) }

@@ -28,7 +28,7 @@ class ProductCatalogTest {
     @Test fun bundledSyntheticDefinitionMapsAll12AndKnockIsEcuSpecific() {
         val c = catalog(String(SyntheticProductDefinition.bytes()))
         val items = c.items().associateBy { it.parameterId }
-        assertEquals(SP.ECU_ALL.map { it.parameterId }.toSet(), items.keys)
+        assertTrue(items.keys.containsAll(SP.ECU_ALL.map { it.parameterId }))
         for (std in SP.ECU_ALL) {
             val it = items.getValue(std.parameterId)
             assertEquals(std.unit, it.unit)
@@ -41,14 +41,14 @@ class ProductCatalogTest {
                 assertEquals(CatalogItemKind.STANDARD, it.kind)
             }
         }
-        assertEquals(12, c.summary.mappedParameters)
+        assertEquals(12, SP.ECU_ALL.count { items.getValue(it.parameterId).unsupported in setOf(null, UnsupportedReason.ECU_ID_MISMATCH) })
         // Vocabulary includes the ECU-specific item (decided at bind) and nothing else.
         assertNotNull(c.vocabulary().find(SP.KNOCK_CORRECTION.parameterId))
         assertNull(c.vocabulary().find("X1"))
         assertNull(c.vocabulary().find("gnss.latitude"))
         // After init with the synthetic ROM ID every item is available.
         val withInit = c.items(init(SyntheticProductDefinition.ROM_ID_HEX, SyntheticSsmEcu.DEFAULT_CAPABILITIES))
-        assertTrue(withInit.all { it.available }, withInit.filter { !it.available }.toString())
+        assertEquals(listOf("ecu.S90"), withInit.filter { !it.available }.map { it.parameterId }, "a calculation without a reference")
     }
 
     @Test fun bindRekeysToStandardIdsAndDecodes() {
@@ -81,7 +81,10 @@ class ProductCatalogTest {
         assertEquals(UnsupportedReason.NOT_IN_DEFINITION, items.getValue("ecu.intake_air_temp").unsupported, "combined is not IAT")
         assertTrue(items.getValue("ecu.coolant_temp").available)
         assertEquals(UnsupportedReason.NOT_IN_DEFINITION, items.getValue("ecu.afr").unsupported)
-        assertEquals(1, c.summary.mappedParameters)
+        // What no standard item takes is still offered under its own ID, with its own unit.
+        assertEquals(listOf("ecu.A1", "ecu.A2", "ecu.A3", "ecu.A6"), items.values.filter { it.available }.map { it.parameterId } - "ecu.coolant_temp")
+        assertEquals("mph", items.getValue("ecu.A3").unit)
+        assertEquals(5, c.summary.mappedParameters)
         // Coolant binds the C conversion, not the primary F one.
         val b = c.bind(listOf("ecu.coolant_temp"), null)
         assertEquals(60.0, b.addresses.getValue("ecu.coolant_temp").decode(byteArrayOf(100)))

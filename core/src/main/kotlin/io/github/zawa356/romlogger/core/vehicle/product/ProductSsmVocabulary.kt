@@ -24,6 +24,9 @@ import io.github.zawa356.romlogger.core.vehicle.SsmDefinitionBinder
  * bit clear), ECU-specific `<ecuparam>` candidates are used and the address is chosen at bind
  * time by the connected ECU's ROM ID (exactly one candidate must have an address for that ROM ID). More than one STANDARD candidate, or more than one ECU-specific candidate for
  * the same ROM ID, is AMBIGUOUS: never guessed.
+ *
+ * These 12 only give known items a stable name for presets. Every other item of the definition is
+ * offered under its own ID ([DefinitionItems]).
  */
 object ProductSsmVocabulary {
     data class Rule(val standard: ParameterDef, val namePattern: Regex, val meaning: String)
@@ -73,7 +76,7 @@ object ProductSsmVocabulary {
 
     /** One resolution per [RULES] entry, in [StandardParameters.ECU_ALL] order of the rules. */
     fun resolve(definition: LoggerDefinition): List<Resolution> {
-        val ssm = definition.parametersOf(SsmDefinitionBinder.PROTOCOL_SSM)
+        val ssm = definition.parametersOf(SsmDefinitionBinder.PROTOCOL_SSM).filter { it.inEngineEcu && it.kind != DefinedParameterKind.SWITCH }
         return RULES.map { r -> resolveOne(definition, ssm, r) }
     }
 

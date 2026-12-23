@@ -46,6 +46,8 @@ class SharedPrefsSettingsRepository internal constructor(
         private const val K_MIN_FREE = "min_free_bytes_warning"
         private const val K_PROFILE = "active_measurement_profile_id"
         private const val K_PRESET = "active_display_preset_id"
+        private const val K_SELECTED_ECU = "selected_ecu_parameters"
+        private const val K_SELECTED_DISPLAY = "selected_display_parameters"
         private const val K_MODE = "acquisition_mode"
         private const val K_GNSS_HZ = "gnss_hz"
         private const val K_IMU_HZ = "imu_hz"
@@ -62,6 +64,8 @@ class SharedPrefsSettingsRepository internal constructor(
                 minFreeBytesWarning = p.safeLong(K_MIN_FREE, d.minFreeBytesWarning),
                 activeMeasurementProfileId = p.getString(K_PROFILE, null) ?: d.activeMeasurementProfileId,
                 activeDisplayPresetId = p.getString(K_PRESET, null) ?: defaultDisplayPresetId,
+                selectedEcuParameters = p.idList(K_SELECTED_ECU),
+                selectedDisplayParameters = p.idList(K_SELECTED_DISPLAY),
                 acquisitionMode = p.getString(K_MODE, null)
                     ?.let { name -> AcquisitionMode.entries.firstOrNull { it.name == name } }
                     ?: d.acquisitionMode,
@@ -82,12 +86,16 @@ class SharedPrefsSettingsRepository internal constructor(
                 .putLong(K_MIN_FREE, s.minFreeBytesWarning)
                 .putString(K_PROFILE, s.activeMeasurementProfileId)
                 .putString(K_PRESET, s.activeDisplayPresetId)
+                .putString(K_SELECTED_ECU, s.selectedEcuParameters.joinToString("\n"))
+                .putString(K_SELECTED_DISPLAY, s.selectedDisplayParameters.joinToString("\n"))
                 .putString(K_MODE, s.acquisitionMode.name)
                 .putString(K_GNSS_HZ, s.gnssHz.toString())
                 .putString(K_IMU_HZ, s.imuHz.toString())
                 .commit()
         }
 
+        private fun SharedPreferences.idList(k: String): List<String> =
+            getString(k, null).orEmpty().split('\n').filter { it.isNotEmpty() }.distinct()
         private fun SharedPreferences.safeInt(k: String, def: Int) =
             try { getInt(k, def) } catch (e: ClassCastException) { def }
         private fun SharedPreferences.safeLong(k: String, def: Long) =

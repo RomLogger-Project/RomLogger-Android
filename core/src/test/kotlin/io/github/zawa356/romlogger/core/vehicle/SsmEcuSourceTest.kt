@@ -79,7 +79,7 @@ class SsmEcuSourceTest {
 
     @Test
     fun guardRejectsTooManyParameters() = runTest {
-        val many = (0 until 21).associate { i -> "p$i" to SsmParameterAddress.contiguous("p$i", 0x1000 + i, 1) { 1.0 } }
+        val many = (0 until 65).associate { i -> "p$i" to SsmParameterAddress.contiguous("p$i", 0x1000 + i, 1) { 1.0 } }
         var opened = false
         val src = SsmEcuSource({ opened = true; FakeVehicleTransport() }, many, backgroundScope, ManualClock())
         src.start(AcquisitionRequest(many.keys.toList(), 1.0)) {}

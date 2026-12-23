@@ -17,14 +17,15 @@ import io.github.zawa356.romlogger.core.vehicle.ssm.SsmInitResponse
  * S6-B [ProductCatalog] over a parsed, validated [LoggerDefinition] (see [ProductSsmVocabulary]).
  * Immutable; build with [DefinitionProductCatalog.build] or through [DefinitionCatalogStore].
  *
- * Product IDs are the standard vocabulary. Definition IDs and addresses stay inside: bound
- * addresses are re-keyed to the standard IDs, and statuses/details never contain ROM IDs.
+ * Product IDs are the standard vocabulary plus "ecu." + definition ID for all other items
+ * ([DefinitionItems]). Bound addresses are keyed by them, and statuses/details never contain ROM IDs.
  */
 class DefinitionProductCatalog private constructor(
     override val definition: LoggerDefinition,
     override val summary: CatalogSummary,
     private val resolutions: List<Resolution>,
 ) : ProductCatalog {
+    private val extra = DefinitionItems(definition, resolutions)
     private val byStd: Map<String, Resolution> = resolutions.associateBy { it.standard.parameterId }
 
     /** Items before any ECU init (ECU-specific items: ECU_ID_MISMATCH "ECU 未接続"). */
@@ -33,9 +34,36 @@ class DefinitionProductCatalog private constructor(
     /**
      * Items for a connected ECU: ECU-specific items resolved by the init ROM ID and every
      * bindable item checked against the init capability bits (clear -> NOT_SUPPORTED_BY_ECU).
-     * Additive to the [ProductCatalog] contract.
+     * An item that stands in for a standard one on this ECU is not listed a second time.
      */
-    fun items(init: SsmInitResponse?): List<CatalogItem> = resolutions.map { r -> item(r, init) }
+    override fun items(init: SsmInitResponse?): List<CatalogItem> {
+        val standIns = if (init == null) emptySet() else resolutions.mapNotNull { (pick(it, init) as? Pick.Use)?.parameter?.id }.toSet()
+        val others = extra.all.filter { it.source.id !in standIns }
+        val statuses = if (init == null) null else extra.bind(others, init).statuses
+        return resolutions.map { r -> item(r, init) } + others.map { extraItem(it, statuses?.getValue(it.source.id)?.support) }
+    }
+
+    private fun extraItem(i: DefinitionItems.Item, support: EcuParameterSupport?): CatalogItem {
+        val problem = i.problem ?: when {
+            support == null -> UnsupportedReason.ECU_ID_MISMATCH.takeIf { i.kind == CatalogItemKind.ECU_SPECIFIC }
+            support == EcuParameterSupport.POSSIBLY_SUPPORTED -> null
+            support == EcuParameterSupport.NOT_SUPPORTED -> UnsupportedReason.NOT_SUPPORTED_BY_ECU
+            else -> UnsupportedReason.ECU_ID_MISMATCH
+        }
+        val detail = when (problem) {
+            null -> "定義上は読取可能（実 ECU 未確認）"
+            UnsupportedReason.NOT_SUPPORTED_BY_ECU -> "ECU の対応ビットが未設定です"
+            UnsupportedReason.ECU_ID_MISMATCH -> if (support == null) "ECU 固有項目: ECU 未接続（接続後に ROM ID で判定）" else "接続中の ECU 用のアドレスが定義にありません"
+            else -> "変換・格納型を安全に評価できません"
+        }
+        return CatalogItem(i.def.parameterId, i.def.name, i.def.unit, i.kind, problem == null, problem, detail)
+    }
+
+    override fun gauge(parameterId: String): GaugeHint? {
+        val p = extra.find(parameterId)?.source ?: return null
+        val c = p.conversions.firstOrNull { it.isEvaluable } ?: p.conversions.first()
+        return GaugeHint(c.gaugeMin, c.gaugeMax, (c.format?.substringAfter('.', "") ?: "").length.coerceAtMost(4))
+    }
 
     /**
      * Items that can be selected: STANDARD items and ECU-specific items with at least one
@@ -48,14 +76,26 @@ class DefinitionProductCatalog private constructor(
 
     private val Vocabulary = object : ParameterCatalog {
         override fun find(parameterId: String): ParameterDef? =
-            if (parameterId in vocabularyIds) byStd[parameterId]?.standard else null
+            if (parameterId in vocabularyIds) byStd[parameterId]?.standard
+            else extra.find(parameterId)?.takeIf { it.problem == null }?.def
     }
 
     override fun bind(standardIds: List<String>, init: SsmInitResponse?): SsmDefinitionBinding {
         val ids = standardIds.distinct()
         val chosen = LinkedHashMap<String, DefinedParameter>() // std -> definition parameter
         val statuses = LinkedHashMap<String, EcuParameterStatus>()
+        val others = ids.mapNotNull { extra.find(it) }
+        val addresses = LinkedHashMap<String, SsmParameterAddress>()
+        if (others.isNotEmpty()) {
+            val b = extra.bind(others, init)
+            for (i in others) {
+                val id = i.def.parameterId
+                statuses[id] = b.statuses.getValue(i.source.id).copy(parameterId = id, unit = i.def.unit)
+                b.addresses[i.source.id]?.let { a -> addresses[id] = SsmParameterAddress(id, a.addresses, a.byteLength, a.decode) }
+            }
+        }
         for (id in ids) {
+            if (id in statuses) continue
             val r = byStd[id]
             if (r == null) {
                 statuses[id] = EcuParameterStatus(id, EcuParameterSupport.NOT_IN_DEFINITION, "not a product ECU parameter")
@@ -66,11 +106,9 @@ class DefinitionProductCatalog private constructor(
                 is Pick.No -> statuses[id] = EcuParameterStatus(id, supportOf(pick.reason), pick.wireDetail, r.standard.unit)
             }
         }
-        if (chosen.isEmpty()) return SsmDefinitionBinding(emptyMap(), ids.associateWith { statuses.getValue(it) })
         val stdByDef = chosen.entries.associate { (std, p) -> p.id to std }
         val unitByDef = chosen.entries.associate { (std, p) -> p.id to byStd.getValue(std).standard.unit }
         val b = SsmDefinitionBinder.bind(definition, chosen.values.map { it.id }, init = init, preferredUnit = { unitByDef[it] })
-        val addresses = LinkedHashMap<String, SsmParameterAddress>()
         for ((defId, a) in b.addresses) {
             val std = stdByDef.getValue(defId)
             addresses[std] = SsmParameterAddress(std, a.addresses, a.byteLength, a.decode)
@@ -168,14 +206,15 @@ class DefinitionProductCatalog private constructor(
     companion object {
         fun build(definition: LoggerDefinition, fileLabel: String, importedAtMs: Long, synthetic: Boolean): DefinitionProductCatalog {
             val res = ProductSsmVocabulary.resolve(definition)
+            val extra = DefinitionItems(definition, res).all
             val summary = CatalogSummary(
                 fingerprint = definition.fingerprint,
                 version = definition.version,
                 fileLabel = fileLabel,
                 importedAtMs = importedAtMs,
-                totalParameters = definition.parametersOf(SsmDefinitionBinder.PROTOCOL_SSM).size,
-                mappedParameters = res.count { it !is Resolution.Unavailable },
-                skippedEntries = definition.skippedParameters,
+                totalParameters = definition.parametersOf(SsmDefinitionBinder.PROTOCOL_SSM).count { it.inEngineEcu },
+                mappedParameters = res.count { it !is Resolution.Unavailable } + extra.count { it.problem == null },
+                skippedEntries = definition.protocols.firstOrNull { it.id == SsmDefinitionBinder.PROTOCOL_SSM }?.skipped ?: 0,
                 synthetic = synthetic,
             )
             return DefinitionProductCatalog(definition, summary, res)

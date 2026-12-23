@@ -15,7 +15,7 @@
 - `app/src/main/.../vehicle/VehicleFeature.kt` — 通常 UI ⇔ variant の実ECU機能。`VehicleUi` を UI が描画。標準/fieldTest は null → UI は車両セクションを出さない（未実装機能を見せない）。
 - `app/src/{standard,fieldTest}/.../variant/VariantModules.kt` — null を返す stub。daily は S6-C が実装。
 - `AppGraph.vehicle` — `VariantModules.vehicleFeature(this)` の lazy。
-- `core/.../core/vehicle/product/ProductCatalogContract.kt` — `ProductCatalog` / `ProductCatalogStore` / `DefinitionFiles` / `CatalogItem` / `UnsupportedReason`。S6-B が実装、S6-C が使う。製品の項目IDは標準語彙（`StandardParameters` ecu.*、Server カタログ・遠隔計画と同じ）。定義ID（P8/E1…）とアドレスはカタログ外へ出さない。
+- `core/.../core/vehicle/product/ProductCatalogContract.kt` — `ProductCatalog` / `ProductCatalogStore` / `DefinitionFiles` / `CatalogItem` / `UnsupportedReason`。S6-B が実装、S6-C が使う。製品の項目IDは標準語彙（`StandardParameters` ecu.*、Server カタログ・遠隔計画と同じ）と、それ以外の項目の `ecu.` + 定義 ID（`ecu.P104`、`ecu.E12`、`ecu.S20`。rc.4 から、[S6-B](S6-B-catalog.md)「定義XMLの全項目」）。アドレスと ROM ID はカタログ外へ出さない。
 
 ## 担当と変更ファイル（衝突回避のため所有者以外は触らない）
 
@@ -32,7 +32,7 @@
 
 - 読取専用: SSM 0xBF init と 0xA8 read のみ（rc.4 から短い 0xA0 read も。[transport §3.2](../vehicle/s3-openport-transport.md)）（`AllowlistedSsmTransport`）。書込み・リセット・FW 更新・任意フレーム・アドレス手入力・総当たりなし。OpenPort FW は `FieldVehicleLimits.FIRMWARE_PATTERN` のみ受理、pin16 11.0〜15.5 V 窓、USB 排他（1 リンク）、未知アダプター拒否。
 - daily の開始: 所有者の一回限りの安全確認（永続・版付き）＋ 開始毎の自動検査（アダプター識別・FW・電圧・カタログ・項目束縛）。手動開始が基本。USB 自動開始は既定 OFF（受入まで）。再接続は回数上限付き（無限再接続なし）、上限で ECU を ERROR 停止（GNSS/IMU 記録は継続可、ECU 失敗と混同しない）。
-- 項目数・周期: `ProfileLimits`（ECU 20 項目上限）と K-line 容量見積の範囲。超過は黙って間引き/クランプせず理由付き拒否。初回試験の 1〜2 項目制限は fieldTest にのみ残す。
+- 項目数・周期: `ProfileLimits`（ECU 64 項目上限。rc.3 までは 20）と K-line 容量見積の範囲。超過は黙って間引き/クランプせず理由付き拒否。初回試験の 1〜2 項目制限は fieldTest にのみ残す。
 - 実測/合成: OpenPort 経由のみ MEASURED。合成 SSM（`VehicleSourceMode.SYNTHETIC_SSM`）は SYNTHETIC ラベル。合成定義（同梱 fixture、自作）も synthetic 表示。欠測は値なし（ゼロ埋めしない）。
 - 遠隔（M3 #147）: 所有者の端末上の遠隔セッションでのみ有効（Server から有効化不可）。ローカル停止・端末 OFF 優先。失敗時は旧設定で記録継続。
 - GNSS 送信: daily では既定 OFF（明示許可で ON）。未ACK は設定変更・再登録・再起動で消さない。

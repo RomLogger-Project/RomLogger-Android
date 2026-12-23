@@ -17,6 +17,7 @@ import io.github.zawa356.romlogger.core.acquisition.SourceStatus
 import io.github.zawa356.romlogger.core.capability.CapabilityView
 import io.github.zawa356.romlogger.core.capability.CapabilityViews
 import io.github.zawa356.romlogger.core.capability.EcuCapabilityObserver
+import io.github.zawa356.romlogger.core.config.SelectedItems
 import io.github.zawa356.romlogger.core.config.profile.BuiltInProfiles
 import io.github.zawa356.romlogger.core.config.profile.ProfileLimits
 import io.github.zawa356.romlogger.core.definitions.LoggerDefinitionParser
@@ -56,6 +57,7 @@ import io.github.zawa356.romlogger.core.vehicle.field.FieldVehicleLimits
 import io.github.zawa356.romlogger.core.vehicle.EcuLinkFailure
 import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortSession
 import io.github.zawa356.romlogger.core.vehicle.product.CatalogItemKind
+import io.github.zawa356.romlogger.core.vehicle.product.GaugeHint
 import io.github.zawa356.romlogger.core.vehicle.product.ImportResult
 import io.github.zawa356.romlogger.core.vehicle.product.ProductCatalog
 import io.github.zawa356.romlogger.core.vehicle.product.ServerDefinitionHost
@@ -223,6 +225,12 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
 
     override fun catalog(): ParameterCatalog? = activeCatalog()?.vocabulary()
 
+    override fun gauge(parameterId: String): GaugeHint? = activeCatalog()?.gauge(parameterId)
+
+    override fun expectedHz(ecuIds: List<String>): Double? =
+        if (ecuIds.isEmpty()) null
+        else activeCatalog()?.let { DailyCatalogBridge.fastestHz(it.bind(ecuIds, null), ecuIds, continuous = _ui.value.fastReads) }
+
     override fun definitionFingerprint(): String? = activeCatalog()?.summary?.fingerprint
 
     /** S13: links of the last remote switch: read before it, opened by it, opened to go back. */
@@ -333,6 +341,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
             rebindAfterInit = { init ->
                 onEcuIdentified(init.romIdHex())
                 observeEcu(init, cat.summary.fingerprint, provenance)
+                if (provenance == Provenance.MEASURED) rememberDeliverable(cat, init)
                 val b = cat.bind(ids, init).also { onRebound(it) }
                 // Review P1-1: re-check K-Line capacity with the ECU-specific items now bound.
                 // Over capacity -> the source stops with this reason (no silent rate shortfall).
@@ -865,6 +874,14 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         capabilities.onEcuIdentified(key, init, definitionFingerprint, provenance == Provenance.SYNTHETIC, before)
     }
 
+    /** Which items the ECU connected last can deliver (item IDs only), so that the settings can list them while it is off. */
+    private fun rememberDeliverable(cat: ProductCatalog, init: SsmInitResponse) {
+        val ids = cat.items(init).filter { it.available }.map { it.parameterId }.toSet()
+        prefs.edit().putStringSet(deliverableKey(cat), ids).apply()
+    }
+
+    private fun deliverableKey(cat: ProductCatalog) = "deliverable_" + cat.summary.fingerprint.takeLast(16)
+
     /** The definition must fit the selected source, as for a run start ([ecuBindings]). */
     override fun capabilityView(registrationKey: String): CapabilityView? {
         val cat = activeCatalog() ?: return null
@@ -884,10 +901,13 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         val verified = verifiedKey()?.let { prefs.getStringSet(it, emptySet()).orEmpty() }.orEmpty()
         val mode = _ui.value.mode
         val acked = access.acknowledgement.isAcknowledged
+        val deliverable = cat?.let { prefs.getStringSet(deliverableKey(it), null) }
         val params = cat?.items().orEmpty().map { item ->
+            val onThisEcu = deliverable?.contains(item.parameterId)
             val support = runtimeSupport[item.parameterId]
                 ?: if (item.parameterId in verified) ParamSupportUi.VERIFIED
-                else if (item.available) ParamSupportUi.CANDIDATE
+                else if (onThisEcu == false) ParamSupportUi.NOT_SUPPORTED_BY_ECU
+                else if (item.available || onThisEcu == true) ParamSupportUi.CANDIDATE
                 else when (item.unsupported) {
                     UnsupportedReason.CONVERSION_UNSUPPORTED -> ParamSupportUi.CONVERSION_UNSUPPORTED
                     UnsupportedReason.ECU_ID_MISMATCH -> ParamSupportUi.ECU_ID_MISMATCH
@@ -895,12 +915,18 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                     UnsupportedReason.AMBIGUOUS, UnsupportedReason.NOT_IN_DEFINITION, null -> ParamSupportUi.NOT_IN_DEFINITION
                 }
             VehicleParamUi(item.parameterId, item.name, item.unit, item.kind == CatalogItemKind.ECU_SPECIFIC, support,
-                item.detail ?: item.unsupported?.let { reasonText(it) })
+                if (onThisEcu != null) null else item.detail ?: item.unsupported?.let { reasonText(it) },
+                kindLabel = when (item.kind) {
+                    CatalogItemKind.CALCULATED -> "計算"
+                    CatalogItemKind.SWITCH -> "スイッチ"
+                    else -> null
+                },
+                onThisEcu = onThisEcu)
         }
         val expectedHz = cat?.let { c ->
             BuiltInProfiles.PRODUCT.filter { it.ecuTargetHz == AcquisitionRequest.FASTEST }
                 .associate { it.profileId to DailyCatalogBridge.fastestHz(c.bind(it.ecuParameters, null), it.ecuParameters, continuous = _ui.value.fastReads) }
-        }.orEmpty()
+        }.orEmpty() + listOfNotNull(graph.settings.settings.value.selectedEcuParameters.let { ids -> expectedHz(ids)?.let { SelectedItems.ID to it } })
         val blockers = ArrayList<String>()
         if (cat == null) blockers += "定義ファイルが読み込まれていません"
         when (mode) {

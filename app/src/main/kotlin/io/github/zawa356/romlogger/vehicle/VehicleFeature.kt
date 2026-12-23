@@ -3,6 +3,7 @@ package io.github.zawa356.romlogger.vehicle
 import android.net.Uri
 import io.github.zawa356.romlogger.core.acquisition.SourceBinding
 import io.github.zawa356.romlogger.core.definitions.ParameterCatalog
+import io.github.zawa356.romlogger.core.vehicle.product.GaugeHint
 import io.github.zawa356.romlogger.core.vehicle.product.ServerDefinitionStatus
 import kotlinx.coroutines.flow.StateFlow
 
@@ -21,9 +22,15 @@ interface VehicleFeature {
 
     /**
      * Vocabulary of the active definition catalog for measurement profiles and remote plans:
-     * the standard IDs (ecu.*) that the loaded definition can map. Null when no catalog is active.
+     * every engine ECU item the loaded definition can convert. Null when no catalog is active.
      */
     fun catalog(): ParameterCatalog?
+
+    /** Gauge scale and decimals the definition suggests for an item of [catalog]. */
+    fun gauge(parameterId: String): GaugeHint? = null
+
+    /** Expected cycles per second of [ecuIds] without a fixed rate; null when it cannot be estimated. */
+    fun expectedHz(ecuIds: List<String>): Double? = null
 
     /** Fingerprint (sha256 hex) of the active definition catalog, recorded in profile revisions. Null = none. */
     fun definitionFingerprint(): String?
@@ -142,6 +149,10 @@ data class VehicleParamUi(
     val ecuSpecific: Boolean,
     val support: ParamSupportUi,
     val detail: String? = null,
+    /** "計算" or "スイッチ"; null = a plain value. */
+    val kindLabel: String? = null,
+    /** Whether the vehicle's ECU can deliver it; null = no ECU was connected with this definition yet. */
+    val onThisEcu: Boolean? = null,
 )
 
 data class DefinitionUi(

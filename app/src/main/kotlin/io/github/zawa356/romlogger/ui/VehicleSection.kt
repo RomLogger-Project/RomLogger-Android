@@ -51,6 +51,8 @@ data class VehicleCallbacks(
     val onSetSourceMode: (VehicleSourceMode) -> Unit = {},
     val onSetDebugMode: (Boolean) -> Unit = {},
     val onSetFastReads: (Boolean) -> Unit = {},
+    /** Expected cycles per second of these ECU items; null when unknown. */
+    val expectedHzOf: (List<String>) -> Double? = { null },
 )
 
 /** The read-only conditions the owner confirms once before the first vehicle use. */
@@ -204,10 +206,18 @@ fun VehicleSection(ui: VehicleUi, logging: Boolean, callbacks: VehicleCallbacks,
             TextButton(onClick = { showParams = !showParams }) {
                 Text((if (showParams) "▼ " else "▶ ") + "項目の対応状況（読取可能 $readable/${ui.params.size}）", fontSize = 16.sp)
             }
-            if (showParams) for (p in ui.params) VehicleParamRow(p)
+            if (showParams) {
+                val shown = ui.params.filter { it.onThisEcu != false }
+                for (p in shown.take(MAX_PARAM_ROWS)) VehicleParamRow(p)
+                val more = ui.params.size - minOf(shown.size, MAX_PARAM_ROWS)
+                if (more > 0) Text("ほか${more}項目は、計測プリセットの「項目を選ぶ」で検索できます。", color = MeterColors.Dim, fontSize = 13.sp)
+            }
         }
     }
 }
+
+/** The list is composed at once inside the scrolling settings; a definition has about 500 items. */
+private const val MAX_PARAM_ROWS = 120
 
 /** Developer switch for the demo input; the product shows nothing synthetic while it is OFF. */
 @Composable
@@ -223,11 +233,13 @@ fun DebugModeSection(ui: VehicleUi, logging: Boolean, callbacks: VehicleCallback
     )
 }
 
+internal fun paramKindLabel(p: VehicleParamUi): String = p.kindLabel ?: if (p.ecuSpecific) "ECU固有" else "標準"
+
 @Composable
 private fun VehicleParamRow(p: VehicleParamUi) {
     Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (p.ecuSpecific) "ECU固有" else "標準", color = MeterColors.Dim, fontSize = 12.sp,
+            Text(paramKindLabel(p), color = MeterColors.Dim, fontSize = 12.sp,
                 modifier = Modifier.border(1.dp, MeterColors.Dim, RoundedCornerShape(4.dp)).padding(horizontal = 4.dp))
             Text(p.name + (if (p.unit.isNotEmpty()) " (${p.unit})" else ""), color = MeterColors.Text)
         }
