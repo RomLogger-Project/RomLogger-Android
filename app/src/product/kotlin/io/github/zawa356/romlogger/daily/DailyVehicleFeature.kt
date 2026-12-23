@@ -378,6 +378,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                 else if (waiting && a!!.standingBy && st.status != SourceStatus.RUNNING) settingFailed + STANDBY_LINE else when (st.status) {
                     SourceStatus.RUNNING -> "読取中" + when (st.detail) {
                         SsmEcuSource.CONTINUOUS -> "・連続"
+                        SsmEcuSource.CONTINUOUS_SHORTENED -> "・連続（4バイト項目の一部は上位3バイト）"
                         SsmEcuSource.CONTINUOUS_GIVEN_UP -> "・連続は中止"
                         SsmEcuSource.SINGLE_READS_TCU -> "・1回ずつ（変速機の項目あり）"
                         else -> st.detail?.takeIf { it.startsWith(SsmEcuSource.SINGLE_READS) }

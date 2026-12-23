@@ -209,12 +209,14 @@ object SsmDefinitionBinder {
             else -> return Bound.Mismatch("unknown endian")
         }
         val bit = p.switchBit
-        val raw = (if (bit != null) { b: ByteArray -> ((b[0].toInt() shr bit) and 1).toDouble() } else rawReader(storageTypeOf(p, conv), bytes.size)) ?: return Bound.Mismatch("storage type does not match byte length")
+        val type = storageTypeOf(p, conv)
+        val raw = (if (bit != null) { b: ByteArray -> ((b[0].toInt() shr bit) and 1).toDouble() } else rawReader(type, bytes.size)) ?: return Bound.Mismatch("storage type does not match byte length")
         val decode: (ByteArray) -> Double? = { b ->
             val ordered = if (little) b.reversedArray() else b
             try { expr.evaluate(raw(ordered)).takeIf { it.isFinite() } } catch (e: RuntimeException) { null }
         }
-        return Bound.Ok(SsmParameterAddress(p.id, bytes, bytes.size, decode, if (p.inEngineEcu) SsmModule.ENGINE else SsmModule.TRANSMISSION))
+        return Bound.Ok(SsmParameterAddress(p.id, bytes, bytes.size, decode, if (p.inEngineEcu) SsmModule.ENGINE else SsmModule.TRANSMISSION,
+            lowByte = if (bit != null || bytes.size != 4 || type?.lowercase() != "float") null else if (little) 0 else 3))
     }
 
     /**

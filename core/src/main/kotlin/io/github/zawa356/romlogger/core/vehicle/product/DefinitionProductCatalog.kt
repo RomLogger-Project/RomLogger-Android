@@ -104,7 +104,7 @@ class DefinitionProductCatalog private constructor(
             for (i in others) {
                 val id = i.def.parameterId
                 statuses[id] = b.statuses.getValue(i.source.id).copy(parameterId = id, unit = i.def.unit)
-                b.addresses[i.source.id]?.let { a -> addresses[id] = SsmParameterAddress(id, a.addresses, a.byteLength, a.decode, a.module) }
+                b.addresses[i.source.id]?.let { a -> addresses[id] = SsmParameterAddress(id, a.addresses, a.byteLength, a.decode, a.module, a.lowByte) }
             }
         }
         for (id in ids) {
@@ -124,7 +124,7 @@ class DefinitionProductCatalog private constructor(
         val b = SsmDefinitionBinder.bind(definition, chosen.values.map { it.id }, init = init, preferredUnit = { unitByDef[it] })
         for ((defId, a) in b.addresses) {
             val std = stdByDef.getValue(defId)
-            addresses[std] = SsmParameterAddress(std, a.addresses, a.byteLength, a.decode)
+            addresses[std] = SsmParameterAddress(std, a.addresses, a.byteLength, a.decode, a.module, a.lowByte)
         }
         for ((defId, st) in b.statuses) {
             val std = stdByDef.getValue(defId)

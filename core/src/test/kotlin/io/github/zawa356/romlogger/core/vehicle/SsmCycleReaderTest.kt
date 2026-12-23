@@ -102,6 +102,41 @@ class SsmCycleReaderTest {
         assertEquals(1, ecu.requests.size)
     }
 
+    private fun float(id: String, at: Int, little: Boolean = false) = SsmParameterAddress(id, List(4) { at + it }, 4,
+        { b -> Float.fromBits((if (little) b.reversedArray() else b).fold(0) { a, x -> (a shl 8) or (x.toInt() and 0xFF) }).toDouble() },
+        SsmModule.ENGINE, lowByte = if (little) 0 else 3)
+
+    private fun putFloat(at: Int, v: Float, little: Boolean = false) = repeat(4) { i ->
+        ecu.putMemory(at + i, (v.toRawBits() ushr (8 * if (little) i else 3 - i)) and 0xFF)
+    }
+
+    /** Test drive 2026-12-23: 13 floats and 2 bytes (54 addresses) fell from 10 to 2.7 cycles per second. */
+    @Test fun floatsLoseTheirLowestByteWhereThatKeepsTheAnswersContinuous() {
+        ignoresFrom44()
+        val v = List(12) { 0.8125f + 13.37f * it }
+        val items = List(12) { i -> putFloat(0x400 + 8 * i, v[i], little = i % 2 == 1); float("f$i", 0x400 + 8 * i, little = i % 2 == 1) } + p("a", 0x101)
+        val c = cycles(items = items) // 49 addresses, 37 without the low bytes
+        repeat(5) {
+            val r = c.next()
+            assertEquals(items.map { it.parameterId }, r.values.map { it.parameterId })
+            r.values.take(12).forEachIndexed { i, x -> assertEquals(v[i].toDouble(), x.value!!, v[i] * 3.1e-5) }
+        }
+        assertTrue(c.continuous)
+        assertEquals(1, ecu.requests.size)
+        assertEquals(9, c.shortened, "only as many as needed")
+    }
+
+    @Test fun floatsAreReadWholeWhereShorteningDoesNotHelpOrIsNotNeeded() {
+        repeat(20) { putFloat(0x400 + 8 * it, 0.1f) }
+        for (n in listOf(10, 14)) {
+            val c = cycles(items = List(n) { float("f$it", 0x400 + 8 * it) })
+            assertEquals(setOf<Double?>(0.1f.toDouble()), c.next().values.map { it.value }.toSet(), "$n")
+            assertEquals(n == 10, c.continuous)
+            assertEquals(0, c.shortened)
+            reader.stopContinuous()
+        }
+    }
+
     @Test fun moreThanFortyAreSplitFromTheStartAndNothingIsEverMissing() {
         ignoresFrom44()
         // Every other address: no block reads.

@@ -63,8 +63,8 @@ class FastReadHealth {
  * are no continuous answers meanwhile. When it stops answering they are given up ([TCU_MAX_FAILURES])
  * and never count as a failure of the engine ECU.
  *
- * More than [SsmProtocol.ADDRESSES_PER_REQUEST] addresses never fit one request, so they are read singly, in several
- * requests per cycle. An ECU that does not answer a long request is asked for fewer addresses at a time ([MIN_ADDRESSES] or more).
+ * More than [SsmProtocol.ADDRESSES_PER_REQUEST] addresses never fit one request. Where it is enough, floats are read
+ * without their lowest byte; otherwise everything is read singly, in several requests per cycle. An ECU that does not answer a long request is asked for fewer addresses at a time ([MIN_ADDRESSES] or more).
  */
 class SsmCycleReader(
     private val reader: SsmReader,
@@ -78,8 +78,18 @@ class SsmCycleReader(
     private var longRequestFailures = 0
     private var tcuFailures = 0
     private var givenUp: List<MissingValue> = emptyList()
-    private val oneContinuousRequest: Boolean get() =
-        parameters.all { it.module == SsmModule.ENGINE } && parameters.sumOf { it.byteLength } <= addressesPerRequest
+    /** Floats read without their lowest byte so that all items fit one continuous request ([SsmParameterAddress.withoutLowByte]). */
+    val shortened: Int get() = if (continuous) onRequest.count { it.byteLength == 3 && it !in parameters } else 0
+    private var onRequest: List<SsmParameterAddress> = emptyList()
+
+    /** The items as one continuous request, with no more floats shortened than needed; null = they do not fit. */
+    private fun oneContinuousRequest(): List<SsmParameterAddress>? {
+        if (parameters.any { it.module != SsmModule.ENGINE }) return null
+        var over = parameters.sumOf { it.byteLength } - addressesPerRequest
+        if (over <= 0) return parameters
+        if (over > parameters.count { it.lowByte != null }) return null
+        return parameters.map { p -> if (over > 0) p.withoutLowByte()?.also { over-- } ?: p else p }
+    }
     private var plannedBlocks: Boolean? = null
     private var all: SsmPollPlan? = null
     private var plans: List<SsmPollPlan> = emptyList()
@@ -88,7 +98,7 @@ class SsmCycleReader(
     /** Why these items cannot be one continuous request: null = they can. */
     val singleReadsBecause: String? get() = when {
         parameters.any { it.module == SsmModule.TRANSMISSION } -> SsmEcuSource.SINGLE_READS_TCU
-        !oneContinuousRequest -> SsmEcuSource.SINGLE_READS + parameters.sumOf { it.byteLength }
+        oneContinuousRequest() == null -> SsmEcuSource.SINGLE_READS + parameters.sumOf { it.byteLength }
         else -> null
     }
 
@@ -103,9 +113,10 @@ class SsmCycleReader(
     }
 
     private fun read(): SsmPollResult {
-        continuous = health != null && oneContinuousRequest && health.continuousAllowed
-        if (continuous) {
-            val r = if (reader.continuousRead) reader.nextContinuous() else reader.startContinuous(parameters)
+        val request = if (health?.continuousAllowed == true) oneContinuousRequest() else null
+        continuous = request != null
+        if (request != null) {
+            val r = if (reader.continuousRead) reader.nextContinuous() else { onRequest = request; reader.startContinuous(request) }
             health!!.onContinuous(r.errors.isEmpty())
             if (r.errors.isNotEmpty()) reader.stopContinuous()
             return r

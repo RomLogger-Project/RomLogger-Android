@@ -240,7 +240,7 @@ class SsmEcuSource(
                     val t0 = clock.nowMs()
                     val result = cycles.next()
                     if (fastReadHealth != null && periodMs == null) {
-                        val how = if (cycles.continuous) CONTINUOUS else cycles.singleReadsBecause
+                        val how = if (cycles.continuous) { if (cycles.shortened > 0) CONTINUOUS_SHORTENED else CONTINUOUS } else cycles.singleReadsBecause
                             ?: if (fastReadHealth.continuousAllowed) _state.value.detail else CONTINUOUS_GIVEN_UP
                         if (_state.value.status == SourceStatus.RUNNING && _state.value.detail != how) _state.value = SourceState(SourceStatus.RUNNING, how)
                     }
@@ -283,6 +283,8 @@ class SsmEcuSource(
     companion object {
         /** Detail of a RUNNING state while the ECU answers continuously / after that was given up. */
         const val CONTINUOUS = "continuous"
+        /** Continuous, with floats read without their lowest byte ([SsmParameterAddress.withoutLowByte]). */
+        const val CONTINUOUS_SHORTENED = "continuous_shortened"
         const val CONTINUOUS_GIVEN_UP = "continuous_given_up"
         /** The fast ways are on, but these items do not fit one continuous request; followed by the number of their addresses. */
         const val SINGLE_READS = "single_reads "
