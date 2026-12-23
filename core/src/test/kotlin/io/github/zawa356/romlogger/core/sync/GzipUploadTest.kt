@@ -98,13 +98,15 @@ class GzipUploadTest {
         assertAllStored(384)
     }
 
-    @Test fun anAnnouncementOnAnErrorCounts() {
-        supportGzip()
-        f.addEcu(run, 128)
-        server.batchFaults += FakeAgentServer.Fault.Status(503)
-        f.drain(f.engine())
-        assertEquals(listOf(false, true), compressed())
-        assertAllStored(128)
+    @Test fun anAnnouncementCountsOnAClientErrorButNotOnAServerError() {
+        for ((status, second) in listOf(429 to true, 503 to false)) SyncTestFixture().use { f ->
+            f.server.gzipSupported = true; f.server.gzipAnnounced = true
+            f.addEcu(f.newRun(), 256)
+            f.server.batchFaults += FakeAgentServer.Fault.Status(status)
+            f.drain(f.engine())
+            assertEquals(listOf(false, second, true), f.server.batchWire.map { it.first }, "$status")
+            assertEquals(256, f.server.records.size)
+        }
     }
 
     @Test fun invalidRecordsAreStillIsolated() {

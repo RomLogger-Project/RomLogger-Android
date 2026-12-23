@@ -84,8 +84,8 @@ class OkHttpAgentApi(
         val result = exchange("POST", listOf("telemetry", "batches"), SentOnce(body.toRequestBody(JSON_MEDIA)), "application/json",
             client, contentEncoding = if (gzip) "gzip" else null) { resp ->
             announced = announcesGzip(resp.headers("Accept-Encoding"))
-            // An error without the announcement (e.g. a relay's 502) says nothing about the Server.
-            if (announced || resp.isSuccessful) gzipAnnounced = announced
+            // Only a success can take the announcement back; a 5xx changes nothing either way (§4.6).
+            if (resp.isSuccessful || announced && resp.code < 500) gzipAnnounced = announced
             handle(resp, WireBatchResponse.serializer())
         }
         return BatchAnswer(result, announced)
