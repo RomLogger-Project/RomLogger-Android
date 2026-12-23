@@ -30,6 +30,8 @@ class RemoteResultDeliveryTest {
     private var allowed = true
     private var applied = 0
     private var reportStatus: Int? = null
+    /** What the device itself knows about registrations (the spool). */
+    private val knownUnregistered = mutableSetOf<String>()
     /** Runs right after the change was applied (network loss, OFF, ... while the results are still unsent). */
     private var afterApply: () -> Unit = {}
     private val sent = mutableListOf<WireReportRequest>()
@@ -50,7 +52,8 @@ class RemoteResultDeliveryTest {
             RemoteActions.SUSPEND_AI_CHANGES to SuspendAiChangesHandler(flags),
             RemoteActions.APPLY_MEASUREMENT_PLAN to MockApplyMeasurementPlanHandler(true, { true }, { applied++; afterApply(); true }, { true })),
             DefaultLocalSafetyGate({ false }, { false }, { flags.aiChangesSuspended }),
-            { LocalRemoteState(observedProfileRevisionId = profile) }, enabled = { allowed })
+            { LocalRemoteState(observedProfileRevisionId = profile) }, enabled = { allowed },
+            profileRegistered = { _, id -> id !in knownUnregistered })
     }
 
     private fun lease(action: String = RemoteActions.APPLY_MEASUREMENT_PLAN) = WireCommandLease(uuid(), action, uuid(),
@@ -102,11 +105,30 @@ class RemoteResultDeliveryTest {
         assertEquals(1, applied, "never executed again")
     }
 
+    /** The profile is registered between two polls: the result is not sent before that only to be refused. */
+    @Test fun aResultOfThisPollWaitsForTheRegistrationOfItsProfile() {
+        server.planRevisionId = uuid()
+        val l = lease()
+        server.queue += l
+        server.unregisteredProfiles += profile
+        knownUnregistered += profile
+        val n = Node()
+        assertEquals(CommandState.VERIFIED, assertIs<PollOutcome.Processed>(n.p.pollOnce()).state)
+        assertEquals(listOf("received", "applying"), server.statesFor(l.commandId), "what needs no profile is sent at once")
+        assertEquals(0, server.rejectedReports)
+        assertEquals(listOf(profile), n.p.profilesAwaitedByResults(n.journal.get(l.commandId)!!.scope!!))
+        server.unregisteredProfiles.clear(); knownUnregistered.clear()
+        n.p.pollOnce()
+        assertEquals(all, server.statesFor(l.commandId))
+        assertEquals(0, server.rejectedReports)
+    }
+
     @Test fun unregistrableProfileIsGivenUpAfterABoundedWait() {
         val n = Node()
         appliedThenOffline(n)
         server.failReports = false
         server.unregisteredProfiles += "*"
+        knownUnregistered += profile
         var backedOff = 0
         var polls = 0
         while (n.p.hasPendingResults() && polls < 200) { polls++; if ((n.p.pollOnce() as? PollOutcome.ReportsPending)?.failed == true) backedOff++ }
