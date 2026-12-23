@@ -20,4 +20,7 @@
 
 ## 確認の範囲
 
-coreの試験（合成のServerと記録）だけ。Serverとの結合試験、X10、実車は未実施。背面から始めた記録に位置情報が入るかも未確認。
+- core：合成のServerと記録での試験。
+- Server #177（b56ea5b、使い捨て）との結合：`LiveRecordingStartE2ETest`（`ROMLOGGER_LIVE_CONTRACT=recording`）。停止後の依頼から開始、応答の消失と再送、停止中に頼んだ計画の適用、記録中の依頼、停止より前の依頼、期限切れ、停止中の表示変更。
+- エミュレーター：`adb-capability-e2e.sh` の 3b。製品APKで、停止、待機、AIからの記録開始まで。
+- X10と実車は未実施。背面から始めた記録に位置情報が入るかも未確認。

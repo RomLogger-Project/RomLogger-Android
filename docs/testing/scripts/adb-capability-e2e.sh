@@ -3,7 +3,7 @@
 #
 #   empty Server -> app: synthetic definition, pairing code -> the app itself registers what it can
 #   measure -> run -> the AI's Server functions list the items and request a change -> the app applies
-#   it in the same run -> the Server reports every requested item as observed -> app restart: nothing
+#   it in the same run -> the user stops, the AI asks for a recording and the waiting app starts one -> the Server reports every requested item as observed -> app restart: nothing
 #   is sent twice -> a definition registered on the Server reaches the app without a tap on it.
 #
 # Nothing here writes a capability snapshot; the Server DB is only read (counts, IDs) and changed
@@ -155,6 +155,27 @@ segments=$(sql "SELECT count(DISTINCT segment_id) FROM v1_records WHERE device_i
 check new_segment yes "$([ "$segments" -ge 2 ] && echo yes || echo no)" "ECU observations in $segments segments"
 dump_ui; find_node exact "記録停止" >/dev/null && still=recording || still=stopped
 check still_recording recording $still "the run goes on"
+
+# --- 3b. stopped by the user: the app waits, and a recording asked for afterwards starts by itself --------
+if [ ! -e "$STATE/server/product_v1/recording" ]; then
+  record ai_start NOT_RUN "this Server has no recording start"
+else
+  tap_text exact "記録停止" 10; wait_for exact "記録開始" 25 >/dev/null || abort user_stop "the run did not stop"
+  waiting() { adb shell dumpsys activity services "$PKG" | tr -d '\r' | grep -o 'isForeground=true' | head -1; }
+  sleep 5; check waiting isForeground=true "$(waiting)" "the service stays to wait for a request"
+  ai start-recording "$VEHICLE" > "$OUT/recording-request.json"
+  REC=$(json_get recording_request_id < "$OUT/recording-request.json")
+  [ "$(json_get accepted < "$OUT/recording-request.json")" = True ] || abort ai_start "refused: $(json_get reason < "$OUT/recording-request.json")"
+  T0=$SECONDS
+  rec() { ai recording-status "$VEHICLE" "$REC" > "$OUT/recording-status.json"; python3 -c 'import json,sys
+r = json.load(sys.stdin); q = r["request"]; print(q["outcome"], q["data_received"], r["device"]["recording_state"])' < "$OUT/recording-status.json"; }
+  received() { [ "$(rec | cut -d" " -f1,2)" = "started True" ] && echo yes; }
+  wait_until 90 received >/dev/null || abort ai_start "Server says: $(rec)"
+  record ai_start PASS "started after a user stop, ECU values received $((SECONDS - T0)) s after the request"
+  wait_for exact "記録停止" 15 >/dev/null || abort ai_start_ui "the screen does not show a recording"
+  check second_run 2 "$(sql "SELECT count(DISTINCT run_id) FROM v1_records WHERE device_id='$DEVICE'")" "a new run"
+  screenshot ai-started
+fi
 
 # --- 4. unchanged content is not sent again, also after a process restart ----------------------------
 sleep 5; n=$(snapshots)

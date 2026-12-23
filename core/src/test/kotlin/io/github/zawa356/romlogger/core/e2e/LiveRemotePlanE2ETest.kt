@@ -173,7 +173,7 @@ class LiveRemotePlanE2ETest {
         val prodDev = admin.newDevice("S4-A3 synthetic (production flags)")
         admin.plan("simulated-device", "--device-id", prodDev.deviceId, "--on")
         val prod = SimDevice(admin, prodDev, RemoteConfigFlags.PRODUCTION)
-        prod.startLogging(); prod.tick(1_000)
+        prod.startLogging(); prod.tick(1_000); prod.drain() // a plan is handed out only while ECU values of the run arrive (recording start v1 §3)
         assertEquals(201, admin.putCapabilities(prodDev, prod.clock.now))
         assertIs<ReconcileOutcome.Ok>(prod.processor.reconcile())
         val p0 = admin.draftAndApprove(prodDev.vehicleId, "S4-A3 synthetic: production flags", "ecu.engine_speed:5")

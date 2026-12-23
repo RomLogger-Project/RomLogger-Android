@@ -178,7 +178,7 @@ class MeasurementService : Service() {
         scope.launch(Dispatchers.Main) {
             when {
                 requested && !waiting -> Unit // the receiver looks again
-                requested -> { graph.usbAutoStart.onRemoteStart(); startMeasurement(restarted = false, requested = true) }
+                requested -> { if (graph.usbReady()) graph.usbAutoStart.onRemoteStart(); startMeasurement(restarted = false, requested = true) }
                 waiting -> startMeasurement(restarted = false)
                 // It ended in the meantime.
                 else -> runCatching { ContextCompat.startForegroundService(applicationContext, startIntent(applicationContext)) }

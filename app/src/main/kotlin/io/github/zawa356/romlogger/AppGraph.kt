@@ -303,7 +303,8 @@ class AppGraph(context: Context) {
     fun waitsForRecordingRequests(): Boolean = recordingStartAllowed() && recordingReceiver.supported != false &&
         settings.settings.value.let { it.deviceId != null && it.vehicleId != null } && connectionScope() != null
 
-    private fun usbReady() = usbAttach.state.value == io.github.zawa356.romlogger.usb.UsbAttachState.ATTACHED_UNSUPPORTED
+    /** The adapter is attached and may be used. */
+    fun usbReady(): Boolean = usbAttach.state.value == io.github.zawa356.romlogger.usb.UsbAttachState.ATTACHED_UNSUPPORTED
 
     /** Recording start v1: the owner's request, passed on by the Server, starts a recording like the start button. */
     val recordingReceiver: io.github.zawa356.romlogger.core.remote.recording.RecordingStartReceiver by lazy {
@@ -317,7 +318,8 @@ class AppGraph(context: Context) {
                 view = ::recordingView,
                 userStoppedAtMs = { userStop.atElapsedMs },
                 start = {
-                    if (vehicle != null && !usbReady()) io.github.zawa356.romlogger.core.remote.recording.StartAttempt.NotYet
+                    val needsAdapter = vehicle?.let { it.ui.value.mode == io.github.zawa356.romlogger.vehicle.VehicleSourceMode.OPENPORT } ?: false
+                    if (needsAdapter && !usbReady()) io.github.zawa356.romlogger.core.remote.recording.StartAttempt.NotYet
                     else if (io.github.zawa356.romlogger.service.MeasurementService.startByRequest())
                         io.github.zawa356.romlogger.core.remote.recording.StartAttempt.Requested
                     else io.github.zawa356.romlogger.core.remote.recording.StartAttempt.NotYet
