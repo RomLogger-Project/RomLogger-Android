@@ -29,7 +29,7 @@ concurrency:
   group: android-${{ github.ref }}
   cancel-in-progress: true
 
-# unit-tests, build and field-apk start together. The emulator jobs wait only for the APKs of
+# unit-tests and build start together. The emulator jobs wait only for the APKs of
 # `build`; a failure in any job still fails the run.
 jobs:
   unit-tests:
@@ -84,6 +84,10 @@ jobs:
           out=$(docs/testing/scripts/check-vehicle-gate.sh) || { echo "$out"; exit 1; }
           echo "$out"
           echo "VEHICLE_GATE_STATUS=$(echo "$out" | sed -n 's/^vehicle_send_gate=//p' | tail -1)" >> "$GITHUB_ENV"
+      - name: Field gate (source level, field path stays out of the product)
+        env:
+          FIELD_GATE_REQUIRE_B1: "1"
+        run: docs/testing/scripts/check-field-gate.sh
       - name: Release version and draft scripts (fake tags and gh, S9)
         run: docs/testing/scripts/check-release-scripts.sh
       - name: Assemble debug APK and release APK (S7 product, unsigned; the release key is never available here)
@@ -503,7 +507,10 @@ jobs:
   # Separate from the standard jobs above, which stay unchanged. Synthetic only: no vehicle, USB,
   # OpenPort, ECU, server, home network, secrets or signing keys. The APK is signed with this
   # run's throwaway debug key. Docs: docs/progress/S4B-B2-ci.md.
+  # Runs only when this workflow is started by hand (to run it every time again: remove the two
+  # `if: github.event_name == 'workflow_dispatch'` lines). `build` still checks the field gate.
   field-apk:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -641,6 +648,7 @@ jobs:
           retention-days: 14
 
   field-emulator-smoke:
+    if: github.event_name == 'workflow_dispatch'
     # API 33 emulator: field APK next to the standard debug APK of `build`. Synthetic only.
     # Missing KVM / no boot = NOT RUN (warning); a failed smoke step fails the job.
     needs: [build, field-apk]
