@@ -184,9 +184,9 @@ object SsmRequestAllowlist {
     /** A request that makes the ECU answer again and again. */
     fun isContinuous(bytes: ByteArray): Boolean = mode(bytes) == SsmProtocol.READ_MODE_CONTINUOUS
 
-    /** The shortest reads, used to end continuous answers (see SsmReader.stopContinuous). */
+    /** The shortest read, used to end continuous answers (see SsmReader.stopContinuous). */
     fun isStopRead(bytes: ByteArray): Boolean =
-        mode(bytes) == SsmProtocol.READ_MODE_SINGLE && ((SsmFrame.parse(bytes) as SsmOutcome.Ok).value.data().size - 2) / 3 <= 2
+        mode(bytes) == SsmProtocol.READ_MODE_SINGLE && ((SsmFrame.parse(bytes) as SsmOutcome.Ok).value.data().size - 2) / 3 == 1
 
     private fun mode(bytes: ByteArray): Int? {
         val frame = (SsmFrame.parse(bytes) as? SsmOutcome.Ok)?.value ?: return null

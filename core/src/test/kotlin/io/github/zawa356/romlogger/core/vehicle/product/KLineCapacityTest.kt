@@ -46,6 +46,16 @@ class KLineCapacityTest {
         }
     }
 
+    /** X270 on the owner's car, 2026-12-23. */
+    @Test fun continuousModelMatchesTheMeasuredRates() {
+        for ((addresses, hz) in mapOf(3 to 47.6, 5 to 39.9, 10 to 27.8, 17 to 20.0)) {
+            assertEquals(hz, 1000.0 / KLineSetting().continuousMs(addresses), hz * 0.02, "$addresses addresses")
+        }
+        val monitor = BuiltInProfiles.byId(BuiltInProfiles.VEHICLE_MONITOR)!!.ecuParameters
+        val b = catalog.bind(monitor, init)
+        assertTrue(KLineCapacity.continuousHz(b, monitor) > 2 * KLineCapacity.fastestHz(b, monitor))
+    }
+
     @Test fun fastestHasNoRateToRefuseAndIsEstimatedFromTheAddresses() {
         val (b, ids) = fakeBinding(20)
         assertNull(KLineCapacity.refusal(b, ids, AcquisitionRequest.FASTEST))

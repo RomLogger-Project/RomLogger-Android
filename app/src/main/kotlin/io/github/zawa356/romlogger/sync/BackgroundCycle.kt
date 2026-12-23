@@ -116,7 +116,7 @@ class BackgroundCycle(
     }
 
     private companion object {
-        const val MAX_BATCHES = 3
+        const val MAX_BATCHES = 5
         const val MORE_BATCHES_WITHIN_MS = 3_000L
     }
 }

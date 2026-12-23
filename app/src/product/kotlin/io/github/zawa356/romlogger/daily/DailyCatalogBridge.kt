@@ -33,7 +33,8 @@ internal object DailyCatalogBridge {
     }
 
     /** Expected cycles per second of [ids] without a fixed rate. */
-    fun fastestHz(binding: SsmDefinitionBinding, ids: List<String>): Double = KLineCapacity.fastestHz(binding, ids)
+    fun fastestHz(binding: SsmDefinitionBinding, ids: List<String>, continuous: Boolean = false): Double =
+        if (continuous) KLineCapacity.continuousHz(binding, ids) else KLineCapacity.fastestHz(binding, ids)
 
     /** Items that take turns when there is no fixed rate. */
     val slowParameters: Set<String> get() = KLineCapacity.SLOW_PARAMETERS

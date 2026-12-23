@@ -156,11 +156,11 @@ fun VehicleSection(ui: VehicleUi, logging: Boolean, callbacks: VehicleCallbacks,
         Text("アダプターの識別だけを行います（車両へは何も送信しません）。", color = MeterColors.Dim, fontSize = 13.sp)
 
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("高速読み取り（試験中）", color = MeterColors.Text, modifier = Modifier.weight(1f))
+            Text("高速読み取り", color = MeterColors.Text, modifier = Modifier.weight(1f))
             Switch(checked = ui.fastReads, onCheckedChange = callbacks.onSetFastReads, enabled = idle)
         }
         Text("1回の要求でECUに応答をくり返させ、連続した番地はまとめて読みます（読み取りのみ）。うまくいかないときは自動で1回ずつの要求に戻ります。" +
-            "周期を固定した計測では使いません。", color = MeterColors.Dim, fontSize = 13.sp)
+            "通常はONのままにしてください。周期を固定した計測では使いません。", color = MeterColors.Dim, fontSize = 13.sp)
 
         Text("定義XML", color = MeterColors.Text, fontWeight = FontWeight.Bold)
         val d = ui.definition

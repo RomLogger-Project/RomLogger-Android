@@ -3,19 +3,17 @@ package io.github.zawa356.romlogger.core.vehicle
 import io.github.zawa356.romlogger.core.acquisition.AcquisitionRequest
 import io.github.zawa356.romlogger.core.acquisition.SourceStatus
 import io.github.zawa356.romlogger.core.model.RawObservation
-import io.github.zawa356.romlogger.core.vehicle.ssm.SsmRequests
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
-import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** Continuous answers (0xA8 mode 0x01) and block reads (0xA0) against a synthetic ECU. Not verified on a vehicle. */
+/** Continuous answers (0xA8 mode 0x01) and block reads (0xA0) against a synthetic ECU. The app was not tried on a vehicle. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SsmCycleReaderTest {
     private val clock = ManualClock()
@@ -25,41 +23,45 @@ class SsmCycleReaderTest {
     private val fast = listOf(p("a", 0x101), p("b", 0x110, 2))
     private val slow = listOf(p("S", 0x120), p("T", 0x122))
     private fun cycles(health: FastReadHealth? = FastReadHealth(), items: List<SsmParameterAddress> = fast + slow) =
-        SsmCycleReader(reader, items, setOf("S", "T"), clock, health)
+        SsmCycleReader(reader, items, setOf("S", "T"), health)
     private fun SsmPollResult.text() = values.joinToString(" ") { "${it.parameterId}=${it.value!!.toInt()}" } + missing.joinToString("") { " -${it.parameterId}" }
     private fun modes() = ecu.requests.map { (it[4].toInt() and 0xFF).toString(16) + ":" + it[5] }
 
-    @Test fun fastItemsComeContinuouslyAndSlowOnesInBetween() {
+    @Test fun everythingComesContinuouslyAfterOneRequest() {
         val c = cycles()
-        assertEquals("a=1 b=17 S=32 T=34", c.next().text(), "everything first")
         val results = List(200) { c.next().text() }
-        assertTrue(results.all { it == "a=1 b=17" || it == "S=32 T=34" }, results.toSet().toString())
-        assertTrue(results.count { it.startsWith("S") } in 2..3, "about every 2 s in 6 s")
-        // One request starts, one short read ends the answers, then the slow items: nothing else is sent.
-        assertEquals(listOf("a8:0", "a8:1", "a8:0", "a8:0", "a8:1"), modes().take(5))
+        assertEquals(setOf("a=1 b=17 S=32 T=34"), results.toSet())
+        assertEquals(listOf("a8:1"), modes())
         assertNull(reader.stopContinuous())
         assertFalse(ecu.sendingContinuously)
+        assertEquals("S=32", reader.poll(reader.plan(listOf(p("S", 0x120)))).text(), "single reads work again")
     }
 
-    @Test fun aStopTheEcuMissedIsRepeatedAndLateAnswersAreNotMistaken() {
+    /** The ECU does not answer the request that interrupts it, and its last answer is cut off. */
+    @Test fun theUnansweredStopIsNoFailureAndCostsOnlyTheQuietTime() {
+        reader.startContinuous(fast); repeat(3) { reader.nextContinuous() }
+        val t0 = clock.now
+        assertNull(reader.stopContinuous())
+        assertTrue(clock.now - t0 in 300..400, "${clock.now - t0} ms")
+        assertEquals(2, ecu.requests.size)
+    }
+
+    @Test fun aStopTheEcuMissedIsRepeated() {
         reader.startContinuous(fast); repeat(3) { reader.nextContinuous() }
         ecu.ignoredWhileContinuous = 1
         assertNull(reader.stopContinuous())
         assertFalse(ecu.sendingContinuously)
-        assertEquals("S=32", reader.poll(reader.plan(listOf(p("S", 0x120)))).text())
-    }
-
-    @Test fun oneAddressIsStoppedWithARequestOfAnotherLength() {
-        reader.startContinuous(listOf(p("a", 0x101)))
-        reader.nextContinuous()
-        assertNull(reader.stopContinuous())
-        assertContentEquals(SsmRequests.readAddresses(listOf(0x101, 0x101)).toBytes(), ecu.requests.last())
+        ecu.ignoredWhileContinuous = 100
+        reader.startContinuous(fast)
+        assertTrue(reader.stopContinuous() != null, "never quiet")
+        assertTrue(reader.continuousRead)
     }
 
     @Test fun anEcuLeftAnsweringIsQuietAfterTheInit() {
         reader.startContinuous(fast)
         val again = SsmReader(ecu, clock) // the app was restarted
         ecu.read(ByteArray(0), 0)
+        assertTrue(again.init() is io.github.zawa356.romlogger.core.vehicle.ssm.SsmOutcome.Failed, "swallowed by the interruption")
         assertTrue(again.init() is io.github.zawa356.romlogger.core.vehicle.ssm.SsmOutcome.Ok)
         assertFalse(ecu.sendingContinuously)
     }

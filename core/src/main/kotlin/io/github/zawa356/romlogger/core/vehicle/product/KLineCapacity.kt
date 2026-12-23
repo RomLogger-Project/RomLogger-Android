@@ -32,11 +32,17 @@ data class KLineSetting(
 
     fun byteMs(bytes: Int): Double = bytes * bitsPerByte * 1000.0 / baud
 
+    /** Time of one continuous answer (0xA8 mode 0x01) with [addresses] addresses: no request, a short pause. */
+    fun continuousMs(addresses: Int): Double = byteMs(readResponseFrameBytes(addresses)) + CONTINUOUS_GAP_MS
+
     /** Wall time of one exchange with [requestBytes] and [responseBytes] whole frames. */
     fun exchangeMs(requestBytes: Int, responseBytes: Int): Double =
         byteMs(requestBytes) + ecuLatencyMs + byteMs(responseBytes) + interRequestGapMs
 
     companion object {
+        /** Measured on the owner's car (2026-12-23, X270): 3 / 5 / 10 / 17 addresses at 47.6 / 39.9 / 27.8 / 20.0 Hz. */
+        private const val CONTINUOUS_GAP_MS = 2.3
+
         /** 0xA8 request frame for [addresses] addresses: overhead + command + mode + 3 bytes each. */
         fun readRequestFrameBytes(addresses: Int) = SsmProtocol.FRAME_OVERHEAD + 2 + 3 * addresses
 
@@ -98,6 +104,10 @@ object KLineCapacity {
         val all = ids.map { binding.addresses[it] ?: SsmParameterAddress.contiguous(it, 0, 4) { 0.0 } }
         return 1000.0 / SsmReadSchedule(all, SLOW_PARAMETERS).turns.map { estimate(it, timing).cycleMs }.average()
     }
+
+    /** Like [fastestHz] with continuous answers, which always carry every item. */
+    fun continuousHz(binding: SsmDefinitionBinding, ids: List<String>, timing: KLineSetting = KLineSetting()): Double =
+        1000.0 / timing.continuousMs(ids.sumOf { binding.addresses[it]?.byteLength ?: 4 })
 
     /**
      * Refusal reason (Japanese, for the user and the remote-plan failure report) or null when

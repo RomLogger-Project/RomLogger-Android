@@ -144,11 +144,13 @@ class RemoteConfigTest {
     }
 
     @Test fun planWithoutAnEcuRateReadsAsFastAsPossibleWhateverIsRunning() {
-        val json = planJson(uuid()).replace(Regex(",\\s*\"rate_hz\":[0-9.]+"), "")
+        val rate = Regex(",\\s*\"rate_hz\":[0-9.]+")
         val running = BuiltInProfiles.byId(BuiltInProfiles.VEHICLE_FIRST)!!
-        val r = assertIs<MeasurementPlanTranslator.Result.Ok>(
-            MeasurementPlanTranslator(StandardParameterCatalog, defaults = running).translate(MeasurementPlanJson.decode(json)))
-        assertEquals(AcquisitionRequest.FASTEST, r.profile.ecuTargetHz)
+        for (json in listOf(planJson(uuid()).replace(rate, ""), planJson(uuid()).replace(rate, ",\"rate_hz\":null"))) {
+            val r = assertIs<MeasurementPlanTranslator.Result.Ok>(
+                MeasurementPlanTranslator(StandardParameterCatalog, defaults = running).translate(MeasurementPlanJson.decode(json)))
+            assertEquals(AcquisitionRequest.FASTEST, r.profile.ecuTargetHz, json)
+        }
     }
 
     private fun rejectCode(json: String): String {

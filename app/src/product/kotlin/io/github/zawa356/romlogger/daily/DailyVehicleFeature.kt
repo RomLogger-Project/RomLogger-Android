@@ -108,7 +108,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     private val access = DailyVehicleAccess(DailySafetyAcknowledgement(PrefsSafetyAckStore(prefs)), SystemClock) { UuidGenerator.newId() }
 
     private val _ui = MutableStateFlow(VehicleUi(mode = storedMode(), debugMode = prefs.getBoolean(KEY_DEBUG, false),
-        fastReads = prefs.getBoolean(KEY_FAST_READS, false), safetyAcknowledged = access.acknowledgement.isAcknowledged))
+        fastReads = prefs.getBoolean(KEY_FAST_READS, true), safetyAcknowledged = access.acknowledgement.isAcknowledged))
     override val ui: StateFlow<VehicleUi> = _ui.asStateFlow()
 
     /** Adapter seen by the last [checkAdapter] (cleared on detach). */
@@ -343,7 +343,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                 b.addresses
             },
             reconnectDelay = openPortFactory?.takeIf { auth?.automatic == true }?.let { f -> f::nextReconnectDelayMs })
-        // Without a fixed rate a switch is judged against the rate the K-Line should reach.
+        // Without a fixed rate a switch is judged against single reads, which is what a link that cannot do better falls back to.
         val expectedHz = if (targetHz == AcquisitionRequest.FASTEST) DailyCatalogBridge.fastestHz(pre, ids) else targetHz
         val link = Link(ssm, openPortFactory, auth, adapterOpen, expectedHz)
         if (restore) restored = link
@@ -559,6 +559,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         } finally {
             graph.runSequencer.endMaintenance()
         }
+        scope.launch { refreshUi() }
     }
 
     override fun setDebugMode(enabled: Boolean) {
@@ -898,7 +899,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         }
         val expectedHz = cat?.let { c ->
             BuiltInProfiles.PRODUCT.filter { it.ecuTargetHz == AcquisitionRequest.FASTEST }
-                .associate { it.profileId to DailyCatalogBridge.fastestHz(c.bind(it.ecuParameters, null), it.ecuParameters) }
+                .associate { it.profileId to DailyCatalogBridge.fastestHz(c.bind(it.ecuParameters, null), it.ecuParameters, continuous = _ui.value.fastReads) }
         }.orEmpty()
         val blockers = ArrayList<String>()
         if (cat == null) blockers += "定義ファイルが読み込まれていません"

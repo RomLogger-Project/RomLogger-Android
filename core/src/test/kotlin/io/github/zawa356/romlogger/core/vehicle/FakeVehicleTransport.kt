@@ -86,7 +86,10 @@ class FakeVehicleTransport(
         val req = parsed.value.data()
         if (continuous != null) {
             if (ignoredWhileContinuous > 0) { ignoredWhileContinuous--; return bytes.size }
+            // As on the owner's car: the current answer is broken off and the request itself is not answered.
             continuous = null
+            enqueueRaw(byteArrayOf(0x80.toByte(), 0xF0.toByte(), 0x10, req.size.toByte()))
+            return bytes.size
         }
         val response: ByteArray = when (req[0].toInt() and 0xFF) {
             SsmProtocol.CMD_INIT -> byteArrayOf(SsmProtocol.RESP_INIT.toByte()) + ssmId + romId + capabilities

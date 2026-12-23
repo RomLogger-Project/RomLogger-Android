@@ -217,8 +217,8 @@ class SsmEcuSource(
                         return
                     }
                 }
-                val cycles = if (periodMs == null) SsmCycleReader(reader, defined, config.slowParameters, clock, fastReadHealth)
-                    else SsmCycleReader(reader, defined, emptySet(), clock)
+                val cycles = if (periodMs == null) SsmCycleReader(reader, defined, config.slowParameters, fastReadHealth)
+                    else SsmCycleReader(reader, defined, emptySet())
                 val pause = AdaptivePause()
                 _state.value = SourceState(SourceStatus.RUNNING)
                 reconnects = 0

@@ -1,6 +1,5 @@
 package io.github.zawa356.romlogger.core.vehicle
 
-import io.github.zawa356.romlogger.core.util.Clock
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmProtocol
 
 /** Which consecutive addresses are worth a block read (0xA0) of their own. */
@@ -53,63 +52,47 @@ class FastReadHealth {
 
 /**
  * One reading cycle after another without a fixed rate. Plain: one request, one answer, slow items in
- * turns ([SsmReadSchedule]). With [health] (the fast ways are switched on): the ECU sends the fast items
- * continuously, interrupted every [SLOW_EVERY_MS] for one read of the slow ones, and consecutive
- * addresses are read as blocks where that is quicker. Either way is given up after repeated failures.
+ * turns ([SsmReadSchedule]). With [health] (the fast ways are switched on): the ECU sends all items
+ * continuously; there an address costs only 2 ms, less than stopping the ECU to read the slow ones
+ * apart. Consecutive addresses are read as blocks where that is quicker. Either way is given up after
+ * repeated failures.
  */
 class SsmCycleReader(
     private val reader: SsmReader,
     private val parameters: List<SsmParameterAddress>,
     slowIds: Set<String>,
-    private val clock: Clock,
     private val health: FastReadHealth? = null,
 ) {
+    /** Everything once, so that no gauge waits for its turn, then the turns. */
     private val turns = SsmReadSchedule(parameters, slowIds).turns
-    private val slow = parameters.filter { it.parameterId in slowIds }.takeIf { it.size < parameters.size }.orEmpty()
-    private val fast = parameters - slow.toSet()
-    private val fitsOneRequest = fast.sumOf { it.byteLength } <= SsmProtocol.MAX_ADDRESSES_PER_REQUEST
+    private val fitsOneRequest = parameters.sumOf { it.byteLength } <= SsmProtocol.MAX_ADDRESSES_PER_REQUEST
     private var plannedBlocks: Boolean? = null
     private var all: SsmPollPlan? = null
-    private var turnPlans: List<SsmPollPlan> = emptyList()
-    private var slowPlan: SsmPollPlan? = null
-    private var turn = 0
-    private var slowReadAtMs: Long? = null
+    private var plans: List<SsmPollPlan> = emptyList()
+    private var cycle = 0L
 
     /** The latest cycle was a continuous answer. */
     var continuous = false
         private set
 
     fun next(): SsmPollResult {
+        continuous = health != null && fitsOneRequest && health.continuousAllowed
+        if (continuous) {
+            val r = if (reader.continuousRead) reader.nextContinuous() else reader.startContinuous(parameters)
+            health!!.onContinuous(r.errors.isEmpty())
+            if (r.errors.isNotEmpty()) reader.stopContinuous()
+            return r
+        }
         val blocks = health?.blocksAllowed == true
         if (blocks != plannedBlocks) {
             plannedBlocks = blocks
             all = reader.plan(parameters, blocks)
-            turnPlans = turns.map { reader.plan(it, blocks) }
-            slowPlan = slow.takeIf { it.isNotEmpty() }?.let { reader.plan(it, blocks) }
+            plans = turns.map { reader.plan(it, blocks) }
         }
-        if (slowReadAtMs == null) {
-            slowReadAtMs = clock.nowMs()
-            return poll(all!!)
-        }
-        if (health == null || !fitsOneRequest || !health.continuousAllowed) {
-            continuous = false
-            return poll(turnPlans[turn++ % turnPlans.size])
-        }
-        continuous = true
-        slowPlan?.let { if (clock.nowMs() - slowReadAtMs!! >= SLOW_EVERY_MS) { slowReadAtMs = clock.nowMs(); return poll(it) } }
-        val r = if (reader.continuousRead) reader.nextContinuous() else reader.startContinuous(fast)
-        health.onContinuous(r.errors.isEmpty())
-        if (r.errors.isNotEmpty()) reader.stopContinuous()
-        return r
-    }
-
-    private fun poll(plan: SsmPollPlan): SsmPollResult {
+        val plan = if (cycle == 0L) all!! else plans[((cycle - 1) % plans.size).toInt()]
+        cycle++
         val r = reader.poll(plan)
         if (plan.chunks.any { it.block }) health?.onBlocks(r.errors.isEmpty())
         return r
-    }
-
-    companion object {
-        const val SLOW_EVERY_MS = 2_000L
     }
 }

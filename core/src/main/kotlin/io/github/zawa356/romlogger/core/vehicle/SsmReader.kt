@@ -172,28 +172,9 @@ class SsmReader(
         return result(clock.nowMs(), continuous, bytesOf(r, continuous.sumOf { it.byteLength }))
     }
 
-    /**
-     * Ends continuous answers with a short single read, sent again when the ECU missed it (both sides
-     * share one wire). Null when the ECU is quiet, otherwise why it may still be sending.
-     */
-    fun stopContinuous(): SsmError? {
-        if (!continuousRead) return null
-        val addresses = continuous.flatMap { it.addresses }
-        // Another length than the continuous answers have, so that the two cannot be mixed up.
-        val stop = List(if (addresses.size == 1) 2 else 1) { addresses.first() }
-        var error: SsmError? = null
-        repeat(STOP_ATTEMPTS) {
-            when (val r = bytesOf(exchanger.exchange(SsmRequests.readAddresses(stop), 1 + stop.size), stop.size)) {
-                is SsmOutcome.Ok -> return null
-                is SsmOutcome.Failed -> {
-                    // Not a single answer until the deadline: whatever the reason, nothing is being sent.
-                    if (r.error.kind == SsmErrorKind.TIMEOUT) { exchanger.continuousEnded(); return null }
-                    error = r.error
-                }
-            }
-        }
-        return error
-    }
+    /** Ends continuous answers with a short single read. Null when the ECU is quiet, otherwise why it may still be sending. */
+    fun stopContinuous(): SsmError? =
+        if (!continuousRead) null else exchanger.stopContinuous(SsmRequests.readAddresses(continuous.first().addresses.take(1)))
 
     private fun bytesOf(r: SsmOutcome<SsmFrame>, count: Int, code: Int = SsmProtocol.RESP_READ_ADDRESSES): SsmOutcome<ByteArray> = when (r) {
         is SsmOutcome.Failed -> r
@@ -225,6 +206,5 @@ class SsmReader(
     companion object {
         const val DEFAULT_MAX_PARAMETERS = 20
         const val MAX_PARAMETERS_HARD_LIMIT = 64
-        private const val STOP_ATTEMPTS = 3
     }
 }
