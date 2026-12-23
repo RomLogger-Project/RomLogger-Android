@@ -41,17 +41,18 @@ class SsmRequestsTest {
     @Test
     fun allPublicBuildersEmitOnlyAllowlistedCommands() {
         val builders = SsmRequests::class.java.declaredMethods
-            .filter { Modifier.isPublic(it.modifiers) && it.returnType == SsmRequest::class.java }
-        assertEquals(setOf("init", "readAddresses"), builders.map { it.name }.toSet(),
+            .filter { Modifier.isPublic(it.modifiers) && !it.isSynthetic && it.returnType == SsmRequest::class.java }
+        assertEquals(setOf("init", "readAddresses", "readBlock"), builders.map { it.name }.toSet(),
             "new request builders must be reviewed against the read-only allowlist")
-        val sampleArgs: Map<Class<*>, Any> = mapOf(java.util.List::class.java to listOf(0x000008, 0x00000E))
+        val sampleArgs: Map<Class<*>, Any> = mapOf(java.util.List::class.java to listOf(0x000008, 0x00000E),
+            Boolean::class.javaPrimitiveType!! to true, Int::class.javaPrimitiveType!! to 8)
         val commands = builders.map { m ->
             val args = m.parameterTypes.map { sampleArgs.getValue(it) }.toTypedArray()
             val req = m.invoke(SsmRequests, *args) as SsmRequest
             req.toBytes()[4].toInt() and 0xFF
         }.toSet()
-        assertEquals(setOf(0xBF, 0xA8), commands)
-        assertEquals(setOf(0xBF, 0xA8), SsmProtocol.ALLOWED_REQUEST_COMMANDS)
+        assertEquals(setOf(0xBF, 0xA8, 0xA0), commands)
+        assertEquals(setOf(0xBF, 0xA8, 0xA0), SsmProtocol.ALLOWED_REQUEST_COMMANDS)
 
         // No public constructor or public factory elsewhere for SsmRequest / SsmFrame.
         assertTrue(SsmRequest::class.java.constructors.none { !it.isSynthetic })

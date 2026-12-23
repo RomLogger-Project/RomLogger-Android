@@ -303,10 +303,11 @@ class LiveEcuPathTest {
                 assertFailsWith<IllegalArgumentException> { OpenPortCommand.TransmitSsm(frame) }
             }
         }
-        // Read-only commands in a non-read-only shape: init with data, continuous read mode, ECU->tester direction.
+        // Read-only commands in a non-read-only shape: init with data, unknown read mode, long block, ECU->tester direction.
         for (bad in listOf(
             ssmFrame(byteArrayOf(0xBF.toByte(), 0x01)),
-            ssmFrame(byteArrayOf(0xA8.toByte(), 0x01, 0x00, 0x00, 0x10)),
+            ssmFrame(byteArrayOf(0xA8.toByte(), 0x02, 0x00, 0x00, 0x10)),
+            ssmFrame(byteArrayOf(0xA0.toByte(), 0x00, 0x00, 0x00, 0x10, 0x7F)),
             ssmFrame(byteArrayOf(0xA8.toByte(), 0x00, 0x00, 0x10)),
             ssmFrame(byteArrayOf(0xBF.toByte()), dst = 0xF0, src = 0x10),
             byteArrayOf(0x41, 0x54, 0x5A, 0x0D, 0x0A), // raw "ATZ\r\n"

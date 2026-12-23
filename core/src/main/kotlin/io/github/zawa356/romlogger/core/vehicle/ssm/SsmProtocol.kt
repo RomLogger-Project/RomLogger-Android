@@ -7,8 +7,9 @@ import io.github.zawa356.romlogger.core.vehicle.LinkFault
  * description: `0x80, destination, source, length, data..., checksum`, where the checksum
  * is the low 8 bits of the sum of all preceding bytes and `length` counts the data bytes.
  *
- * Only the read-only subset is modelled: ECU init (0xBF -> 0xFF) and single-response
- * memory address read (0xA8 -> 0xE8). Write/reset commands are intentionally absent.
+ * Only the read-only subset is modelled: ECU init (0xBF -> 0xFF), memory address read
+ * (0xA8 -> 0xE8, answered once or continuously) and short block read (0xA0 -> 0xE0).
+ * Write/reset commands are intentionally absent.
  */
 object SsmProtocol {
     const val HEADER: Int = 0x80
@@ -17,14 +18,23 @@ object SsmProtocol {
 
     const val CMD_INIT: Int = 0xBF
     const val CMD_READ_ADDRESSES: Int = 0xA8
+    /** Consecutive addresses, answered once. */
+    const val CMD_READ_BLOCK: Int = 0xA0
     const val RESP_INIT: Int = 0xFF
     const val RESP_READ_ADDRESSES: Int = 0xE8
+    const val RESP_READ_BLOCK: Int = 0xE0
 
-    /** 0xA8 padding byte: 0x00 = answer once (the only mode this app uses). */
+    /** 0xA8 padding byte: 0x00 = answer once. */
     const val READ_MODE_SINGLE: Int = 0x00
 
+    /** 0xA8 padding byte: 0x01 = answer again and again until the next request. */
+    const val READ_MODE_CONTINUOUS: Int = 0x01
+
+    /** Longest block read: enough for neighbouring logger items, useless for copying a ROM. */
+    const val MAX_BLOCK_LENGTH: Int = 32
+
     /** Request command bytes that may ever be encoded towards the ECU. */
-    val ALLOWED_REQUEST_COMMANDS: Set<Int> = setOf(CMD_INIT, CMD_READ_ADDRESSES)
+    val ALLOWED_REQUEST_COMMANDS: Set<Int> = setOf(CMD_INIT, CMD_READ_ADDRESSES, CMD_READ_BLOCK)
 
     /** header + dst + src + len + checksum. */
     const val FRAME_OVERHEAD: Int = 5

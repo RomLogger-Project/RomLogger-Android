@@ -574,13 +574,24 @@ class OpenPortSession(
      * K-line bytes only (no loopback, no indications), 0 on timeout, -1 once disconnected.
      */
     private inner class Transport(
-        /** Field vehicle sessions only: once revoked (stop/detach/error) nothing more is sent. */
+        /**
+         * Field vehicle sessions only: once revoked (stop/detach/error) nothing more is sent, except the
+         * short reads that make an ECU answering continuously go quiet.
+         */
         private val authorization: VehicleOpenAuthorization? = null,
     ) : VehicleTransport {
+        /** Stop reads still allowed after a revocation; 0 = no continuous read was sent. */
+        private var stopReadsLeft = 0
+
         override fun write(bytes: ByteArray, timeoutMs: Int): Int {
             if (closed) throw IOException("session closed")
-            if (authorization?.isRevoked == true) throw IOException("field authorization revoked; not sent")
             SsmRequestAllowlist.check(bytes)?.let { throw IOException("refused: $it") }
+            if (authorization?.isRevoked == true) {
+                if (stopReadsLeft == 0 || !SsmRequestAllowlist.isStopRead(bytes)) throw IOException("field authorization revoked; not sent")
+                stopReadsLeft--
+            } else {
+                stopReadsLeft = if (SsmRequestAllowlist.isContinuous(bytes)) MAX_STOP_READS else stopReadsLeft
+            }
             val t0 = clock.nowMs()
             link.execute(OpenPortCommand.TransmitSsm(bytes))
             requestsSent++
@@ -610,5 +621,6 @@ class OpenPortSession(
         /** [failedStep] when the K-line settings could not be applied. */
         const val SETTINGS_STEP = "open:ats3"
         private const val MAX_PLAUSIBLE_MV = 60_000
+        private const val MAX_STOP_READS = 3
     }
 }

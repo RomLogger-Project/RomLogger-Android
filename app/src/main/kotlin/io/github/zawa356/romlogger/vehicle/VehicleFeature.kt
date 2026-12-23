@@ -60,6 +60,9 @@ interface VehicleFeature {
     /** Debug mode (persisted, default OFF). Every change puts the source back to OPENPORT; refused during a run. */
     fun setDebugMode(enabled: Boolean) {}
 
+    /** Owner's switch for continuous answers and block reads (not verified on a vehicle yet). Refused while recording. */
+    fun setFastReads(enabled: Boolean) {}
+
     fun onUsbDetached()
 
     /** The run ended (stop, error, service end): drop per-run link state. Idempotent. */
@@ -157,6 +160,8 @@ data class VehicleUi(
     val mode: VehicleSourceMode = VehicleSourceMode.OPENPORT,
     /** Owner's debug switch (default OFF): only then the synthetic source and definition are offered and used. */
     val debugMode: Boolean = false,
+    /** Continuous answers and block reads are tried (default OFF). */
+    val fastReads: Boolean = false,
     /** Adapter identification line, e.g. "OpenPort 2.0 / FW 1.17 / 12.6 V", or a reason. */
     val adapterLine: String = "未確認",
     val adapterOk: Boolean = false,

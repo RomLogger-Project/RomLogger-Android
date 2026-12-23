@@ -47,6 +47,8 @@ data class SsmEcuSourceConfig(
     val reconnectDelaysMs: List<Long> = emptyList(),
     /** Read in turns when the request is [AcquisitionRequest.FASTEST] (see [SsmReadSchedule]). */
     val slowParameters: Set<String> = emptySet(),
+    /** Continuous answers and block reads ([SsmCycleReader]); only without a fixed rate. */
+    val fastReads: Boolean = false,
 ) {
     init {
         require(initAttempts >= 1 && maxConsecutiveFailedCycles >= 1 && reconnectDelayMs >= 0 && maxTargetHz > 0 &&
@@ -94,6 +96,8 @@ class SsmEcuSource(
     /** How the last open link failed (kept after [stop] and across reconnects), for diagnosis. */
     @Volatile var lastFailure: EcuLinkFailure? = null
         private set
+
+    private val fastReadHealth = if (config.fastReads) FastReadHealth() else null
 
     private var job: Job? = null
 
@@ -172,8 +176,8 @@ class SsmEcuSource(
                 return
             }
             var finalStop = false
+            val reader = SsmReader(transport, clock, config.timeouts, config.maxParameters)
             try {
-                val reader = SsmReader(transport, clock, config.timeouts, config.maxParameters)
                 fun problem(phase: EcuLinkFailure.Phase, what: String, error: SsmError?): String {
                     val facts = transport.linkFacts()
                     lastFailure = EcuLinkFailure(phase, error?.kind, error?.partialBytes, facts, error?.fault)
@@ -213,18 +217,19 @@ class SsmEcuSource(
                         return
                     }
                 }
-                val schedule = SsmReadSchedule(defined, if (periodMs == null) config.slowParameters else emptySet())
-                val firstPlan = reader.plan(schedule.first)
-                val plans = schedule.turns.map { reader.plan(it) }
+                val cycles = if (periodMs == null) SsmCycleReader(reader, defined, config.slowParameters, clock, fastReadHealth)
+                    else SsmCycleReader(reader, defined, emptySet(), clock)
                 val pause = AdaptivePause()
-                var cycle = 0L
                 _state.value = SourceState(SourceStatus.RUNNING)
                 reconnects = 0
                 var failedCycles = 0
                 while (isActive) {
                     val t0 = clock.nowMs()
-                    val result = reader.poll(if (cycle == 0L) firstPlan else plans[((cycle - 1) % plans.size).toInt()])
-                    cycle++
+                    val result = cycles.next()
+                    if (fastReadHealth != null && periodMs == null) {
+                        val how = if (cycles.continuous) CONTINUOUS else if (fastReadHealth.continuousAllowed) null else CONTINUOUS_GIVEN_UP
+                        if (_state.value.status == SourceStatus.RUNNING && _state.value.detail != how) _state.value = SourceState(SourceStatus.RUNNING, how)
+                    }
                     val obs = result.toRawObservation(provenance)
                     sink.onObservation(if (undefinedMissing.isEmpty()) obs else obs.copy(missing = obs.missing + undefinedMissing))
                     if (result.allFailed) {
@@ -239,7 +244,8 @@ class SsmEcuSource(
                     }
                     if (periodMs == null) {
                         pause.onCycle(failed = result.errors.isNotEmpty())
-                        delay(pause.ms.coerceAtLeast(1)) // always a suspension point, so stop() is seen
+                        // Continuous answers keep coming: waiting would only let them pile up.
+                        delay(if (reader.continuousRead) 1 else pause.ms.coerceAtLeast(1)) // always a suspension point, so stop() is seen
                     } else {
                         val elapsed = clock.nowMs() - t0
                         delay((periodMs - elapsed).coerceIn(1, periodMs))
@@ -251,6 +257,8 @@ class SsmEcuSource(
                 lastProblem = "$POLLING_FAILED: ${e.javaClass.simpleName}"
                 _state.value = SourceState(SourceStatus.ERROR, lastProblem)
             } finally {
+                // The ECU must be quiet before the link goes away (also on stop and before a switch).
+                try { reader.stopContinuous() } catch (_: Exception) {}
                 // Close (adapter cleanup + USB) before backing off, never hold a failed link open.
                 try { transport.close() } catch (_: Exception) {}
                 if (isActive && !finalStop) backoff()
@@ -259,6 +267,9 @@ class SsmEcuSource(
     }
 
     companion object {
+        /** Detail of a RUNNING state while the ECU answers continuously / after that was given up. */
+        const val CONTINUOUS = "continuous"
+        const val CONTINUOUS_GIVEN_UP = "continuous_given_up"
         private const val INIT_FAILED = "ECU init failed"
         private const val STOPPED_RESPONDING = "ECU stopped responding"
         private const val POLLING_FAILED = "ECU polling failed"

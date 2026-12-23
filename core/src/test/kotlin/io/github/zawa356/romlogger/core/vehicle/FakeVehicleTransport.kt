@@ -43,6 +43,20 @@ class FakeVehicleTransport(
     var wrongResponseCode: Int? = null
     /** Requests for which this returns true get no response. */
     var silentWhen: ((ByteArray) -> Boolean)? = null
+    /** Answers mode 0x01 like mode 0x00, once. */
+    var supportsContinuous = true
+    /** Requests that do not end the continuous answers (lost in a collision). */
+    var ignoredWhileContinuous = 0
+    /** Milliseconds between two continuous answers. */
+    var continuousEveryMs = 30L
+    /** Called with the running number of each continuous answer; returns what goes on the wire. */
+    var continuousFilter: (Int, ByteArray) -> ByteArray = { _, b -> b }
+    /** 0xA0 is answered. */
+    var supportsBlock = true
+    var continuousSent = 0
+        private set
+    val sendingContinuously: Boolean get() = continuous != null
+    private var continuous: List<Int>? = null
     /** Throw on write. */
     var failWrites = false
     var closed = false
@@ -70,6 +84,10 @@ class FakeVehicleTransport(
         val parsed = SsmFrame.parse(copy)
         if (parsed !is SsmOutcome.Ok) { rejected += copy; return bytes.size }
         val req = parsed.value.data()
+        if (continuous != null) {
+            if (ignoredWhileContinuous > 0) { ignoredWhileContinuous--; return bytes.size }
+            continuous = null
+        }
         val response: ByteArray = when (req[0].toInt() and 0xFF) {
             SsmProtocol.CMD_INIT -> byteArrayOf(SsmProtocol.RESP_INIT.toByte()) + ssmId + romId + capabilities
             SsmProtocol.CMD_READ_ADDRESSES -> {
@@ -82,7 +100,15 @@ class FakeVehicleTransport(
                     out[1 + i] = memory[a] ?: 0
                 }
                 extraReadBytes = 0
+                if (req[1].toInt() == 1 && supportsContinuous) continuous = List(n) { i ->
+                    ((req[2 + i * 3].toInt() and 0xFF) shl 16) or ((req[3 + i * 3].toInt() and 0xFF) shl 8) or (req[4 + i * 3].toInt() and 0xFF)
+                }
                 out
+            }
+            SsmProtocol.CMD_READ_BLOCK -> {
+                if (!supportsBlock) return bytes.size
+                val a = ((req[2].toInt() and 0xFF) shl 16) or ((req[3].toInt() and 0xFF) shl 8) or (req[4].toInt() and 0xFF)
+                byteArrayOf(SsmProtocol.RESP_READ_BLOCK.toByte()) + ByteArray((req[5].toInt() and 0xFF) + 1) { memory[a + it] ?: 0 }
             }
             else -> { rejected += copy; return bytes.size }
         }
@@ -101,6 +127,12 @@ class FakeVehicleTransport(
 
     override fun read(buffer: ByteArray, timeoutMs: Int): Int {
         if (closed) return -1
+        val addresses = continuous
+        if (rx.isEmpty() && addresses != null) {
+            clock?.let { it.now += continuousEveryMs }
+            val data = byteArrayOf(SsmProtocol.RESP_READ_ADDRESSES.toByte()) + ByteArray(addresses.size) { memory[addresses[it]] ?: 0 }
+            enqueueRaw(continuousFilter(continuousSent++, SsmFrame.response(data).toBytes()))
+        }
         if (rx.isEmpty()) {
             idleReads++
             clock?.let { it.now += timeoutMs }

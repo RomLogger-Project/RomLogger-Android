@@ -2,9 +2,9 @@ package io.github.zawa356.romlogger.core.vehicle.ssm
 
 /**
  * An encoded tester -> ECU request. Can only be created by [SsmRequests], which only
- * knows the read-only commands 0xBF (init) and 0xA8 (single-response address read).
+ * knows the read-only commands 0xBF (init), 0xA8 (address read) and 0xA0 (short block read).
  */
-class SsmRequest private constructor(private val frame: SsmFrame, val addressCount: Int) {
+class SsmRequest private constructor(private val frame: SsmFrame, val addressCount: Int, val continuous: Boolean) {
     val command: Int get() = frame.command
 
     /** Wire bytes including header and checksum (fresh copy). */
@@ -13,7 +13,7 @@ class SsmRequest private constructor(private val frame: SsmFrame, val addressCou
     override fun toString(): String = "SsmRequest(command=0x%02X, addresses=$addressCount)".format(command)
 
     internal companion object {
-        fun of(data: ByteArray, addressCount: Int) = SsmRequest(SsmFrame.request(data), addressCount)
+        fun of(data: ByteArray, addressCount: Int, continuous: Boolean = false) = SsmRequest(SsmFrame.request(data), addressCount, continuous)
     }
 }
 
@@ -27,23 +27,31 @@ object SsmRequests {
     fun init(): SsmRequest = SsmRequest.of(byteArrayOf(SsmProtocol.CMD_INIT.toByte()), 0)
 
     /**
-     * Single-response memory read (0xA8, mode 0x00) of 24-bit [addresses].
+     * Memory read (0xA8) of 24-bit [addresses], answered once or, with [continuous], until the next request.
      * At most [SsmProtocol.MAX_ADDRESSES_PER_REQUEST] addresses, each within 0..0xFFFFFF.
      */
-    fun readAddresses(addresses: List<Int>): SsmRequest {
+    fun readAddresses(addresses: List<Int>, continuous: Boolean = false): SsmRequest {
         require(addresses.isNotEmpty()) { "no addresses" }
         require(addresses.size <= SsmProtocol.MAX_ADDRESSES_PER_REQUEST) {
             "too many addresses: ${addresses.size} > ${SsmProtocol.MAX_ADDRESSES_PER_REQUEST}"
         }
         val data = ByteArray(2 + addresses.size * 3)
         data[0] = SsmProtocol.CMD_READ_ADDRESSES.toByte()
-        data[1] = SsmProtocol.READ_MODE_SINGLE.toByte()
+        data[1] = (if (continuous) SsmProtocol.READ_MODE_CONTINUOUS else SsmProtocol.READ_MODE_SINGLE).toByte()
         addresses.forEachIndexed { i, a ->
             require(a in 0..SsmProtocol.MAX_ADDRESS) { "address out of 24-bit range" }
             data[2 + i * 3] = (a ushr 16).toByte()
             data[3 + i * 3] = (a ushr 8).toByte()
             data[4 + i * 3] = a.toByte()
         }
-        return SsmRequest.of(data, addresses.size)
+        return SsmRequest.of(data, addresses.size, continuous)
+    }
+
+    /** Memory read (0xA0) of [length] consecutive bytes from [start], at most [SsmProtocol.MAX_BLOCK_LENGTH]. */
+    fun readBlock(start: Int, length: Int): SsmRequest {
+        require(length in 1..SsmProtocol.MAX_BLOCK_LENGTH) { "block length out of range" }
+        require(start >= 0 && start + length - 1 <= SsmProtocol.MAX_ADDRESS) { "address out of 24-bit range" }
+        return SsmRequest.of(byteArrayOf(SsmProtocol.CMD_READ_BLOCK.toByte(), 0, (start ushr 16).toByte(), (start ushr 8).toByte(),
+            start.toByte(), (length - 1).toByte()), length)
     }
 }

@@ -30,7 +30,7 @@
 
 ## 安全・データの不変条件（全担当）
 
-- 読取専用: SSM 0xBF init と 0xA8 read のみ（`AllowlistedSsmTransport`）。書込み・リセット・FW 更新・任意フレーム・アドレス手入力・総当たりなし。OpenPort FW は `FieldVehicleLimits.FIRMWARE_PATTERN` のみ受理、pin16 11.0〜15.5 V 窓、USB 排他（1 リンク）、未知アダプター拒否。
+- 読取専用: SSM 0xBF init と 0xA8 read のみ（rc.4 から短い 0xA0 read も。[transport §3.2](../vehicle/s3-openport-transport.md)）（`AllowlistedSsmTransport`）。書込み・リセット・FW 更新・任意フレーム・アドレス手入力・総当たりなし。OpenPort FW は `FieldVehicleLimits.FIRMWARE_PATTERN` のみ受理、pin16 11.0〜15.5 V 窓、USB 排他（1 リンク）、未知アダプター拒否。
 - daily の開始: 所有者の一回限りの安全確認（永続・版付き）＋ 開始毎の自動検査（アダプター識別・FW・電圧・カタログ・項目束縛）。手動開始が基本。USB 自動開始は既定 OFF（受入まで）。再接続は回数上限付き（無限再接続なし）、上限で ECU を ERROR 停止（GNSS/IMU 記録は継続可、ECU 失敗と混同しない）。
 - 項目数・周期: `ProfileLimits`（ECU 20 項目上限）と K-line 容量見積の範囲。超過は黙って間引き/クランプせず理由付き拒否。初回試験の 1〜2 項目制限は fieldTest にのみ残す。
 - 実測/合成: OpenPort 経由のみ MEASURED。合成 SSM（`VehicleSourceMode.SYNTHETIC_SSM`）は SYNTHETIC ラベル。合成定義（同梱 fixture、自作）も synthetic 表示。欠測は値なし（ゼロ埋めしない）。

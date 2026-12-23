@@ -107,7 +107,8 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         io.github.zawa356.romlogger.core.vehicle.product.DirectoryDefinitionFiles(java.io.File(ctx.filesDir, "definitions")), SystemClock)
     private val access = DailyVehicleAccess(DailySafetyAcknowledgement(PrefsSafetyAckStore(prefs)), SystemClock) { UuidGenerator.newId() }
 
-    private val _ui = MutableStateFlow(VehicleUi(mode = storedMode(), debugMode = prefs.getBoolean(KEY_DEBUG, false), safetyAcknowledged = access.acknowledgement.isAcknowledged))
+    private val _ui = MutableStateFlow(VehicleUi(mode = storedMode(), debugMode = prefs.getBoolean(KEY_DEBUG, false),
+        fastReads = prefs.getBoolean(KEY_FAST_READS, false), safetyAcknowledged = access.acknowledgement.isAcknowledged))
     override val ui: StateFlow<VehicleUi> = _ui.asStateFlow()
 
     /** Adapter seen by the last [checkAdapter] (cleared on detach). */
@@ -326,6 +327,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                 reconnectDelaysMs = DailyVehicleLimits.RECONNECT_BACKOFF_MS,
                 maxTargetHz = limits.ecuHz.endInclusive,
                 slowParameters = DailyCatalogBridge.slowParameters,
+                fastReads = _ui.value.fastReads,
             ),
             provenance,
             rebindAfterInit = { init ->
@@ -360,7 +362,11 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                 val line = if (waiting && openPort() == null) "アダプター再接続待ち"
                 else if (waiting && st.status != SourceStatus.RUNNING && openPort()?.let { usb?.hasPermission(it) } == false) "USB の使用許可待ち"
                 else if (waiting && a!!.standingBy && st.status != SourceStatus.RUNNING) settingFailed + STANDBY_LINE else when (st.status) {
-                    SourceStatus.RUNNING -> "読取中" + (if (provenance == Provenance.SYNTHETIC) "（合成）" else "")
+                    SourceStatus.RUNNING -> "読取中" + when (st.detail) {
+                        SsmEcuSource.CONTINUOUS -> "・連続"
+                        SsmEcuSource.CONTINUOUS_GIVEN_UP -> "・連続は中止"
+                        else -> ""
+                    } + (if (provenance == Provenance.SYNTHETIC) "（合成）" else "")
                     SourceStatus.CONNECTING -> if ((a?.consecutiveReconnects ?: 0) > 0)
                         "再接続 ${a!!.consecutiveReconnects}/${DailyVehicleLimits.MAX_CONSECUTIVE_RECONNECTS}" else "接続中"
                     SourceStatus.UNAVAILABLE -> settingFailed + "再接続待ち（${a?.consecutiveReconnects ?: 0}/${DailyVehicleLimits.MAX_CONSECUTIVE_RECONNECTS}）"
@@ -543,6 +549,16 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
             graph.runSequencer.endMaintenance()
         }
         scope.launch { refreshUi() }
+    }
+
+    override fun setFastReads(enabled: Boolean) {
+        if (!graph.runSequencer.tryBeginMaintenance()) { message("記録中（開始・停止の処理中を含む）は切り替えられません"); return }
+        try {
+            prefs.edit().putBoolean(KEY_FAST_READS, enabled).apply()
+            _ui.update { it.copy(fastReads = enabled, message = null) }
+        } finally {
+            graph.runSequencer.endMaintenance()
+        }
     }
 
     override fun setDebugMode(enabled: Boolean) {
@@ -950,6 +966,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         const val PREFS = "daily_vehicle"
         const val KEY_MODE = "source_mode"
         const val KEY_DEBUG = "debug_mode"
+        const val KEY_FAST_READS = "fast_reads"
         const val KEY_ECU_SALT = "ecu_key_salt"
         const val RESUME_MESSAGE = "アダプターが外れました。すぐに再接続すると ECU の読取を再開します"
         const val STANDBY_LINE = "ECU 待機中（エンジン始動後に自動で読取）"

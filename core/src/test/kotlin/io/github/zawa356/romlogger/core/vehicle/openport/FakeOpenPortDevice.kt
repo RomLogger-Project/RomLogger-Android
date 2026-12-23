@@ -68,6 +68,10 @@ class FakeOpenPortDevice(
 
     private fun transmitMs(bytes: Int) = bytes * (10_000.0 / 4_800 + (timing[12]?.let { it * 0.5 } ?: 5.0))
 
+    /** When the next continuous answer of the ECU arrives, and the time between two of them. */
+    private var nextAnswerAt = 0L
+    var answerEveryMs = 50L
+
     /** bulkOut calls made after [unplug]. */
     var writesAfterUnplug = 0
         private set
@@ -103,6 +107,13 @@ class FakeOpenPortDevice(
 
     override fun bulkIn(buffer: ByteArray, timeoutMs: Int): Int {
         if (gone) return -1
+        if (out.isEmpty() && clock != null && ecu?.sendingContinuously == true && nextAnswerAt <= clock.now + timeoutMs) {
+            clock.now = maxOf(clock.now, nextAnswerAt)
+            nextAnswerAt += answerEveryMs
+            ecu.continuousEveryMs = 0
+            val buf = ByteArray(1024)
+            buf.copyOf(ecu.read(buf, 0)).toList().chunked(dataRecordChunk).forEach { record(3, 0x00, it.toByteArray()) }
+        }
         if (out.isEmpty()) {
             clock?.let { it.now += timeoutMs }
             return 0
@@ -179,6 +190,7 @@ class FakeOpenPortDevice(
             e.write(payload, 100)
             val buf = ByteArray(1024)
             val n = e.read(buf, 1)
+            nextAnswerAt = (clock?.now ?: 0) + answerEveryMs
             if (n > 0) buf.copyOf(n) else null
         }
         val aroInEcho = loopback && aroInsideEcho

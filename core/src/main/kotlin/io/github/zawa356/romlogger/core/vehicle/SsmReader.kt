@@ -9,6 +9,7 @@ import io.github.zawa356.romlogger.core.util.Clock
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmError
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmErrorKind
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmExchanger
+import io.github.zawa356.romlogger.core.vehicle.ssm.SsmFrame
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmInitResponse
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmOutcome
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmProtocol
@@ -65,10 +66,13 @@ data class SsmPollResult(
         RawObservation(ChannelKind.ECU, provenance, capturedAtMs, values, missing)
 }
 
+/** Items of one request; [block]: their addresses are consecutive and read with one 0xA0 request. */
+internal class SsmChunk(val items: List<SsmParameterAddress>, val block: Boolean = false)
+
 /** Validated, request-split polling plan. Create via [SsmReader.plan]. */
 class SsmPollPlan internal constructor(
     val parameters: List<SsmParameterAddress>,
-    internal val chunks: List<List<SsmParameterAddress>>,
+    internal val chunks: List<SsmChunk>,
 ) {
     val requestCount: Int get() = chunks.size
 }
@@ -104,25 +108,29 @@ class SsmReader(
         }
     }
 
-    /** Validates the guard and splits into requests without splitting a parameter. */
-    fun plan(parameters: List<SsmParameterAddress>): SsmPollPlan {
+    /**
+     * Validates the guard and splits into requests without splitting a parameter. With [blockReads],
+     * consecutive addresses are read as a block where that takes less time ([SsmBlockReads]).
+     */
+    fun plan(parameters: List<SsmParameterAddress>, blockReads: Boolean = false): SsmPollPlan {
         require(parameters.isNotEmpty()) { "no parameters" }
         require(parameters.size <= maxParameters) { "too many parameters: ${parameters.size} > $maxParameters" }
         require(parameters.map { it.parameterId }.toSet().size == parameters.size) { "duplicate parameterId" }
-        val chunks = mutableListOf<List<SsmParameterAddress>>()
+        val (blocks, single) = if (blockReads) SsmBlockReads.split(parameters) else emptyList<List<SsmParameterAddress>>() to parameters
+        val chunks = blocks.mapTo(mutableListOf()) { SsmChunk(it, block = true) }
         var current = mutableListOf<SsmParameterAddress>()
         var addrCount = 0
-        for (p in parameters) {
+        for (p in single) {
             require(p.byteLength <= maxAddressesPerRequest) { "parameter wider than one request" }
             if (addrCount + p.byteLength > maxAddressesPerRequest) {
-                chunks += current
+                chunks += SsmChunk(current)
                 current = mutableListOf()
                 addrCount = 0
             }
             current += p
             addrCount += p.byteLength
         }
-        if (current.isNotEmpty()) chunks += current
+        if (current.isNotEmpty()) chunks += SsmChunk(current)
         return SsmPollPlan(parameters.toList(), chunks)
     }
 
@@ -131,36 +139,92 @@ class SsmReader(
         val values = mutableListOf<ParamValue>()
         val missing = mutableListOf<MissingValue>()
         val errors = mutableListOf<SsmError>()
+        stopContinuous()?.let { e -> return result(capturedAt, plan.parameters, SsmOutcome.Failed(e)) }
         for (chunk in plan.chunks) {
-            val addresses = chunk.flatMap { it.addresses }
-            val bytes: ByteArray? = when (val ex = exchanger.exchange(SsmRequests.readAddresses(addresses), 1 + addresses.size)) {
-                is SsmOutcome.Failed -> { errors += ex.error; null }
-                is SsmOutcome.Ok -> when (val parsed = SsmResponses.parseRead(ex.value, addresses.size)) {
-                    is SsmOutcome.Failed -> { errors += parsed.error; null }
-                    is SsmOutcome.Ok -> parsed.value
-                }
-            }
-            if (bytes == null) {
-                val reason = if (errors.last().kind == SsmErrorKind.TIMEOUT ||
-                    errors.last().kind == SsmErrorKind.TRANSPORT
-                ) SsmMissingReasons.NO_RESPONSE else SsmMissingReasons.BAD_RESPONSE
-                chunk.forEach { missing += MissingValue(it.parameterId, reason) }
-                continue
-            }
-            var pos = 0
-            for (p in chunk) {
-                val raw = bytes.copyOfRange(pos, pos + p.byteLength)
-                pos += p.byteLength
-                val v = try { p.decode(raw) } catch (e: RuntimeException) { null }
-                if (v != null && v.isFinite()) values += ParamValue(p.parameterId, v)
-                else missing += MissingValue(p.parameterId, SsmMissingReasons.DECODE_FAILED)
-            }
+            val addresses = chunk.items.flatMap { it.addresses }
+            val request = if (chunk.block) SsmRequests.readBlock(addresses.first(), addresses.size) else SsmRequests.readAddresses(addresses)
+            val code = if (chunk.block) SsmProtocol.RESP_READ_BLOCK else SsmProtocol.RESP_READ_ADDRESSES
+            val r = result(capturedAt, chunk.items, bytesOf(exchanger.exchange(request, 1 + addresses.size), addresses.size, code))
+            values += r.values
+            missing += r.missing
+            errors += r.errors
         }
         return SsmPollResult(capturedAt, values, missing, errors)
+    }
+
+    private var continuous: List<SsmParameterAddress> = emptyList()
+
+    /** The ECU was asked for continuous answers and has not been stopped. */
+    val continuousRead: Boolean get() = exchanger.continuousLength != null
+
+    /** Asks the ECU to send [parameters] (one request) again and again, and returns the first answer. */
+    fun startContinuous(parameters: List<SsmParameterAddress>): SsmPollResult {
+        stopContinuous()?.let { return result(clock.nowMs(), parameters, SsmOutcome.Failed(it)) }
+        val addresses = parameters.flatMap { it.addresses }
+        continuous = parameters
+        val r = exchanger.exchange(SsmRequests.readAddresses(addresses, continuous = true), 1 + addresses.size)
+        return result(clock.nowMs(), parameters, bytesOf(r, addresses.size))
+    }
+
+    /** The next continuous answer. */
+    fun nextContinuous(): SsmPollResult {
+        val r = exchanger.next()
+        return result(clock.nowMs(), continuous, bytesOf(r, continuous.sumOf { it.byteLength }))
+    }
+
+    /**
+     * Ends continuous answers with a short single read, sent again when the ECU missed it (both sides
+     * share one wire). Null when the ECU is quiet, otherwise why it may still be sending.
+     */
+    fun stopContinuous(): SsmError? {
+        if (!continuousRead) return null
+        val addresses = continuous.flatMap { it.addresses }
+        // Another length than the continuous answers have, so that the two cannot be mixed up.
+        val stop = List(if (addresses.size == 1) 2 else 1) { addresses.first() }
+        var error: SsmError? = null
+        repeat(STOP_ATTEMPTS) {
+            when (val r = bytesOf(exchanger.exchange(SsmRequests.readAddresses(stop), 1 + stop.size), stop.size)) {
+                is SsmOutcome.Ok -> return null
+                is SsmOutcome.Failed -> {
+                    // Not a single answer until the deadline: whatever the reason, nothing is being sent.
+                    if (r.error.kind == SsmErrorKind.TIMEOUT) { exchanger.continuousEnded(); return null }
+                    error = r.error
+                }
+            }
+        }
+        return error
+    }
+
+    private fun bytesOf(r: SsmOutcome<SsmFrame>, count: Int, code: Int = SsmProtocol.RESP_READ_ADDRESSES): SsmOutcome<ByteArray> = when (r) {
+        is SsmOutcome.Failed -> r
+        is SsmOutcome.Ok -> SsmResponses.parseRead(r.value, count, code)
+    }
+
+    private fun result(capturedAtMs: Long, items: List<SsmParameterAddress>, read: SsmOutcome<ByteArray>): SsmPollResult {
+        val bytes = when (read) {
+            is SsmOutcome.Failed -> {
+                val reason = if (read.error.kind == SsmErrorKind.TIMEOUT || read.error.kind == SsmErrorKind.TRANSPORT)
+                    SsmMissingReasons.NO_RESPONSE else SsmMissingReasons.BAD_RESPONSE
+                return SsmPollResult(capturedAtMs, emptyList(), items.map { MissingValue(it.parameterId, reason) }, listOf(read.error))
+            }
+            is SsmOutcome.Ok -> read.value
+        }
+        val values = mutableListOf<ParamValue>()
+        val missing = mutableListOf<MissingValue>()
+        var pos = 0
+        for (p in items) {
+            val raw = bytes.copyOfRange(pos, pos + p.byteLength)
+            pos += p.byteLength
+            val v = try { p.decode(raw) } catch (e: RuntimeException) { null }
+            if (v != null && v.isFinite()) values += ParamValue(p.parameterId, v)
+            else missing += MissingValue(p.parameterId, SsmMissingReasons.DECODE_FAILED)
+        }
+        return SsmPollResult(capturedAtMs, values, missing, emptyList())
     }
 
     companion object {
         const val DEFAULT_MAX_PARAMETERS = 20
         const val MAX_PARAMETERS_HARD_LIMIT = 64
+        private const val STOP_ATTEMPTS = 3
     }
 }

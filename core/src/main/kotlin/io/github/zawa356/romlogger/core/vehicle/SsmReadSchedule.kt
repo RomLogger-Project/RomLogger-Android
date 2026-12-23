@@ -7,10 +7,7 @@ package io.github.zawa356.romlogger.core.vehicle
  * The very first cycle reads everything, so that no gauge waits for its turn.
  */
 class SsmReadSchedule(parameters: List<SsmParameterAddress>, slowIds: Set<String>) {
-    /** All parameters, in the requested order. */
-    val first: List<SsmParameterAddress> = parameters
-
-    /** Repeated after [first]. One entry when there is nothing to take turns with. */
+    /** Repeated in this order. One entry when there is nothing to take turns with. */
     val turns: List<List<SsmParameterAddress>> = run {
         val slow = parameters.filter { it.parameterId in slowIds }
         if (slow.isEmpty() || slow.size == parameters.size) listOf(parameters)

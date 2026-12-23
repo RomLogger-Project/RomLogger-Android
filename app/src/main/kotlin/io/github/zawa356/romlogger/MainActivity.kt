@@ -239,6 +239,7 @@ class MainActivity : ComponentActivity() {
                         onCheckAdapter = { vehicleAction("checkAdapter") { v.checkAdapter() } },
                         onAcknowledgeSafety = { vehicleAction("setSafetyAcknowledged") { v.setSafetyAcknowledged(true) } },
                         onSetSourceMode = { m -> vehicleAction("setSourceMode") { v.setSourceMode(m) } },
+                        onSetFastReads = { on -> vehicleAction("setFastReads") { v.setFastReads(on) } },
                         onSetDebugMode = { on -> vehicleAction("setDebugMode") { v.setDebugMode(on) } },
                     )
                 } ?: io.github.zawa356.romlogger.ui.VehicleCallbacks(),

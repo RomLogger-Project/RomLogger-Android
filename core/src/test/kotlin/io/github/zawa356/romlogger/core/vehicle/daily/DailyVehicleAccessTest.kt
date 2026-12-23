@@ -1,5 +1,7 @@
 package io.github.zawa356.romlogger.core.vehicle.daily
 
+import io.github.zawa356.romlogger.core.vehicle.ssm.SsmRequests
+import io.github.zawa356.romlogger.core.vehicle.SsmReader
 import io.github.zawa356.romlogger.core.acquisition.AcquisitionRequest
 import io.github.zawa356.romlogger.core.acquisition.SourceStatus
 import io.github.zawa356.romlogger.core.model.Provenance
@@ -424,6 +426,23 @@ class DailyVehicleAccessTest {
         val init = byteArrayOf(0x80.toByte(), 0x10, 0xF0.toByte(), 0x01, 0xBF.toByte(), 0x40)
         assertFailsWith<IOException> { t.write(init, 100) }
         assertEquals(before, d.lines.count { it.startsWith("att") })
+        t.close()
+    }
+
+    @Test fun afterARevocationOnlyTheReadsThatEndContinuousAnswersAreSent() {
+        val a = auth()
+        val d = vehicle()
+        val t = DailyVehicleTransportFactory(a, clock) { d }.open()
+        val reader = SsmReader(t, clock)
+        reader.startContinuous(listOf(TestParams.rpm))
+        reader.nextContinuous()
+        access.endRun()
+        assertFailsWith<IOException> { t.write(SsmRequests.init().toBytes(), 100) }
+        assertFailsWith<IOException> { t.write(SsmRequests.readAddresses(listOf(8), continuous = true).toBytes(), 100) }
+        assertEquals(null, reader.stopContinuous())
+        assertEquals(false, d.ecu!!.sendingContinuously)
+        repeat(2) { t.write(SsmRequests.readAddresses(listOf(8)).toBytes(), 100) }
+        assertFailsWith<IOException> { t.write(SsmRequests.readAddresses(listOf(8)).toBytes(), 100) }
         t.close()
     }
 

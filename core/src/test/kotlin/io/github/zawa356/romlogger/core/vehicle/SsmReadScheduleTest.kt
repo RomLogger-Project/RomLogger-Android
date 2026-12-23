@@ -17,7 +17,6 @@ class SsmReadScheduleTest {
 
     @Test fun slowValuesTakeTurnsAndFastOnesAreInEveryCycle() {
         val s = SsmReadSchedule(listOf(p("a"), p("X"), p("b"), p("Y")), setOf("X", "Y", "Z"))
-        assertEquals("aXbY", ids(s.first))
         assertEquals(listOf("aXb", "abY", "ab", "ab"), s.turns.map(::ids))
         assertEquals(listOf("XY"), SsmReadSchedule(listOf(p("X"), p("Y")), setOf("X", "Y")).turns.map(::ids), "only slow ones: no turns")
         assertEquals(listOf("ab"), SsmReadSchedule(listOf(p("a"), p("b")), setOf("X")).turns.map(::ids))

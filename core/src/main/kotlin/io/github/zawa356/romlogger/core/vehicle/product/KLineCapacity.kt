@@ -79,7 +79,7 @@ object KLineCapacity {
         var bytes = 0
         var ms = 0.0
         for (chunk in plan.chunks) {
-            val n = chunk.sumOf { it.byteLength }
+            val n = chunk.items.sumOf { it.byteLength }
             val req = KLineSetting.readRequestFrameBytes(n)
             val resp = KLineSetting.readResponseFrameBytes(n)
             bytes += req + resp
