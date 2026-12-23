@@ -174,9 +174,9 @@ fun AnalogGauge(display: WidgetDisplay, modifier: Modifier = Modifier, missing: 
                 fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false,
             )
             Text(display.unit, color = MeterColors.GaugeText, fontSize = 15.sp, maxLines = 1)
-            // Its place is kept, so that the value does not jump when a limit is crossed.
+            // Its place is always kept: the value does not jump, and gauges side by side are level.
             if (alerts(display)) AlertBadge(display)
-            else if (display.warnHigh != null || display.warnLow != null) AlertBadge(display, Modifier.alpha(0f).clearAndSetSemantics { })
+            else AlertBadge(display, Modifier.alpha(0f).clearAndSetSemantics { })
             ValueBadges(display, missing = missing)
         }
         Box(Modifier.size(dim)) {
