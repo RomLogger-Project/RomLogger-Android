@@ -98,6 +98,20 @@ class GzipUploadTest {
         assertAllStored(384)
     }
 
+    @Test fun aClientErrorWithoutTheAnnouncementEndsGzipWithoutAnExtraRequest() {
+        supportGzip()
+        f.addEcu(run, 384)
+        val engine = f.engine()
+        engine.runOnce()
+        server.gzipAnnounced = false
+        server.batchFaults += FakeAgentServer.Fault.Status(429)
+        assertEquals(SyncCycleResult.BACKING_OFF, engine.runOnce())
+        assertEquals(listOf(false, true), compressed()) // not resent at once
+        f.drain(engine)
+        assertEquals(listOf(false, true, false, false), compressed())
+        assertAllStored(384)
+    }
+
     @Test fun anAnnouncementCountsOnAClientErrorButNotOnAServerError() {
         for ((status, second) in listOf(429 to true, 503 to false)) SyncTestFixture().use { f ->
             f.server.gzipSupported = true; f.server.gzipAnnounced = true

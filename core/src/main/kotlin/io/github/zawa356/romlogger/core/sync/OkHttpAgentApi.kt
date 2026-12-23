@@ -52,7 +52,7 @@ class OkHttpAgentApi(
             WireJson.batch.encodeToString(WireProfileRevisionRequest.serializer(), req),
             WireProfileRevisionResponse.serializer())
 
-    /** The Server announced gzip request bodies and nothing since then spoke against it. */
+    /** Whether the last batch answer below 500 announced gzip request bodies. */
     @Volatile private var gzipAnnounced = false
     /** The Server could not read a gzip body: this connection stays uncompressed, whatever is announced. */
     @Volatile private var gzipRefused = false
@@ -70,7 +70,7 @@ class OkHttpAgentApi(
         val error = answer.result as? ApiResult.HttpError ?: return answer.result
         when {
             // An older Server or a relay answered, not one that knows gzip.
-            !answer.announced && error.httpStatus in GZIP_UNAWARE_REFUSALS -> gzipAnnounced = false
+            !answer.announced && error.httpStatus in GZIP_UNAWARE_REFUSALS -> Unit
             error.httpStatus == 415 || error.httpStatus == 400 && error.error?.error?.code == GZIP_UNREADABLE -> gzipRefused = true
             else -> return error
         }
@@ -84,8 +84,7 @@ class OkHttpAgentApi(
         val result = exchange("POST", listOf("telemetry", "batches"), SentOnce(body.toRequestBody(JSON_MEDIA)), "application/json",
             client, contentEncoding = if (gzip) "gzip" else null) { resp ->
             announced = announcesGzip(resp.headers("Accept-Encoding"))
-            // Only a success can take the announcement back; a 5xx changes nothing either way (§4.6).
-            if (resp.isSuccessful || announced && resp.code < 500) gzipAnnounced = announced
+            if (resp.code < 500) gzipAnnounced = announced // a 5xx says nothing about gzip (§4.6)
             handle(resp, WireBatchResponse.serializer())
         }
         return BatchAnswer(result, announced)
