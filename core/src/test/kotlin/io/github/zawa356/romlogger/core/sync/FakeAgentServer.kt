@@ -17,6 +17,8 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.SocketPolicy
+import okio.GzipSource
+import okio.buffer
 import java.util.UUID
 
 /**
@@ -61,6 +63,11 @@ class FakeAgentServer(
     val segments = HashMap<String, Pair<String, String?>>()
     /** When false, behave like a pre-#68 Server (b9f97cd): sensor_kind/device_sensor are schema errors. */
     var sensorsSupported = true
+    /** Reads gzip batches (#62) / says so on batch answers. Both false = a Server from before gzip. */
+    var gzipSupported = false
+    var gzipAnnounced = false
+    /** Every batch request: compressed?, bytes on the wire. */
+    val batchWire = ArrayList<Pair<Boolean, Long>>()
     val batchBodies = LinkedHashMap<String, String>()
     val requests = ArrayList<Pair<String, JsonObject?>>() // path -> parsed body
     /** Every Authorization header received, in order (also for rejected requests). */
@@ -79,7 +86,11 @@ class FakeAgentServer(
 
     init {
         server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse = synchronized(this@FakeAgentServer) { handle(request) }
+            override fun dispatch(request: RecordedRequest): MockResponse = synchronized(this@FakeAgentServer) {
+                handle(request).also {
+                    if (gzipAnnounced && request.path!!.endsWith("/telemetry/batches")) it.setHeader("Accept-Encoding", "gzip")
+                }
+            }
         }
         server.start()
     }
@@ -93,8 +104,10 @@ class FakeAgentServer(
     private fun handle(req: RecordedRequest): MockResponse {
         val path = req.requestUrl?.encodedPath ?: ""
         val isBatch = path == "$API_PREFIX/telemetry/batches"
-        val bodyBytes = req.body.size
-        val bodyText = req.body.readUtf8()
+        val gzip = isBatch && req.getHeader("Content-Encoding") == "gzip"
+        if (isBatch) batchWire += gzip to req.body.size
+        val bodyText = if (gzip && gzipSupported) GzipSource(req.body).buffer().readUtf8() else req.body.readUtf8()
+        val bodyBytes = bodyText.toByteArray().size
         val parsed = try { Json.parseToJsonElement(bodyText) as? JsonObject } catch (e: Exception) { null }
         requests += path to parsed
         if (path.startsWith("$API_PREFIX/capability-snapshots/")) capabilityRequests++
@@ -111,6 +124,7 @@ class FakeAgentServer(
 
         if (req.getHeader("Authorization") != "Bearer $token") return error(401, "UNAUTHORIZED", "Invalid device credentials")
         if (req.getHeader("Content-Type")?.startsWith("application/json") != true) return error(415, "MEDIA", "json required")
+        if (gzip && !gzipSupported) return json(400, """{"detail":"There was an error parsing the body"}""") // as before #148
         if (isBatch && bodyBytes > maxBatchBytes) return error(413, "PAYLOAD_TOO_LARGE", "Maximum batch body size exceeded")
         if (parsed == null) return error(422, "INVALID_REQUEST", "bad json")
         if (parsed["protocol_version"] != JsonPrimitive(1)) return error(426, "UNSUPPORTED_PROTOCOL_VERSION", "v")
