@@ -56,7 +56,7 @@ class SsmFrameTest {
 
     @Test
     fun requestFrameRefusesNonAllowlistedCommands() {
-        for (cmd in listOf(0xB0, 0xB8, 0xA0, 0x00, 0xFF, 0xE8)) {
+        for (cmd in listOf(0xB0, 0xB8, 0x00, 0xFF, 0xE8)) {
             assertFailsWith<IllegalArgumentException> { SsmFrame.request(bytes(cmd, 0x00)) }
         }
     }

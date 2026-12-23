@@ -116,7 +116,7 @@ class DefinitionCatalogStore(
             return Validated.Bad("SSM の項目が定義にありません")
         }
         val catalog = DefinitionProductCatalog.build(def, label, importedAtMs, synthetic)
-        if (catalog.summary.mappedParameters == 0) return Validated.Bad("標準 ECU 項目に対応する項目が定義にありません")
+        if (catalog.summary.mappedParameters == 0) return Validated.Bad("読み取れる ECU 項目が定義にありません")
         return Validated.Ok(catalog)
     }
 

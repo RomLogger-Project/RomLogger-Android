@@ -1,5 +1,7 @@
 package io.github.zawa356.romlogger.core.capability
 
+import io.github.zawa356.romlogger.core.model.ChannelKind
+import io.github.zawa356.romlogger.core.model.ParameterDef
 import io.github.zawa356.romlogger.core.model.StandardParameters
 import io.github.zawa356.romlogger.core.vehicle.EcuParameterSupport
 import io.github.zawa356.romlogger.core.vehicle.product.CatalogItemKind
@@ -76,7 +78,9 @@ class EcuCapabilityObserver {
             it.ecuKey == ecuKey && it.definitionFingerprint == definitionFingerprint && it.synthetic == synthetic
         }
         val verified = if (synthetic) emptySet() else verifiedBefore + same?.verified.orEmpty()
-        seen = Observation(runKey, definitionFingerprint, ecuKey, init, synthetic, verified)
+        // The transmission is asked only when one of its items is measured: what it said stays known for this vehicle.
+        val known = init.transmission ?: same?.init?.transmission
+        seen = Observation(runKey, definitionFingerprint, ecuKey, init.withTransmission(known), synthetic, verified)
     }
 
     /** A value of [parameterId] was read and decoded from the ECU identified last. */
@@ -91,14 +95,21 @@ class EcuCapabilityObserver {
 }
 
 object CapabilityViews {
-    /** Every product ECU item of [catalog], compared with [ecu] when one was seen. */
+    /** The Server refuses a whole snapshot with more. */
+    private const val MAX_PARAMETERS = 1_000
+
+    /**
+     * The ECU items of [catalog], compared with [ecu] when one was seen. Besides the 12 standard items
+     * only what the seen ECU can deliver: the definition covers every model, not this vehicle.
+     */
     fun of(catalog: ProductCatalog, ecu: EcuCapabilityObserver.Observation?): CapabilityView {
-        val items = catalog.items()
+        val deliverable = ecu?.let { o -> catalog.items(o.init).filter { it.available }.map { it.parameterId }.toSet() }.orEmpty()
+        val items = catalog.items().filter { StandardParameters.byId(it.parameterId) != null || it.parameterId in deliverable }
         val selectable = items.filter { it.available || it.kind == CatalogItemKind.ECU_SPECIFIC }.map { it.parameterId }
         val statuses = ecu?.let { catalog.bind(selectable, it.init).statuses }
         val note = if (catalog.summary.synthetic || ecu?.synthetic == true) " (synthetic, not a real vehicle)" else ""
-        val parameters = items.mapNotNull { item ->
-            val std = StandardParameters.byId(item.parameterId) ?: return@mapNotNull null
+        val parameters = items.map { item ->
+            val std = StandardParameters.byId(item.parameterId) ?: ParameterDef(item.parameterId, item.name, item.unit, ChannelKind.ECU)
             val (availability, evidence) = when {
                 item.parameterId !in selectable -> CapabilityAvailability.UNSUPPORTED to when (item.unsupported) {
                     UnsupportedReason.AMBIGUOUS -> "definition is ambiguous for this item"
@@ -118,6 +129,6 @@ object CapabilityViews {
             }
             CapabilityParameter(std.parameterId, std.name, std.unit, availability, evidence + note)
         }
-        return CapabilityView(catalog.summary.fingerprint, ecu?.identity, parameters)
+        return CapabilityView(catalog.summary.fingerprint, ecu?.identity, parameters.take(MAX_PARAMETERS))
     }
 }

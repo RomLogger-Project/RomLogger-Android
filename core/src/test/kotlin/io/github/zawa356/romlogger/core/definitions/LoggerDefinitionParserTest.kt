@@ -18,7 +18,7 @@ class LoggerDefinitionParserTest {
         val d = LoggerDefinitionParser().parse(fixture.inputStream())
         assertEquals("synthetic-0.1", d.version)
         assertEquals(listOf("SSM", "OBD"), d.protocols.map { it.id })
-        assertEquals(4, d.protocols[0].parameterCount)
+        assertEquals(5, d.protocols[0].parameterCount, "four parameters and one switch")
         assertEquals(LoggerDefinitionParser.sha256Hex(fixture), d.fingerprint)
         assertEquals(64, d.fingerprint.length)
 
@@ -48,7 +48,7 @@ class LoggerDefinitionParserTest {
 
         // Same ID in another protocol is a different parameter.
         assertEquals("OBD Test Speed", d.find("OBD", "T1")!!.name)
-        assertNull(d.find("SSM", "S1"), "switches are not parameters")
+        assertEquals(DefinedParameterKind.SWITCH, d.find("SSM", "S1")!!.kind)
 
         val cat = d.catalog("SSM")
         assertEquals("rpm", cat.find("T1")!!.unit)
@@ -219,7 +219,7 @@ class LoggerDefinitionParserTest {
             LoggerDefinitionParser(DefinitionLimits(maxParameters = 3)).parse(fixture.inputStream())
         }
         assertFailsWith<DefinitionParseException> { parse("") }
-        assertNotNull(LoggerDefinitionParser(DefinitionLimits(maxParameters = 5)).parse(fixture.inputStream()))
+        assertNotNull(LoggerDefinitionParser(DefinitionLimits(maxParameters = 6)).parse(fixture.inputStream()))
     }
 
     @Test fun rejectsMalformedStructureAndSkipsUnreadableEntries() {

@@ -59,7 +59,8 @@ fun RomLoggerRoot(
             RomLoggerScreen.DIAGNOSTICS -> {
                 BackHandler { screen = RomLoggerScreen.METER }
                 val d by diagnostics.collectAsStateWithLifecycle()
-                DiagnosticsScreen(d, onBack = { screen = RomLoggerScreen.METER }, onShare = callbacks.onShareDiagnostics)
+                DiagnosticsScreen(d, onBack = { screen = RomLoggerScreen.METER }, onShare = callbacks.onShareDiagnostics,
+                    header = headerItems(meter))
             }
             RomLoggerScreen.SETTINGS -> {
                 BackHandler { screen = RomLoggerScreen.METER }

@@ -1,5 +1,6 @@
 package io.github.zawa356.romlogger.core.config.profile
 
+import io.github.zawa356.romlogger.core.acquisition.AcquisitionRequest
 import io.github.zawa356.romlogger.core.definitions.LoggerDefinitionParser
 import io.github.zawa356.romlogger.core.model.ChannelKind
 import io.github.zawa356.romlogger.core.model.StandardParameters
@@ -56,21 +57,26 @@ class MeasurementProfileTest {
     }
 
     @Test fun kLineParameterLimit() {
-        val tooMany = base.copy(ecuParameters = (1..21).map { "p$it" })
+        val tooMany = base.copy(ecuParameters = (1..65).map { "p$it" })
         val catalogAll = object : io.github.zawa356.romlogger.core.definitions.ParameterCatalog {
             override fun find(parameterId: String) =
                 io.github.zawa356.romlogger.core.model.ParameterDef(parameterId, parameterId, "", ChannelKind.ECU)
         }
         val v = MeasurementProfileValidator(catalogAll)
         assertEquals(listOf(MeasurementProfileValidator.TOO_MANY_ECU_PARAMETERS), v.validate(tooMany).codes())
-        assertTrue(v.validate(tooMany.copy(ecuParameters = tooMany.ecuParameters.take(20))).isValid)
+        assertTrue(v.validate(tooMany.copy(ecuParameters = tooMany.ecuParameters.take(64))).isValid)
+    }
+
+    @Test fun noFixedEcuRateIsValid() {
+        assertTrue(validator.validate(base.copy(ecuTargetHz = AcquisitionRequest.FASTEST)).isValid)
+        assertFalse(validator.validate(base.copy(ecuTargetHz = 0.05)).isValid)
     }
 
     @Test fun disabledChannelRatesAreNotRangeChecked() {
         val p = base.copy(imuEnabled = false, imuHz = 500.0, gnssEnabled = false, gnssHz = 50.0)
         assertTrue(validator.validate(p).isValid)
         assertFalse(validator.validate(p.copy(imuHz = Double.NaN)).isValid)
-        val empty = p.copy(ecuParameters = emptyList(), ecuTargetHz = 0.0)
+        val empty = p.copy(ecuParameters = emptyList(), ecuTargetHz = -1.0)
         assertEquals(listOf(MeasurementProfileValidator.EMPTY_PROFILE, MeasurementProfileValidator.RATE_OUT_OF_RANGE).sorted(),
             validator.validate(empty).codes().sorted())
     }

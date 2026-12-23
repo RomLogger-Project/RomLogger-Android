@@ -284,7 +284,7 @@ fun UsbAttachState.label(): String? = when (this) {
     UsbAttachState.NONE -> null
     UsbAttachState.PERMISSION_PENDING -> "USB許可待ち"
     UsbAttachState.PERMISSION_DENIED -> "USB許可なし"
-    UsbAttachState.ATTACHED_UNSUPPORTED -> "USB接続（通信未対応）"
+    UsbAttachState.ATTACHED_UNSUPPORTED -> "USB接続"
 }
 
 /**

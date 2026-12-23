@@ -40,12 +40,16 @@ private fun rawRequest(vararg data: Int): ByteArray {
 @OptIn(ExperimentalCoroutinesApi::class)
 class VehicleAdapterTest {
     @Test
-    fun allowlistPassesInitAndSingleRead() {
+    fun allowlistPassesInitAndReads() {
         val fake = FakeVehicleTransport()
         val t = AllowlistedSsmTransport(fake)
         t.write(SsmRequests.init().toBytes(), 100)
         t.write(SsmRequests.readAddresses(listOf(0x8, 0x9)).toBytes(), 100)
-        assertEquals(2, fake.requests.size)
+        t.write(SsmRequests.readAddresses(listOf(0x8, 0x9), continuous = true).toBytes(), 100)
+        t.write(SsmRequests.readBlock(0x8, SsmProtocol.MAX_BLOCK_LENGTH).toBytes(), 100)
+        assertEquals(4, fake.requests.size)
+        assertFailsWith<IllegalArgumentException> { SsmRequests.readBlock(0x8, SsmProtocol.MAX_BLOCK_LENGTH + 1) }
+        assertFailsWith<IllegalArgumentException> { SsmRequests.readBlock(SsmProtocol.MAX_ADDRESS, 2) }
     }
 
     @Test
@@ -55,8 +59,10 @@ class VehicleAdapterTest {
         val refused = listOf(
             rawRequest(0xB8, 0x00, 0x00, 0x08, 0x01), // single address write
             rawRequest(0xB0, 0x00, 0x00, 0x08, 0x01), // block write
-            rawRequest(0xA0, 0x00, 0x00, 0x00, 0x08, 0x01), // block read (not allowlisted)
-            rawRequest(0xA8, 0x01, 0x00, 0x00, 0x08), // continuous-response read mode
+            rawRequest(0xA0, 0x00, 0x00, 0x00, 0x08, 0x20), // block read of 33 bytes
+            rawRequest(0xA0, 0x01, 0x00, 0x00, 0x08, 0x01), // block read, unknown mode
+            rawRequest(0xA0, 0x00, 0x00, 0x00, 0x08), // block read without a length
+            rawRequest(0xA8, 0x02, 0x00, 0x00, 0x08), // unknown read mode
             rawRequest(0xA8, 0x00, 0x00, 0x00), // truncated address
             rawRequest(0xBF, 0x00), // init with extra data
             rawRequest(0xBF, 0xB8, 0x00, 0x00, 0x08, 0x01), // init carrying a write-like payload

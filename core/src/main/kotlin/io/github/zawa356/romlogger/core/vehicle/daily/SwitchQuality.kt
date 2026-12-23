@@ -19,6 +19,8 @@ data class LinkQuality(
 
 /** Rates and failed reads of one ECU link (S13). [onObservation] is cheap: called on the polling thread. */
 class EcuLinkQualityMeter(private val requestedHz: Double, private val nanoTime: () -> Long = System::nanoTime) {
+    init { require(requestedHz > 0) { "without a fixed rate pass the expected one (KLineCapacity.expectedHz)" } }
+
     private class Cycle(val atNs: Long, val values: Int, val failed: Int)
 
     private val cycles = ArrayDeque<Cycle>()

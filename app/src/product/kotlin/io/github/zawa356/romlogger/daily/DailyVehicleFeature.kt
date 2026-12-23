@@ -17,6 +17,8 @@ import io.github.zawa356.romlogger.core.acquisition.SourceStatus
 import io.github.zawa356.romlogger.core.capability.CapabilityView
 import io.github.zawa356.romlogger.core.capability.CapabilityViews
 import io.github.zawa356.romlogger.core.capability.EcuCapabilityObserver
+import io.github.zawa356.romlogger.core.config.SelectedItems
+import io.github.zawa356.romlogger.core.config.profile.BuiltInProfiles
 import io.github.zawa356.romlogger.core.config.profile.ProfileLimits
 import io.github.zawa356.romlogger.core.definitions.LoggerDefinitionParser
 import io.github.zawa356.romlogger.core.definitions.ParameterCatalog
@@ -48,13 +50,15 @@ import io.github.zawa356.romlogger.core.vehicle.daily.DailyVehicleTransportFacto
 import io.github.zawa356.romlogger.core.vehicle.daily.EcuLinkQualityMeter
 import io.github.zawa356.romlogger.core.vehicle.daily.EcuLinkReadiness
 import io.github.zawa356.romlogger.core.vehicle.daily.EcuReadinessReasons
+import io.github.zawa356.romlogger.core.vehicle.daily.IdentifiedAdapter
 import io.github.zawa356.romlogger.core.vehicle.daily.SwitchEvidence
 import io.github.zawa356.romlogger.core.vehicle.daily.SwitchRestoreRule
 import io.github.zawa356.romlogger.core.vehicle.daily.SwitchTicket
-import io.github.zawa356.romlogger.core.vehicle.field.FieldVehicleLimits
+import io.github.zawa356.romlogger.core.vehicle.daily.adapterStartBlocker
 import io.github.zawa356.romlogger.core.vehicle.EcuLinkFailure
 import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortSession
 import io.github.zawa356.romlogger.core.vehicle.product.CatalogItemKind
+import io.github.zawa356.romlogger.core.vehicle.product.GaugeHint
 import io.github.zawa356.romlogger.core.vehicle.product.ImportResult
 import io.github.zawa356.romlogger.core.vehicle.product.ProductCatalog
 import io.github.zawa356.romlogger.core.vehicle.product.ServerDefinitionHost
@@ -106,13 +110,13 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         io.github.zawa356.romlogger.core.vehicle.product.DirectoryDefinitionFiles(java.io.File(ctx.filesDir, "definitions")), SystemClock)
     private val access = DailyVehicleAccess(DailySafetyAcknowledgement(PrefsSafetyAckStore(prefs)), SystemClock) { UuidGenerator.newId() }
 
-    private val _ui = MutableStateFlow(VehicleUi(mode = storedMode(), debugMode = prefs.getBoolean(KEY_DEBUG, false), safetyAcknowledged = access.acknowledgement.isAcknowledged))
+    private val _ui = MutableStateFlow(VehicleUi(mode = storedMode(), debugMode = prefs.getBoolean(KEY_DEBUG, false),
+        fastReads = prefs.getBoolean(KEY_FAST_READS, true), safetyAcknowledged = access.acknowledgement.isAcknowledged))
     override val ui: StateFlow<VehicleUi> = _ui.asStateFlow()
 
     /** Adapter seen by the last [checkAdapter] (cleared on detach). */
-    @Volatile private var checkedDevice: String? = null
-    @Volatile private var checkedFirmware: String? = null
-    @Volatile private var checkedMillivolts: Int? = null
+    /** From the manual check or the newest open of a run; null after a detach. Under [linkLock]. */
+    @Volatile private var identified: IdentifiedAdapter? = null
 
     /** S8 diagnostics: one adapter result; counts only while the device [deviceName] is still attached. */
     private class AdapterResult(val deviceName: String, val issue: DiagIssue?)
@@ -162,12 +166,12 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     }
 
     private inner class Link(val ssm: SsmEcuSource, val factory: DailyVehicleTransportFactory?, val auth: DailyRunAuthorization?,
-        val adapterOpen: AdapterOpenResult, targetHz: Double) {
+        val adapterOpen: AdapterOpenResult, expectedHz: Double) {
         @Volatile var stopped = false
         /** Review P1-1: first ECU value of this link (after open, init and post-init rebind/capacity). */
         val readiness = EcuLinkReadiness()
         /** S13: measured rate and failed reads, compared across a remote switch. */
-        val meter = EcuLinkQualityMeter(targetHz)
+        val meter = EcuLinkQualityMeter(expectedHz)
 
         /** S10: automatic run whose source will still retry by itself in state [st]. */
         fun keepsWaiting(st: SourceState): Boolean =
@@ -221,6 +225,12 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
 
     override fun catalog(): ParameterCatalog? = activeCatalog()?.vocabulary()
 
+    override fun gauge(parameterId: String): GaugeHint? = activeCatalog()?.gauge(parameterId)
+
+    override fun expectedHz(ecuIds: List<String>): Double? =
+        if (ecuIds.isEmpty()) null
+        else activeCatalog()?.let { DailyCatalogBridge.fastestHz(it.bind(ecuIds, null), ecuIds, continuous = _ui.value.fastReads) }
+
     override fun definitionFingerprint(): String? = activeCatalog()?.summary?.fingerprint
 
     /** S13: links of the last remote switch: read before it, opened by it, opened to go back. */
@@ -249,7 +259,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         if (ids.isEmpty() || ids.size != ecuIds.size) refuse("ECU 項目の指定が不正です")
         val limits = ProfileLimits()
         if (ids.size > limits.maxEcuParameters) refuse("ECU 項目が多すぎます（${ids.size} > ${limits.maxEcuParameters}）")
-        if (!targetHz.isFinite() || targetHz !in limits.ecuHz) refuse("取得周期 $targetHz Hz は使えません")
+        if (targetHz != AcquisitionRequest.FASTEST && targetHz !in limits.ecuHz) refuse("取得周期 $targetHz Hz は使えません")
         val vocab = cat.vocabulary()
         val items = cat.items().associateBy { it.parameterId }
         val notInCatalog = ids.filter { vocab.find(it) == null }
@@ -303,12 +313,16 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                 // S8: only notes how the open ended (diagnostics); result and exceptions are unchanged.
                 factory = VehicleTransportFactory {
                     try {
-                        opf.open().also { adapterOpen.last = AdapterResult(openedName, null) }
+                        opf.open().also {
+                            adapterOpen.last = AdapterResult(openedName, null)
+                            onAdapterIdentified(opf.identified(openedName))
+                        }
                     } catch (e: Exception) {
                         // S10: waiting for a detached adapter says nothing about the adapter.
                         if (openPort() != null) {
                             adapterIssueOfOpenFailure(e is VehicleSafetyRefusedException, opf.lastFailedStep, opf.lastFirmware)
                                 ?.let { adapterOpen.last = AdapterResult(openedName, it) }
+                            onAdapterIdentified(opf.identified(openedName))
                         }
                         throw e
                     }
@@ -324,11 +338,14 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
             SsmEcuSourceConfig(
                 reconnectDelaysMs = DailyVehicleLimits.RECONNECT_BACKOFF_MS,
                 maxTargetHz = limits.ecuHz.endInclusive,
+                slowParameters = DailyCatalogBridge.slowParameters,
+                fastReads = _ui.value.fastReads,
             ),
             provenance,
             rebindAfterInit = { init ->
                 onEcuIdentified(init.romIdHex())
                 observeEcu(init, cat.summary.fingerprint, provenance)
+                if (provenance == Provenance.MEASURED) rememberDeliverable(cat, init)
                 val b = cat.bind(ids, init).also { onRebound(it) }
                 // Review P1-1: re-check K-Line capacity with the ECU-specific items now bound.
                 // Over capacity -> the source stops with this reason (no silent rate shortfall).
@@ -339,7 +356,9 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                 b.addresses
             },
             reconnectDelay = openPortFactory?.takeIf { auth?.automatic == true }?.let { f -> f::nextReconnectDelayMs })
-        val link = Link(ssm, openPortFactory, auth, adapterOpen, targetHz)
+        // Without a fixed rate a switch is judged against single reads, which is what a link that cannot do better falls back to.
+        val expectedHz = DailyCatalogBridge.expectedHz(pre, ids, targetHz)
+        val link = Link(ssm, openPortFactory, auth, adapterOpen, expectedHz)
         if (restore) restored = link
         else { beforeSwitch = if (remoteSwitch) current else null; switched = link.takeIf { remoteSwitch }; restored = null }
         val tapped = LinkSource(link) { o -> onObservation(o) }
@@ -356,7 +375,12 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                 val line = if (waiting && openPort() == null) "アダプター再接続待ち"
                 else if (waiting && st.status != SourceStatus.RUNNING && openPort()?.let { usb?.hasPermission(it) } == false) "USB の使用許可待ち"
                 else if (waiting && a!!.standingBy && st.status != SourceStatus.RUNNING) settingFailed + STANDBY_LINE else when (st.status) {
-                    SourceStatus.RUNNING -> "読取中" + (if (provenance == Provenance.SYNTHETIC) "（合成）" else "")
+                    SourceStatus.RUNNING -> "読取中" + when (st.detail) {
+                        SsmEcuSource.CONTINUOUS -> "・連続"
+                        SsmEcuSource.CONTINUOUS_GIVEN_UP -> "・連続は中止"
+                        SsmEcuSource.SINGLE_READS -> "・1回ずつ"
+                        else -> ""
+                    } + (if (provenance == Provenance.SYNTHETIC) "（合成）" else "")
                     SourceStatus.CONNECTING -> if ((a?.consecutiveReconnects ?: 0) > 0)
                         "再接続 ${a!!.consecutiveReconnects}/${DailyVehicleLimits.MAX_CONSECUTIVE_RECONNECTS}" else "接続中"
                     SourceStatus.UNAVAILABLE -> settingFailed + "再接続待ち（${a?.consecutiveReconnects ?: 0}/${DailyVehicleLimits.MAX_CONSECUTIVE_RECONNECTS}）"
@@ -488,31 +512,22 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                 try {
                     val id = s.identify()
                     issue = adapterIssueOfIdentity(id.firmware, id.batteryMillivolts)
-                    checkedDevice = dev.deviceName
-                    checkedFirmware = id.firmware
-                    checkedMillivolts = id.batteryMillivolts
-                    val fwOk = FieldVehicleLimits.isAcceptedFirmware(id.firmware)
-                    val vOk = FieldVehicleLimits.isVehicleVoltage(id.batteryMillivolts)
-                    ok = fwOk && vOk
-                    "OpenPort 2.0 / ${id.firmware.substringAfter(':').trim()} / " +
-                        (id.batteryMillivolts?.let { "%.1f V".format(it / 1000.0) } ?: "電圧読取不可") +
-                        when {
-                            !fwOk -> "（対応外のファームウェア）"
-                            !vOk -> "（車両電圧 11.0〜15.5 V の範囲外）"
-                            else -> ""
-                        }
+                    val a = IdentifiedAdapter(dev.deviceName, id.firmware, id.batteryMillivolts)
+                    identified = a
+                    ok = a.ok
+                    a.line
                 } finally {
                     s.close()
                 }
             } catch (e: Exception) {
-                checkedDevice = null; checkedFirmware = null; checkedMillivolts = null
+                identified = null
                 if (issue == null) issue = DiagIssue.ADAPTER_IDENTIFY_FAILED // identified, but closing it failed
                 "識別に失敗しました（${e.javaClass.simpleName}）"
             }
             if (openPort()?.deviceName != dev.deviceName) {
                 // S8 (#66): detached during the check; its result must not replace the detach.
                 _ui.update { it.copy(busy = false) }
-                clearAdapter("アダプターが外されました")
+                clearAdapter(ADAPTER_DETACHED)
                 return
             }
             checkedAdapter = AdapterResult(dev.deviceName, issue)
@@ -541,6 +556,17 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         scope.launch { refreshUi() }
     }
 
+    override fun setFastReads(enabled: Boolean) {
+        if (!graph.runSequencer.tryBeginMaintenance()) { message("記録中（開始・停止の処理中を含む）は切り替えられません"); return }
+        try {
+            prefs.edit().putBoolean(KEY_FAST_READS, enabled).apply()
+            _ui.update { it.copy(fastReads = enabled, message = null) }
+        } finally {
+            graph.runSequencer.endMaintenance()
+        }
+        scope.launch { refreshUi() }
+    }
+
     override fun setDebugMode(enabled: Boolean) {
         if (!graph.runSequencer.tryBeginMaintenance()) { message("記録中（開始・停止の処理中を含む）は切り替えられません"); return }
         try {
@@ -554,6 +580,22 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         scope.launch { refreshUi(); serverDefinition.localDefinitionChanged() }
     }
 
+    /** A run identified the adapter itself: the settings show that instead of "unplugged" or an old check. */
+    private fun onAdapterIdentified(adapter: IdentifiedAdapter?) {
+        if (adapter == null) return
+        synchronized(linkLock) {
+            if (openPort()?.deviceName != adapter.deviceName) return // unplugged again meanwhile
+            identified = adapter
+            _ui.update { it.copy(adapterLine = adapter.line, adapterOk = adapter.ok) }
+        }
+        scope.launch { refreshUi() }
+    }
+
+    override fun onUsbAttached() {
+        _ui.update { if (it.adapterLine == ADAPTER_DETACHED) it.copy(adapterLine = ADAPTER_ATTACHED) else it }
+        scope.launch { refreshUi() }
+    }
+
     override fun onUsbDetached() {
         // S10: a USB-started run is kept for the detach grace time (UsbAutoStartController ends it after
         // that), so its ECU link must be able to come back with the adapter. Other runs: final, as before.
@@ -562,11 +604,10 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         val resumes = keep && current?.let { l ->
             !l.stopped && l.auth?.mayReconnect == true && !SsmEcuSource.isFinal(l.ssm.state.value)
         } == true
-        checkedDevice = null; checkedFirmware = null; checkedMillivolts = null
         // Same lock as endRunState, which hands the open result of the run over to checkedAdapter.
-        synchronized(linkLock) { checkedAdapter = null; current?.adapterOpen?.last = null }
+        synchronized(linkLock) { identified = null; checkedAdapter = null; current?.adapterOpen?.last = null }
         _ui.update {
-            it.copy(adapterLine = "アダプターが外されました", adapterOk = false,
+            it.copy(adapterLine = ADAPTER_DETACHED, adapterOk = false,
                 message = if (current != null && _ui.value.mode == VehicleSourceMode.OPENPORT)
                     if (resumes) RESUME_MESSAGE
                     else "アダプターが外されたため ECU の読取を停止しました"
@@ -760,7 +801,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     }
 
     private fun clearAdapter(line: String) {
-        checkedDevice = null; checkedFirmware = null; checkedMillivolts = null
+        identified = null
         checkedAdapter = null
         _ui.update { it.copy(adapterLine = line, adapterOk = false) }
         scope.launch { refreshUi() }
@@ -789,6 +830,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
             when (st.support) {
                 EcuParameterSupport.NOT_SUPPORTED -> runtimeSupport[id] = ParamSupportUi.NOT_SUPPORTED_BY_ECU
                 EcuParameterSupport.DEFINITION_MISMATCH -> runtimeSupport[id] = ParamSupportUi.ECU_ID_MISMATCH
+                EcuParameterSupport.COMMUNICATION_ERROR -> runtimeSupport[id] = ParamSupportUi.COMMUNICATION_FAILED
                 else -> {}
             }
         }
@@ -809,7 +851,10 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         }
         for (m in o.missing) {
             if (runtimeSupport[m.parameterId] == ParamSupportUi.VERIFIED) continue
-            if (m.reason == SsmMissingReasons.NO_RESPONSE || m.reason == SsmMissingReasons.BAD_RESPONSE) {
+            if (m.reason == SsmMissingReasons.DECODE_FAILED && o.provenance == Provenance.MEASURED) {
+                if (runtimeSupport.put(m.parameterId, ParamSupportUi.NO_USABLE_VALUE) != ParamSupportUi.NO_USABLE_VALUE) changed = true
+            }
+            if (m.reason == SsmMissingReasons.TCU_NO_RESPONSE || m.reason == SsmMissingReasons.NO_RESPONSE || m.reason == SsmMissingReasons.BAD_RESPONSE) {
                 if (runtimeSupport.put(m.parameterId, ParamSupportUi.COMMUNICATION_FAILED) != ParamSupportUi.COMMUNICATION_FAILED) changed = true
             }
         }
@@ -844,6 +889,16 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         capabilities.onEcuIdentified(key, init, definitionFingerprint, provenance == Provenance.SYNTHETIC, before)
     }
 
+    /** Which items the ECU connected last can deliver (item IDs only), so that the settings can list them while it is off. */
+    private fun rememberDeliverable(cat: ProductCatalog, init: SsmInitResponse) {
+        val ids = cat.items(init).filter { it.available }.map { it.parameterId }.toSet()
+        prefs.edit().putStringSet(deliverableKey(cat), ids).apply()
+        // Only a run with an item of the transmission asks it; what it said stays known until it is asked again.
+        if (init.transmission != null) prefs.edit().putStringSet(deliverableKey(cat) + "_tcu", ids).apply()
+    }
+
+    private fun deliverableKey(cat: ProductCatalog) = "deliverable_" + cat.summary.fingerprint.takeLast(16)
+
     /** The definition must fit the selected source, as for a run start ([ecuBindings]). */
     override fun capabilityView(registrationKey: String): CapabilityView? {
         val cat = activeCatalog() ?: return null
@@ -863,29 +918,44 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         val verified = verifiedKey()?.let { prefs.getStringSet(it, emptySet()).orEmpty() }.orEmpty()
         val mode = _ui.value.mode
         val acked = access.acknowledgement.isAcknowledged
+        val deliverable = cat?.let { prefs.getStringSet(deliverableKey(it), null) }
+        val deliverableTcu = cat?.let { prefs.getStringSet(deliverableKey(it) + "_tcu", null) }
         val params = cat?.items().orEmpty().map { item ->
+            val onThisEcu = (if (item.transmission) deliverableTcu else deliverable)?.contains(item.parameterId)
             val support = runtimeSupport[item.parameterId]
                 ?: if (item.parameterId in verified) ParamSupportUi.VERIFIED
-                else if (item.available) ParamSupportUi.CANDIDATE
+                else if (onThisEcu == false) ParamSupportUi.NOT_SUPPORTED_BY_ECU
+                else if (item.available || onThisEcu == true) ParamSupportUi.CANDIDATE
                 else when (item.unsupported) {
                     UnsupportedReason.CONVERSION_UNSUPPORTED -> ParamSupportUi.CONVERSION_UNSUPPORTED
                     UnsupportedReason.ECU_ID_MISMATCH -> ParamSupportUi.ECU_ID_MISMATCH
                     UnsupportedReason.NOT_SUPPORTED_BY_ECU -> ParamSupportUi.NOT_SUPPORTED_BY_ECU
+                    UnsupportedReason.TRANSMISSION_NOT_SEEN -> ParamSupportUi.COMMUNICATION_FAILED
                     UnsupportedReason.AMBIGUOUS, UnsupportedReason.NOT_IN_DEFINITION, null -> ParamSupportUi.NOT_IN_DEFINITION
                 }
             VehicleParamUi(item.parameterId, item.name, item.unit, item.kind == CatalogItemKind.ECU_SPECIFIC, support,
-                item.detail ?: item.unsupported?.let { reasonText(it) })
+                // The catalog only knows the definition; what the connected ECU showed says more.
+                if (support == ParamSupportUi.VERIFIED) null else if (item.transmission) "変速機の項目は実車で確認していません"
+                else if (onThisEcu != null || runtimeSupport[item.parameterId] != null) null else item.detail ?: item.unsupported?.let { reasonText(it) },
+                kindLabel = listOfNotNull("変速機".takeIf { item.transmission }, when (item.kind) {
+                    CatalogItemKind.CALCULATED -> "計算"
+                    CatalogItemKind.SWITCH -> "スイッチ"
+                    else -> null
+                }).joinToString("・").ifEmpty { null },
+                onThisEcu = onThisEcu, addresses = item.addresses)
         }
+        val expectedHz = cat?.let { c ->
+            BuiltInProfiles.PRODUCT.filter { it.ecuTargetHz == AcquisitionRequest.FASTEST }
+                .associate { it.profileId to DailyCatalogBridge.fastestHz(c.bind(it.ecuParameters, null), it.ecuParameters, continuous = _ui.value.fastReads) }
+        }.orEmpty() + listOfNotNull(graph.settings.settings.value.selectedEcuParameters.let { ids -> expectedHz(ids)?.let { SelectedItems.ID to it } })
         val blockers = ArrayList<String>()
         if (cat == null) blockers += "定義ファイルが読み込まれていません"
         when (mode) {
             VehicleSourceMode.OPENPORT -> {
                 if (cat?.summary?.synthetic == true) blockers += "合成定義では実車を読み取りません"
                 if (!acked) blockers += "車両読取の安全確認（初回のみ）"
-                if (openPort() == null) blockers += "OpenPort が接続されていません"
-                else if (checkedDevice == null) blockers += "アダプター確認が済んでいません"
-                else if (!FieldVehicleLimits.isAcceptedFirmware(checkedFirmware)) blockers += "対応外のファームウェアです"
-                else if (!FieldVehicleLimits.isVehicleVoltage(checkedMillivolts)) blockers += "車両電圧が範囲外です（11.0〜15.5 V）"
+                val dev = openPort()
+                adapterStartBlocker(dev?.deviceName, dev != null && usb?.hasPermission(dev) == true, identified)?.let { blockers += it }
             }
             VehicleSourceMode.SYNTHETIC_SSM -> {
                 if (cat != null && !cat.summary.synthetic) blockers += "合成 ECU モードでは合成定義を使います"
@@ -900,6 +970,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                         s.mappedParameters, s.skippedEntries, s.synthetic)
                 },
                 params = params,
+                expectedHz = expectedHz,
                 startBlockers = blockers,
             )
         }
@@ -912,6 +983,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         UnsupportedReason.ECU_ID_MISMATCH -> "この ECU の定義がありません（ECU 接続後に判定）"
         UnsupportedReason.NOT_SUPPORTED_BY_ECU -> "ECU が非対応"
         UnsupportedReason.AMBIGUOUS -> "定義内で複数一致（推測しません）"
+        UnsupportedReason.TRANSMISSION_NOT_SEEN -> "変速機のコンピューターの応答を確認できていません"
     }
 
     private class TooLarge : IOException("too large")
@@ -939,8 +1011,11 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
 
     private companion object {
         const val PREFS = "daily_vehicle"
+        const val ADAPTER_DETACHED = "アダプターが外されました"
+        const val ADAPTER_ATTACHED = "接続されています（記録開始時に確認します）"
         const val KEY_MODE = "source_mode"
         const val KEY_DEBUG = "debug_mode"
+        const val KEY_FAST_READS = "fast_reads"
         const val KEY_ECU_SALT = "ecu_key_salt"
         const val RESUME_MESSAGE = "アダプターが外れました。すぐに再接続すると ECU の読取を再開します"
         const val STANDBY_LINE = "ECU 待機中（エンジン始動後に自動で読取）"

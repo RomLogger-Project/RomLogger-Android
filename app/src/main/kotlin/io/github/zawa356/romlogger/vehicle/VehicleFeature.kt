@@ -3,6 +3,7 @@ package io.github.zawa356.romlogger.vehicle
 import android.net.Uri
 import io.github.zawa356.romlogger.core.acquisition.SourceBinding
 import io.github.zawa356.romlogger.core.definitions.ParameterCatalog
+import io.github.zawa356.romlogger.core.vehicle.product.GaugeHint
 import io.github.zawa356.romlogger.core.vehicle.product.ServerDefinitionStatus
 import kotlinx.coroutines.flow.StateFlow
 
@@ -21,9 +22,15 @@ interface VehicleFeature {
 
     /**
      * Vocabulary of the active definition catalog for measurement profiles and remote plans:
-     * the standard IDs (ecu.*) that the loaded definition can map. Null when no catalog is active.
+     * every engine ECU item the loaded definition can convert. Null when no catalog is active.
      */
     fun catalog(): ParameterCatalog?
+
+    /** Gauge scale and decimals the definition suggests for an item of [catalog]. */
+    fun gauge(parameterId: String): GaugeHint? = null
+
+    /** Expected cycles per second of [ecuIds] without a fixed rate; null when it cannot be estimated. */
+    fun expectedHz(ecuIds: List<String>): Double? = null
 
     /** Fingerprint (sha256 hex) of the active definition catalog, recorded in profile revisions. Null = none. */
     fun definitionFingerprint(): String?
@@ -59,6 +66,12 @@ interface VehicleFeature {
 
     /** Debug mode (persisted, default OFF). Every change puts the source back to OPENPORT; refused during a run. */
     fun setDebugMode(enabled: Boolean) {}
+
+    /** Owner's switch for continuous answers and block reads . Refused while recording. */
+    fun setFastReads(enabled: Boolean) {}
+
+    /** An adapter is attached, or its USB permission changed. */
+    fun onUsbAttached() {}
 
     fun onUsbDetached()
 
@@ -129,6 +142,8 @@ enum class ParamSupportUi {
     /** ECU init capability bit says not supported. */
     NOT_SUPPORTED_BY_ECU,
     COMMUNICATION_FAILED,
+    /** It answers, but with a cell that is not in use or a value that cannot be converted. */
+    NO_USABLE_VALUE,
 }
 
 data class VehicleParamUi(
@@ -139,6 +154,12 @@ data class VehicleParamUi(
     val ecuSpecific: Boolean,
     val support: ParamSupportUi,
     val detail: String? = null,
+    /** "計算" or "スイッチ"; null = a plain value. */
+    val kindLabel: String? = null,
+    /** Whether the vehicle's ECU can deliver it; null = no ECU was connected with this definition yet. */
+    val onThisEcu: Boolean? = null,
+    /** How many addresses are read for it (the more, the slower); null = known only with the ECU. */
+    val addresses: Int? = null,
 )
 
 data class DefinitionUi(
@@ -157,6 +178,8 @@ data class VehicleUi(
     val mode: VehicleSourceMode = VehicleSourceMode.OPENPORT,
     /** Owner's debug switch (default OFF): only then the synthetic source and definition are offered and used. */
     val debugMode: Boolean = false,
+    /** Continuous answers and block reads are used where they work. */
+    val fastReads: Boolean = true,
     /** Adapter identification line, e.g. "OpenPort 2.0 / FW 1.17 / 12.6 V", or a reason. */
     val adapterLine: String = "未確認",
     val adapterOk: Boolean = false,
@@ -167,6 +190,8 @@ data class VehicleUi(
     val serverDefinition: ServerDefinitionStatus = ServerDefinitionStatus(),
     val safetyAcknowledged: Boolean = false,
     val params: List<VehicleParamUi> = emptyList(),
+    /** Expected cycles per second of the measurement presets without a fixed rate (by profile ID), from their addresses. */
+    val expectedHz: Map<String, Double> = emptyMap(),
     /** ECU link during a run: "停止中" / "接続中" / "読取中" / "再接続 1/3" / error text. */
     val linkLine: String = "停止中",
     /** Missing readiness items for a vehicle start (empty = ready). */

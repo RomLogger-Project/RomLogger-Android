@@ -118,7 +118,7 @@ class LiveServerSyncE2ETest {
         val run1 = record(spA, a)
         val off = engine(spA, a, { "http://127.0.0.1:9" })
         repeat(3) { off.runOnce(); clock.advance(10 * 60_000) }
-        assertEquals(0L, spA.stats().ackedRecords)
+        assertEquals(0L, spA.count(SyncState.ACKED))
         drivers.last().close(); spA = spool(pathA) // process restart
         val (r1, _) = drain(engine(spA, a))
         assertEquals(SyncCycleResult.NOTHING_TO_DO, r1)

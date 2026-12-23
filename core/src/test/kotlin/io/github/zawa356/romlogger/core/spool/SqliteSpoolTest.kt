@@ -1,5 +1,7 @@
 package io.github.zawa356.romlogger.core.spool
 
+import io.github.zawa356.romlogger.core.db.SqlDriver
+import io.github.zawa356.romlogger.core.db.SqlRow
 import io.github.zawa356.romlogger.core.model.ChannelKind
 import io.github.zawa356.romlogger.core.model.ParamValue
 import io.github.zawa356.romlogger.core.model.ProfileRevision
@@ -70,8 +72,35 @@ class SqliteSpoolTest {
             assertEquals(RunInfo(run, 0, null, dev, veh), s.run(run))
             assertEquals(SyncState.LOCAL_ONLY, s.stateOf(records[2].recordId))
             assertEquals(2L, s.stats().pendingRecords)
-            assertEquals(1L, s.stats().localOnlyRecords)
+            assertEquals(1L, s.count(SyncState.LOCAL_ONLY))
         }
+    }
+
+    /** Polled every few seconds: over days of sent records a scan of the table blocked the recording (X10, 2026-12-23). */
+    @Test fun statsReadOnlyUnsentAndQuarantinedRecords() {
+        val jdbc = JdbcSqlDriver()
+        val asked = mutableListOf<Pair<String, List<Any?>>>()
+        val s = SqliteSpool(object : SqlDriver by jdbc {
+            override fun <T> query(sql: String, args: List<Any?>, mapper: (SqlRow) -> T): List<T> {
+                asked += sql to args
+                return jdbc.query(sql, args, mapper)
+            }
+        }, clock)
+        val run = s.setupRun()
+        val r = (0L..5L).map { obs(run, it, at = 10 + it) }
+        s.append(r)
+        s.markAcked(r.take(3).map { it.recordId }, 1)
+        s.quarantine(listOf(r[3].recordId), "x", 1)
+        asked.clear()
+        val stats = s.stats()
+        assertEquals(listOf(2L, 1L, 14L), listOf(stats.pendingRecords, stats.quarantinedRecords, stats.oldestPendingAtMs))
+        assertTrue(stats.pendingBytes > 0)
+        assertEquals(3L, s.count(SyncState.ACKED))
+        for ((sql, args) in asked) {
+            val plan = jdbc.query("EXPLAIN QUERY PLAN $sql", args) { it.string("detail") }
+            assertTrue(plan.all { it.startsWith("SEARCH") && "state=?" in it }, "$sql: $plan")
+        }
+        assertEquals(setOf("PENDING", "QUARANTINED"), asked.dropLast(1).map { (sql, a) -> if ("'PENDING'" in sql) "PENDING" else a.single() }.toSet())
     }
 
     @Test fun runSequenceIsUniqueAndAppendIsAtomic() {

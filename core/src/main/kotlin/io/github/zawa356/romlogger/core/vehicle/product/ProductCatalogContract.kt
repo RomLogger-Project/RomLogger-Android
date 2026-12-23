@@ -8,8 +8,8 @@ import io.github.zawa356.romlogger.core.vehicle.ssm.SsmInitResponse
 /**
  * S6 shared contract between S6-B (definition catalog, implements these) and S6-C (wiring,
  * consumes them). See docs/progress/S6-contract.md. Product parameter IDs are the standard
- * vocabulary (StandardParameters ecu.*, the IDs of the Server catalog and remote plans);
- * definition IDs (P8, E1...) and addresses never leave the catalog.
+ * vocabulary (StandardParameters ecu.*) for the 12 items the presets use and "ecu." + definition ID
+ * for every other item ([DefinitionItems]); addresses never leave the catalog.
  */
 
 /** Byte storage of the app's private catalog directory (Android: filesDir/definitions; tests: memory). */
@@ -32,11 +32,13 @@ enum class UnsupportedReason {
     NOT_SUPPORTED_BY_ECU,
     /** More than one definition parameter matches; never guessed. */
     AMBIGUOUS,
+    /** Item of the transmission control unit, which did not answer or was not asked yet. */
+    TRANSMISSION_NOT_SEEN,
 }
 
-enum class CatalogItemKind { STANDARD, ECU_SPECIFIC }
+enum class CatalogItemKind { STANDARD, ECU_SPECIFIC, CALCULATED, SWITCH }
 
-/** One standard ECU item offered by the catalog. [available] false = listed with [unsupported]. */
+/** One ECU item offered by the catalog. [available] false = listed with [unsupported]. */
 data class CatalogItem(
     val parameterId: String,
     val name: String,
@@ -45,7 +47,13 @@ data class CatalogItem(
     val available: Boolean,
     val unsupported: UnsupportedReason? = null,
     val detail: String? = null,
+    /** Read from the transmission control unit, not from the engine ECU. */
+    val transmission: Boolean = false,
+    /** Addresses to read: each costs time in every cycle. Null = decided by the ECU. */
+    val addresses: Int? = null,
 )
+
+data class GaugeHint(val min: Double?, val max: Double?, val decimals: Int)
 
 data class CatalogSummary(
     /** sha256 hex of the raw XML bytes. */
@@ -65,8 +73,14 @@ interface ProductCatalog {
     val summary: CatalogSummary
     val definition: LoggerDefinition
 
-    /** Every standard ECU item with its availability for this definition (before any ECU init). */
+    /** Every engine ECU item with its availability for this definition (before any ECU init). */
     fun items(): List<CatalogItem>
+
+    /** Like [items], judged for the connected ECU: its ROM ID and capability bits decide what is available. */
+    fun items(init: SsmInitResponse?): List<CatalogItem>
+
+    /** Scale the definition suggests for a gauge and the decimals of its display format; null for an unknown item. */
+    fun gauge(parameterId: String): GaugeHint?
 
     /** Profile/remote-plan vocabulary: only items that can be bound. */
     fun vocabulary(): ParameterCatalog

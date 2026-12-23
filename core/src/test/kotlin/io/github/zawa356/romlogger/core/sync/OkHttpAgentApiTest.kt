@@ -182,8 +182,7 @@ class StatusReporterTest {
         sources = mapOf(ChannelKind.ECU to SourceState(SourceStatus.RUNNING)), lastObservedAtMs = null,
         recentHz = hz, dropCount = 3, writeFailure = null)
 
-    private val stats = SpoolStats(pendingRecords = 12, pendingBytes = 3400, ackedRecords = 0, quarantinedRecords = 0,
-        localOnlyRecords = 0, oldestPendingAtMs = null)
+    private val stats = SpoolStats(pendingRecords = 12, pendingBytes = 3400, quarantinedRecords = 0, oldestPendingAtMs = null)
 
     @Test fun buildsAndSendsAcceptedReport() {
         val settings = AppSettings(serverBaseUrl = server.baseUrl, deviceId = server.deviceId, vehicleId = server.vehicleId)

@@ -41,9 +41,10 @@ data class DefinitionLimits(
  *   </parameter></parameters>
  *   <ecuparams><ecuparam id=".." name=".."><ecu id="ID1,ID2"><address>0x..</address></ecu>
  *       <conversions>..</conversions></ecuparam></ecuparams>
+   <switches><switch id=".." name=".." byte="0x.." bit="0..7"/></switches>
  * </protocol></protocols></logger>
  * ```
- * Other elements (switches, transports, ...) are ignored.
+ * Other elements (transports, dtcodes, ...) are ignored.
  *
  * Hardening: the input is read with a byte limit, documents with an ENTITY declaration or a
  * DOCTYPE other than RomRaider's own forms (see [precheck]) are rejected before parsing
@@ -211,6 +212,7 @@ class LoggerDefinitionParser(private val limits: DefinitionLimits = DefinitionLi
                 val pid = requiredAttr(p, "id")
                 if (protocols.any { it.id == pid }) throw DefinitionParseException("duplicate protocol $pid")
                 val parsed = ArrayList<DefinedParameter>()
+                val skippedBefore = skipped
                 var entries = 0
                 // One unusable entry (unknown attribute shape, limits) must not make the owner's
                 // whole definition unusable: it is skipped and counted; structure errors stay fatal.
@@ -224,13 +226,18 @@ class LoggerDefinitionParser(private val limits: DefinitionLimits = DefinitionLi
                     entries++
                     checkCount(params.size + entries)
                 }
+                for (container in children(p, "switches")) for (el in children(container, "switch")) {
+                    try { parsed += switch(el, pid) } catch (e: DefinitionParseException) { skipped++ }
+                    entries++
+                    checkCount(params.size + entries)
+                }
                 // An ID defined twice in one protocol is ambiguous: neither entry is used (never
                 // silently pick one), each is counted as skipped.
                 val dup = parsed.groupingBy { it.id }.eachCount().filterValues { it > 1 }.keys
                 val usable = parsed.filter { it.id !in dup }
                 skipped += parsed.size - usable.size
                 params += usable
-                protocols += DefinedProtocol(pid, usable.size)
+                protocols += DefinedProtocol(pid, usable.size, skipped - skippedBefore)
             }
         }
         if (protocols.isEmpty()) throw DefinitionParseException("no <protocol> found")
@@ -288,18 +295,34 @@ class LoggerDefinitionParser(private val limits: DefinitionLimits = DefinitionLi
         val byteIndex = if (capabilityKnown) rawByteIndex else null
         val bit = if (capabilityKnown) rawBit else null
 
-        return DefinedParameter(id, protocolId, kind, name, desc, addresses, ecuAddresses, depends, conversions, byteIndex, bit)
+        return DefinedParameter(id, protocolId, kind, name, desc, addresses, ecuAddresses, depends, conversions, byteIndex, bit,
+            inEngineEcu = inEngineEcu(el))
     }
+
+    /** `target`: 1 = engine ECU, 2 = transmission control unit, 3 = both; absent = engine ECU. */
+    private fun inEngineEcu(el: Element): Boolean = optAttr(el, "target")?.trim() != "2"
+
+    private fun switch(el: Element, protocolId: String): DefinedParameter {
+        val id = requiredAttr(el, "id")
+        if (!ID_RE.matches(id)) throw DefinitionParseException("invalid switch id")
+        val address = hexAddress(requiredAttr(el, "byte")) ?: throw DefinitionParseException("invalid address in $id")
+        val bit = requiredAttr(el, "bit").trim().toIntOrNull()?.takeIf { it in 0..7 } ?: throw DefinitionParseException("invalid bit in $id")
+        val byteIndex = optAttr(el, "ecubyteindex")?.trim()?.toIntOrNull()?.takeIf { n -> n in 0..MAX_ECU_BYTE_INDEX }
+        return DefinedParameter(id, protocolId, DefinedParameterKind.SWITCH, requiredAttr(el, "name"), textAttr(el, "desc"),
+            listOf(DefinedAddress(address)), emptyMap(), emptyList(),
+            listOf(DefinedConversion(SWITCH_UNIT, "x", ConversionExpression.parse("x"), "0", null, null, 0.0, 1.0)),
+            byteIndex, bit.takeIf { byteIndex != null }, switchBit = bit, inEngineEcu = inEngineEcu(el))
+    }
+
+    private fun hexAddress(text: String): Long? = text.trim().takeIf { it.startsWith("0x") || it.startsWith("0X") }
+        ?.substring(2)?.toLongOrNull(16)?.takeIf { it in 0..0xFFFFFFFFL }
 
     private fun checkAddrCount(n: Int, id: String) {
         if (n > limits.maxAddressesPerParameter) throw DefinitionParseException("too many addresses in $id")
     }
 
     private fun address(el: Element, id: String): DefinedAddress {
-        val text = el.textContent.trim()
-        val value = (if (text.startsWith("0x") || text.startsWith("0X")) text.substring(2).toLongOrNull(16) else null)
-            ?: throw DefinitionParseException("invalid address in $id")
-        if (value < 0 || value > 0xFFFFFFFFL) throw DefinitionParseException("address out of range in $id")
+        val value = hexAddress(el.textContent) ?: throw DefinitionParseException("invalid address in $id")
         val length = optAttr(el, "length")?.let {
             it.toIntOrNull()?.takeIf { n -> n in 1..8 } ?: throw DefinitionParseException("invalid address length in $id")
         } ?: 1
@@ -317,6 +340,8 @@ class LoggerDefinitionParser(private val limits: DefinitionLimits = DefinitionLi
             format = textAttr(el, "format"),
             storageType = optAttr(el, "storagetype"),
             endian = optAttr(el, "endian"),
+            gaugeMin = optAttr(el, "gauge_min")?.toDoubleOrNull()?.takeIf { it.isFinite() },
+            gaugeMax = optAttr(el, "gauge_max")?.toDoubleOrNull()?.takeIf { it.isFinite() },
         )
     }
 
@@ -359,6 +384,9 @@ class LoggerDefinitionParser(private val limits: DefinitionLimits = DefinitionLi
         private val ALLOWED_ENCODINGS = setOf("UTF-8", "UTF8", "US-ASCII", "ASCII")
         private val ID_RE = Regex("^[A-Za-z0-9_.:-]{1,120}$")
         private const val MAX_ECU_BYTE_INDEX = 255
+
+        /** Unit of a switch: its value is 1 or 0. */
+        const val SWITCH_UNIT = "On/Off"
         private val ECU_ID_RE = Regex("^[A-Za-z0-9_-]{1,64}$")
 
         fun sha256Hex(bytes: ByteArray): String =

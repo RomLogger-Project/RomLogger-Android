@@ -89,7 +89,7 @@ class VerticalSliceE2ETest {
         server.faults.addAll(List(20) { FakeAgentServer.Fault.DisconnectBeforeCommit })
         val e1 = engine(spool)
         repeat(5) { e1.runOnce(); clock.advance(10 * 60_000) }
-        assertEquals(0, spool.stats().ackedRecords)
+        assertEquals(0, spool.count(SyncState.ACKED))
         server.faults.clear()
 
         ticker.advanceBy(2_000)

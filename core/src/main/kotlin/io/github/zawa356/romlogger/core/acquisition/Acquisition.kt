@@ -29,7 +29,12 @@ interface AcquisitionSource {
 }
 
 /** What to acquire: parameter IDs and target rate for one channel. */
-data class AcquisitionRequest(val parameterIds: List<String>, val targetHz: Double)
+data class AcquisitionRequest(val parameterIds: List<String>, val targetHz: Double) {
+    companion object {
+        /** ECU only: no fixed rate, the next request follows the answer at once. */
+        const val FASTEST = 0.0
+    }
+}
 
 /** Latest value per parameter for the UI, independent of persistence. */
 data class LatestValue(

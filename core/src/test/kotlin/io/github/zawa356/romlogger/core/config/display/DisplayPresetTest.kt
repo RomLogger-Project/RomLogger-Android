@@ -4,6 +4,7 @@ import io.github.zawa356.romlogger.core.acquisition.LatestValue
 import io.github.zawa356.romlogger.core.model.ChannelKind
 import io.github.zawa356.romlogger.core.model.ParamValue
 import io.github.zawa356.romlogger.core.model.Provenance
+import io.github.zawa356.romlogger.core.config.profile.BuiltInProfiles
 import io.github.zawa356.romlogger.core.model.StandardParameters
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -25,7 +26,7 @@ class DisplayPresetTest {
 
     @Test fun builtInsLoadAndUseKnownParameters() {
         val ids = BuiltInDisplayPresets.all.map { it.presetId }
-        assertEquals(listOf("standard", "engine", "driving", "logger"), ids)
+        assertEquals(listOf("standard", "engine", "driving", "logger", "monitor"), ids)
         for (p in BuiltInDisplayPresets.all) {
             val r = assertIs<PresetValidation.Accepted>(DisplayPresetValidator.validate(p))
             assertEquals(emptyList(), r.unknownParameterIds, p.presetId)
@@ -36,6 +37,9 @@ class DisplayPresetTest {
         assertEquals(WidgetStyle.ANALOG, std.widgets.first { it.parameterId == "ecu.engine_speed" }.widgetStyle)
         assertEquals(WidgetStyle.ANALOG, std.widgets.first { it.parameterId == "ecu.boost" }.widgetStyle)
         assertEquals(WidgetStyle.DIGITAL, std.widgets.first { it.parameterId == "ecu.iam" }.widgetStyle)
+        val monitor = BuiltInDisplayPresets.byId("monitor")!!.widgets.map { it.parameterId }
+        assertTrue(monitor.none { it in setOf("ecu.engine_speed", "ecu.coolant_temp", "ecu.vehicle_speed") }, "on the car's own meter")
+        assertTrue(BuiltInProfiles.byId("vehicle_monitor")!!.ecuParameters.containsAll(monitor), "shown items are measured")
         val driving = BuiltInDisplayPresets.byId("driving")!!
         assertTrue(driving.widgets.any { it.parameterId == "gnss.speed" })
         assertTrue(driving.widgets.any { it.parameterId.startsWith("imu.acc") })

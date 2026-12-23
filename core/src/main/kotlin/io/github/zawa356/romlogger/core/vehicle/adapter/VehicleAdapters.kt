@@ -127,9 +127,8 @@ object VehicleAdapterRegistry {
 /**
  * Defence in depth in front of any transport: every write must be exactly one valid
  * tester-to-ECU SSM frame whose command is in [SsmProtocol.ALLOWED_REQUEST_COMMANDS]:
- * 0xBF init with no further data, or 0xA8 read in single-response mode with 1..
- * [SsmProtocol.MAX_ADDRESSES_PER_REQUEST] complete 24-bit addresses. Anything else is refused with
- * [IOException] before it reaches the delegate.
+ * the reads named at [SsmRequestAllowlist]. Anything else is refused with [IOException] before it
+ * reaches the delegate.
  */
 class AllowlistedSsmTransport(private val delegate: VehicleTransport) : VehicleTransport {
     override fun write(bytes: ByteArray, timeoutMs: Int): Int {
@@ -147,8 +146,9 @@ class AllowlistedSsmTransport(private val delegate: VehicleTransport) : VehicleT
 /**
  * The read-only SSM request rule shared by [AllowlistedSsmTransport] and adapter encoders
  * (e.g. the OpenPort transmit command): exactly one valid tester-to-ECU frame, 0xBF with
- * no further data or 0xA8 in single-response mode with 1..[SsmProtocol.MAX_ADDRESSES_PER_REQUEST]
- * complete 24-bit addresses.
+ * no further data, 0xA8 (answered once or continuously) with 1..[SsmProtocol.MAX_ADDRESSES_PER_REQUEST]
+ * complete 24-bit addresses, or 0xA0 for at most [SsmProtocol.MAX_BLOCK_LENGTH] bytes. The addresses
+ * themselves come from the owner's logger definition (SsmReader builds requests from bound items only).
  */
 object SsmRequestAllowlist {
     /** Null when [bytes] is allowed, otherwise the reason it is refused. */
@@ -168,12 +168,28 @@ object SsmRequestAllowlist {
                 val addresses = (data.size - 2) / 3
                 if (data.size < 5 || (data.size - 2) % 3 != 0 ||
                     addresses > SsmProtocol.MAX_ADDRESSES_PER_REQUEST ||
-                    (data[1].toInt() and 0xFF) != SsmProtocol.READ_MODE_SINGLE
+                    (data[1].toInt() and 0xFF) !in setOf(SsmProtocol.READ_MODE_SINGLE, SsmProtocol.READ_MODE_CONTINUOUS)
                 ) {
-                    return "malformed, oversized or non-single-response address read"
+                    return "malformed or oversized address read"
                 }
             }
+            SsmProtocol.CMD_READ_BLOCK ->
+                if (data.size != 6 || data[1].toInt() != 0 || (data[5].toInt() and 0xFF) >= SsmProtocol.MAX_BLOCK_LENGTH) {
+                    return "malformed or oversized block read"
+                }
         }
         return null
+    }
+
+    /** A request that makes the ECU answer again and again. */
+    fun isContinuous(bytes: ByteArray): Boolean = mode(bytes) == SsmProtocol.READ_MODE_CONTINUOUS
+
+    /** The shortest read, used to end continuous answers (see SsmReader.stopContinuous). */
+    fun isStopRead(bytes: ByteArray): Boolean =
+        mode(bytes) == SsmProtocol.READ_MODE_SINGLE && ((SsmFrame.parse(bytes) as SsmOutcome.Ok).value.data().size - 2) / 3 == 1
+
+    private fun mode(bytes: ByteArray): Int? {
+        val frame = (SsmFrame.parse(bytes) as? SsmOutcome.Ok)?.value ?: return null
+        return if (frame.command == SsmProtocol.CMD_READ_ADDRESSES) frame.data()[1].toInt() and 0xFF else null
     }
 }

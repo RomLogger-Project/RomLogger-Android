@@ -28,7 +28,7 @@ class ProductCatalogTest {
     @Test fun bundledSyntheticDefinitionMapsAll12AndKnockIsEcuSpecific() {
         val c = catalog(String(SyntheticProductDefinition.bytes()))
         val items = c.items().associateBy { it.parameterId }
-        assertEquals(SP.ECU_ALL.map { it.parameterId }.toSet(), items.keys)
+        assertTrue(items.keys.containsAll(SP.ECU_ALL.map { it.parameterId }))
         for (std in SP.ECU_ALL) {
             val it = items.getValue(std.parameterId)
             assertEquals(std.unit, it.unit)
@@ -41,14 +41,14 @@ class ProductCatalogTest {
                 assertEquals(CatalogItemKind.STANDARD, it.kind)
             }
         }
-        assertEquals(12, c.summary.mappedParameters)
+        assertEquals(12, SP.ECU_ALL.count { items.getValue(it.parameterId).unsupported in setOf(null, UnsupportedReason.ECU_ID_MISMATCH) })
         // Vocabulary includes the ECU-specific item (decided at bind) and nothing else.
         assertNotNull(c.vocabulary().find(SP.KNOCK_CORRECTION.parameterId))
         assertNull(c.vocabulary().find("X1"))
         assertNull(c.vocabulary().find("gnss.latitude"))
         // After init with the synthetic ROM ID every item is available.
         val withInit = c.items(init(SyntheticProductDefinition.ROM_ID_HEX, SyntheticSsmEcu.DEFAULT_CAPABILITIES))
-        assertTrue(withInit.all { it.available }, withInit.filter { !it.available }.toString())
+        assertEquals(listOf("ecu.S90"), withInit.filter { !it.available }.map { it.parameterId }, "a calculation without a reference")
     }
 
     @Test fun bindRekeysToStandardIdsAndDecodes() {
@@ -81,7 +81,10 @@ class ProductCatalogTest {
         assertEquals(UnsupportedReason.NOT_IN_DEFINITION, items.getValue("ecu.intake_air_temp").unsupported, "combined is not IAT")
         assertTrue(items.getValue("ecu.coolant_temp").available)
         assertEquals(UnsupportedReason.NOT_IN_DEFINITION, items.getValue("ecu.afr").unsupported)
-        assertEquals(1, c.summary.mappedParameters)
+        // What no standard item takes is still offered under its own ID, with its own unit.
+        assertEquals(listOf("ecu.A1", "ecu.A2", "ecu.A3", "ecu.A6"), items.values.filter { it.available }.map { it.parameterId } - "ecu.coolant_temp")
+        assertEquals("mph", items.getValue("ecu.A3").unit)
+        assertEquals(5, c.summary.mappedParameters)
         // Coolant binds the C conversion, not the primary F one.
         val b = c.bind(listOf("ecu.coolant_temp"), null)
         assertEquals(60.0, b.addresses.getValue("ecu.coolant_temp").decode(byteArrayOf(100)))
@@ -129,6 +132,36 @@ class ProductCatalogTest {
         assertEquals(CatalogItemKind.STANDARD, it.kind)
         assertTrue(it.available)
         assertEquals(listOf(0x000010), c.bind(listOf("ecu.iam"), init("5E5E5E5E01")).addresses.getValue("ecu.iam").addresses)
+    }
+
+    /** An ECU that reports the standard item as unsupported may still offer the ECU-specific one. */
+    @Test fun unsupportedStandardItemFallsBackToTheOnlyEcuSpecificCandidate() {
+        fun specific(id: String, name: String, roms: String, addr: String) =
+            """<ecuparam id="$id" name="$name"><ecu id="$roms"><address length="4">$addr</address></ecu>
+              <conversions><conversion units="multiplier" expr="x" storagetype="float"/></conversions></ecuparam>"""
+        val c = catalog(wrap(
+            p("A1", "IAM", """<conversion units="multiplier" expr="x/16"/>""", extra = """ecubyteindex="8" ecubit="0""""),
+            specific("E1", "IAM (4-byte)*", "5E5E5E5E01,5E5E5E5E03", "0xFE0100") + specific("E2", "IAM*", "5E5E5E5E03", "0xFE0200"),
+        ))
+        val id = "ecu.iam"
+        fun addresses(rom: String, caps: Int) = c.bind(listOf(id), init(rom, byteArrayOf(caps.toByte()))).addresses[id]
+        fun item(rom: String, caps: Int) = c.items(init(rom, byteArrayOf(caps.toByte()))).single { it.parameterId == id }
+
+        val a = assertNotNull(addresses("5E5E5E5E01", 0x00))
+        assertEquals(listOf(0xFE0100, 0xFE0101, 0xFE0102, 0xFE0103), a.addresses)
+        assertEquals(0.5, a.decode(byteArrayOf(0x3F, 0, 0, 0)))
+        assertTrue(item("5E5E5E5E01", 0x00).available)
+        assertEquals(CatalogItemKind.ECU_SPECIFIC, item("5E5E5E5E01", 0x00).kind)
+        // The standard item stays the choice while the ECU supports it, and before the first init.
+        assertEquals(listOf(0x000010), addresses("5E5E5E5E01", 0x01)?.addresses)
+        assertEquals(CatalogItemKind.STANDARD, item("5E5E5E5E01", 0x01).kind)
+        assertEquals(listOf(0x000010), c.bind(listOf(id), null).addresses.getValue(id).addresses)
+        // No address for this ECU: the ECU's own answer stays the reason.
+        assertNull(addresses("5E5E5E5E09", 0x00))
+        assertEquals(UnsupportedReason.NOT_SUPPORTED_BY_ECU, item("5E5E5E5E09", 0x00).unsupported)
+        // Two candidates for this ECU: never guessed.
+        assertNull(addresses("5E5E5E5E03", 0x00))
+        assertEquals(UnsupportedReason.AMBIGUOUS, item("5E5E5E5E03", 0x00).unsupported)
     }
 
     @Test fun capabilityBitClearIsNotSupportedByEcu() {

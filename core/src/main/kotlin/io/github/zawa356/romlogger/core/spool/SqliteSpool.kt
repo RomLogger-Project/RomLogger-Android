@@ -268,22 +268,15 @@ class SqliteSpool(private val driver: SqlDriver, private val clock: Clock) : Spo
 
     @Synchronized
     override fun stats(): SpoolStats {
-        var pending = 0L; var pendingBytes = 0L; var acked = 0L; var quarantined = 0L; var localOnly = 0L
-        driver.query("SELECT state, COUNT(*) AS n, COALESCE(SUM(approx_bytes),0) AS b FROM records GROUP BY state") { r ->
-            Triple(r.string("state"), r.long("n"), r.long("b"))
-        }.forEach { (state, n, b) ->
-            when (state) {
-                "PENDING" -> { pending = n; pendingBytes = b }
-                "ACKED" -> acked = n
-                "QUARANTINED" -> quarantined = n
-                "LOCAL_ONLY" -> localOnly = n
-            }
-        }
-        val oldest = driver.query("SELECT MIN(captured_at_ms) AS m FROM records WHERE state = 'PENDING'") {
-            it.longOrNull("m")
-        }.firstOrNull()
-        return SpoolStats(pending, pendingBytes, acked, quarantined, localOnly, oldest)
+        val quarantined = count(SyncState.QUARANTINED)
+        return driver.query(
+            "SELECT COUNT(*) AS n, COALESCE(SUM(approx_bytes),0) AS b, MIN(captured_at_ms) AS m FROM records WHERE state = 'PENDING'",
+        ) { SpoolStats(it.long("n"), it.long("b"), quarantined, it.longOrNull("m")) }.first()
     }
+
+    @Synchronized
+    override fun count(state: SyncState): Long =
+        driver.query("SELECT COUNT(*) AS n FROM records WHERE state = ?", listOf(state.name)) { it.long("n") }.first()
 
     /**
      * Deletes ACKED records only.

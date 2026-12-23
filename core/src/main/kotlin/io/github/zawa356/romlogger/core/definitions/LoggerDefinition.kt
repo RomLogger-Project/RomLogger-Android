@@ -29,13 +29,16 @@ data class LoggerDefinition(
     fun catalog(protocolId: String): ParameterCatalog = DefinitionCatalog(this, protocolId)
 }
 
-data class DefinedProtocol(val id: String, val parameterCount: Int)
+/** [skipped]: entries of this protocol that could not be read. */
+data class DefinedProtocol(val id: String, val parameterCount: Int, val skipped: Int = 0)
 
 enum class DefinedParameterKind {
     /** `<parameter>`: same address for every ECU of the protocol (or a calculated parameter). */
     STANDARD,
     /** `<ecuparam>`: address depends on the ECU ID. */
     ECU_SPECIFIC,
+    /** `<switch>`: one bit of one byte, at the same address for every ECU of the protocol. */
+    SWITCH,
 }
 
 /** One memory address read by a parameter. [length] is in bytes (default 1). */
@@ -53,6 +56,9 @@ data class DefinedConversion(
     val format: String?,
     val storageType: String?,
     val endian: String?,
+    /** `gauge_min` / `gauge_max`: the scale the definition suggests for a gauge. */
+    val gaugeMin: Double? = null,
+    val gaugeMax: Double? = null,
 ) {
     val isEvaluable: Boolean get() = expression != null
 }
@@ -76,6 +82,10 @@ data class DefinedParameter(
      */
     val ecuByteIndex: Int? = null,
     val ecuBit: Int? = null,
+    /** Bit (0 = least significant) of the byte at [addresses] that a [DefinedParameterKind.SWITCH] shows. */
+    val switchBit: Int? = null,
+    /** False for an item of the transmission control unit (`target="2"`): the address means something else in the engine ECU. */
+    val inEngineEcu: Boolean = true,
 ) {
     val units: List<String> get() = conversions.map { it.units }
     val primaryUnit: String get() = conversions.firstOrNull()?.units ?: ""
@@ -83,7 +93,7 @@ data class DefinedParameter(
 
     /** Addresses for [ecuId]; fixed addresses for STANDARD parameters. */
     fun addressesFor(ecuId: String): List<DefinedAddress> =
-        if (kind == DefinedParameterKind.STANDARD) addresses else ecuAddresses[ecuId].orEmpty()
+        if (kind != DefinedParameterKind.ECU_SPECIFIC) addresses else ecuAddresses[ecuId].orEmpty()
 
     fun toParameterDef(): ParameterDef = ParameterDef(id, name, primaryUnit, ChannelKind.ECU)
 }

@@ -1,5 +1,7 @@
 package io.github.zawa356.romlogger.core.vehicle
 
+import io.github.zawa356.romlogger.core.definitions.ConversionExpression
+import io.github.zawa356.romlogger.core.definitions.DefinedConversion
 import io.github.zawa356.romlogger.core.definitions.DefinedParameter
 import io.github.zawa356.romlogger.core.definitions.DefinedParameterKind
 import io.github.zawa356.romlogger.core.definitions.LoggerDefinition
@@ -7,6 +9,7 @@ import io.github.zawa356.romlogger.core.model.ChannelKind
 import io.github.zawa356.romlogger.core.model.Provenance
 import io.github.zawa356.romlogger.core.model.RawObservation
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmInitResponse
+import io.github.zawa356.romlogger.core.vehicle.ssm.SsmModule
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmProtocol
 
 /**
@@ -78,6 +81,10 @@ object SsmDefinitionBinder {
          * the definition does not offer is a DEFINITION_MISMATCH (never a silently wrong unit).
          */
         preferredUnit: (String) -> String? = { null },
+        /** Bind calculated (`depends`) parameters too, by reading what they are calculated from. */
+        calculated: Boolean = false,
+        /** Which conversion to use when [preferredUnit] names none. */
+        conversionIndex: (DefinedParameter) -> Int = { 0 },
     ): SsmDefinitionBinding {
         val effectiveEcuId = ecuId ?: init?.romIdHex()
         val addresses = LinkedHashMap<String, SsmParameterAddress>()
@@ -89,15 +96,20 @@ object SsmDefinitionBinder {
                 continue
             }
             val want = preferredUnit(id)
-            val convIndex = if (want == null) 0 else p.conversions.indexOfFirst { unitsMatch(it.units, want) }
+            val convIndex = if (want == null) conversionIndex(p) else p.conversions.indexOfFirst { unitsMatch(it.units, want) }
             val unit = if (convIndex >= 0) p.conversions.getOrNull(convIndex)?.units ?: p.primaryUnit else p.primaryUnit
             fun status(s: EcuParameterSupport, d: String) = EcuParameterStatus(id, s, d, unit)
             if (convIndex < 0) { statuses[id] = status(EcuParameterSupport.DEFINITION_MISMATCH, "no conversion in unit $want"); continue }
-            val bound = when (val r = toAddress(p, effectiveEcuId, convIndex)) {
+            val bound = when (val r = if (calculated && p.isCalculated) calculatedAddress(definition, protocolId, p, effectiveEcuId, convIndex)
+                else toAddress(p, effectiveEcuId, convIndex)) {
                 is Bound.Mismatch -> { statuses[id] = status(EcuParameterSupport.DEFINITION_MISMATCH, r.detail); continue }
                 is Bound.Ok -> r.address
             }
-            when (capability(p, init)) {
+            if (bound.module == SsmModule.TRANSMISSION && init != null && init.transmission == null) {
+                statuses[id] = status(EcuParameterSupport.COMMUNICATION_ERROR, "the transmission control unit did not answer")
+                continue
+            }
+            when (if (p.isCalculated) capabilityOfAll(definition, protocolId, p, init) else capability(p, init)) {
                 false -> statuses[id] = status(EcuParameterSupport.NOT_SUPPORTED, "ECU capability bit clear")
                 true -> { addresses[id] = bound; statuses[id] = status(EcuParameterSupport.POSSIBLY_SUPPORTED, "capability bit set; not read yet") }
                 null -> { addresses[id] = bound; statuses[id] = status(EcuParameterSupport.POSSIBLY_SUPPORTED, "capability unknown; not read yet") }
@@ -116,7 +128,51 @@ object SsmDefinitionBinder {
         val bit = p.ecuBit ?: return null
         if (init == null) return null
         if (idx < CAPABILITY_BYTE_INDEX_BASE) return null
-        return init.capabilityBit(idx - CAPABILITY_BYTE_INDEX_BASE, bit)
+        val unit = if (p.inEngineEcu) init else init.transmission ?: return null
+        return unit.capabilityBit(idx - CAPABILITY_BYTE_INDEX_BASE, bit)
+    }
+
+    /** A calculated value needs everything it is calculated from: false when one is unsupported, null when one is unknown. */
+    private fun capabilityOfAll(def: LoggerDefinition, protocolId: String, p: DefinedParameter, init: SsmInitResponse?, depth: Int = 0): Boolean? {
+        val all = p.dependsOn.map { id ->
+            val d = def.find(protocolId, id)
+            when {
+                d == null || depth > MAX_CALCULATION_DEPTH -> null
+                d.isCalculated -> capabilityOfAll(def, protocolId, d, init, depth + 1)
+                else -> capability(d, init)
+            }
+        }
+        return if (false in all) false else if (null in all) null else true
+    }
+
+    /**
+     * A calculated parameter as one read: the addresses of everything it refers to, one after the other,
+     * and a decode that converts each part and evaluates the expression.
+     */
+    private fun calculatedAddress(def: LoggerDefinition, protocolId: String, p: DefinedParameter, ecuId: String?, convIndex: Int, depth: Int = 0): Bound {
+        if (depth > MAX_CALCULATION_DEPTH) return Bound.Mismatch("calculated from itself")
+        val conv = p.conversions.getOrNull(convIndex) ?: return Bound.Mismatch("no conversion")
+        val expr = try { ConversionExpression.parseCalculated(conv.expressionText, p.dependsOn) }
+            catch (e: IllegalArgumentException) { return Bound.Mismatch("calculation not evaluable") }
+        val parts = expr.references.map { ref ->
+            val d = def.find(protocolId, ref.id) ?: return Bound.Mismatch("calculated from an item that is not in the definition")
+            val i = if (ref.unit == null) 0 else d.conversions.indexOfFirst { it.units == ref.unit }
+            if (i < 0) return Bound.Mismatch("calculated from a unit that is not in the definition")
+            when (val b = if (d.isCalculated) calculatedAddress(def, protocolId, d, ecuId, i, depth + 1) else toAddress(d, ecuId, i)) {
+                is Bound.Mismatch -> return b
+                is Bound.Ok -> b.address
+            }
+        }
+        val module = parts.map { it.module }.distinct().singleOrNull() ?: return Bound.Mismatch("calculated from items of different control units")
+        val addresses = parts.flatMap { it.addresses }
+        if (addresses.size > MAX_BYTES) return Bound.Mismatch("parameter wider than $MAX_BYTES bytes")
+        val decode: (ByteArray) -> Double? = { b ->
+            var at = 0
+            val values = parts.map { part -> part.decode(b.copyOfRange(at, at + part.byteLength)).also { at += part.byteLength } }
+            if (values.any { it == null }) null
+            else try { expr.evaluateCalculated(values.map { it!! }).takeIf { it.isFinite() } } catch (e: RuntimeException) { null }
+        }
+        return Bound.Ok(SsmParameterAddress(p.id, addresses, addresses.size, decode, module))
     }
 
     /** Unit names compared loosely: case, spaces, degree sign and "deg" prefix ignored. */
@@ -130,7 +186,7 @@ object SsmDefinitionBinder {
     private fun toAddress(p: DefinedParameter, ecuId: String?, convIndex: Int = 0): Bound {
         if (p.isCalculated) return Bound.Mismatch("calculated parameter (depends) is not read directly")
         val defined = when (p.kind) {
-            DefinedParameterKind.STANDARD -> p.addresses
+            DefinedParameterKind.STANDARD, DefinedParameterKind.SWITCH -> p.addresses
             DefinedParameterKind.ECU_SPECIFIC -> {
                 if (ecuId == null) return Bound.Mismatch("ECU-specific parameter but ECU ID unknown")
                 p.addressesFor(ecuId).ifEmpty { return Bound.Mismatch("no address for this ECU ID") }
@@ -151,31 +207,47 @@ object SsmDefinitionBinder {
             "little" -> true
             else -> return Bound.Mismatch("unknown endian")
         }
-        val raw = rawReader(conv.storageType, bytes.size) ?: return Bound.Mismatch("storage type does not match byte length")
+        val bit = p.switchBit
+        val raw = (if (bit != null) { b: ByteArray -> ((b[0].toInt() shr bit) and 1).toDouble() } else rawReader(storageTypeOf(p, conv), bytes.size)) ?: return Bound.Mismatch("storage type does not match byte length")
         val decode: (ByteArray) -> Double? = { b ->
             val ordered = if (little) b.reversedArray() else b
             try { expr.evaluate(raw(ordered)).takeIf { it.isFinite() } } catch (e: RuntimeException) { null }
         }
-        return Bound.Ok(SsmParameterAddress(p.id, bytes, bytes.size, decode))
+        return Bound.Ok(SsmParameterAddress(p.id, bytes, bytes.size, decode, if (p.inEngineEcu) SsmModule.ENGINE else SsmModule.TRANSMISSION))
     }
+
+    /**
+     * The public definition leaves the type out of one conversion of a float item (target boost in kPa)
+     * but names it in all others: the bytes are the same, so is the type.
+     */
+    private fun storageTypeOf(p: DefinedParameter, conv: DefinedConversion): String? =
+        conv.storageType ?: p.conversions.mapNotNull { it.storageType?.lowercase() }.distinct().singleOrNull()
 
     /** Raw numeric value of big-endian bytes for [storageType], or null if it does not fit [size]. */
     private fun rawReader(storageType: String?, size: Int): ((ByteArray) -> Double)? {
         fun unsigned(b: ByteArray): Long = b.fold(0L) { acc, x -> (acc shl 8) or (x.toLong() and 0xFF) }
         return when (storageType?.lowercase()) {
-            null -> if (size <= 4) { b -> unsigned(b).toDouble() } else null
+            // Two or more bytes FF are how an unused memory cell reads (seen on the owner's car), not a value.
+            null -> if (size <= 4) { b -> if (size > 1 && b.all { it == UNUSED }) Double.NaN else unsigned(b).toDouble() } else null
             "uint8" -> if (size == 1) { b -> unsigned(b).toDouble() } else null
             "uint16" -> if (size == 2) { b -> unsigned(b).toDouble() } else null
             "uint32" -> if (size == 4) { b -> unsigned(b).toDouble() } else null
             "int8" -> if (size == 1) { b -> b[0].toDouble() } else null
             "int16" -> if (size == 2) { b -> unsigned(b).toShort().toDouble() } else null
             "int32" -> if (size == 4) { b -> unsigned(b).toInt().toDouble() } else null
-            "float" -> if (size == 4) { b -> Float.fromBits(unsigned(b).toInt()).toDouble() } else null
+            // Public definitions declare some one-byte items as float: one byte can only be a plain number.
+            "float" -> when (size) {
+                4 -> { b -> Float.fromBits(unsigned(b).toInt()).toDouble() }
+                1 -> { b -> unsigned(b).toDouble() }
+                else -> null
+            }
             else -> null
         }
     }
 
+    private const val UNUSED = 0xFF.toByte()
     private const val MAX_BYTES = 8
+    private const val MAX_CALCULATION_DEPTH = 4
 }
 
 /**
