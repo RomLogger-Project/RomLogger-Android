@@ -13,6 +13,7 @@ import io.github.zawa356.romlogger.core.util.SystemClock
 import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortException
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmError
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmInitResponse
+import io.github.zawa356.romlogger.core.vehicle.ssm.SsmModule
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmOutcome
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmTimeouts
 import kotlinx.coroutines.CancellationException
@@ -140,6 +141,9 @@ class SsmEcuSource(
         sink: ObservationSink,
     ) {
         var defined = initialDefined
+        fun notRead(ids: List<String>, init: SsmInitResponse?) = ids.map {
+            MissingValue(it, if (init?.transmission == null && catalog[it]?.module == SsmModule.TRANSMISSION) SsmMissingReasons.TCU_NO_RESPONSE else SsmMissingReasons.NOT_DEFINED)
+        }
         var undefinedMissing = initialUndefined.map { MissingValue(it, SsmMissingReasons.NOT_DEFINED) }
         /** Consecutive reconnects since the link last read (for [SsmEcuSourceConfig.reconnectDelaysMs]). */
         var reconnects = 0
@@ -196,6 +200,15 @@ class SsmEcuSource(
                     _state.value = SourceState(SourceStatus.ERROR, problem(EcuLinkFailure.Phase.INIT, INIT_FAILED, initError))
                     continue
                 }
+                if (initResponse != null && requested.any { catalog[it]?.module == SsmModule.TRANSMISSION }) {
+                    // One more try: the first request may fall into the tail of the ECU's answer. No answer = no such unit here.
+                    val tcu = (1..TCU_INIT_ATTEMPTS).firstNotNullOfOrNull { (reader.initTransmission() as? SsmOutcome.Ok)?.value }
+                    initResponse = initResponse.withTransmission(tcu)
+                    if (rebindAfterInit == null) {
+                        defined = initialDefined.filter { tcu != null || it.module == SsmModule.ENGINE }
+                        undefinedMissing = notRead(requested - defined.map { it.parameterId }.toSet(), initResponse)
+                    }
+                }
                 val rebind = rebindAfterInit
                 if (rebind != null && initResponse != null) {
                     val map = try {
@@ -208,7 +221,7 @@ class SsmEcuSource(
                         return
                     }
                     defined = requested.mapNotNull { map[it] }
-                    undefinedMissing = requested.filter { it !in map }.map { MissingValue(it, SsmMissingReasons.NOT_DEFINED) }
+                    undefinedMissing = notRead(requested.filter { it !in map }, initResponse)
                     if (defined.isEmpty() || defined.size > config.maxParameters) {
                         _state.value = SourceState(SourceStatus.ERROR,
                             if (defined.isEmpty()) "none of the requested parameters is readable for this ECU"
@@ -270,6 +283,7 @@ class SsmEcuSource(
         /** Detail of a RUNNING state while the ECU answers continuously / after that was given up. */
         const val CONTINUOUS = "continuous"
         const val CONTINUOUS_GIVEN_UP = "continuous_given_up"
+        private const val TCU_INIT_ATTEMPTS = 2
         private const val INIT_FAILED = "ECU init failed"
         private const val STOPPED_RESPONDING = "ECU stopped responding"
         private const val POLLING_FAILED = "ECU polling failed"

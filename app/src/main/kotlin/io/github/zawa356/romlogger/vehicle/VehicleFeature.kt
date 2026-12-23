@@ -139,6 +139,8 @@ enum class ParamSupportUi {
     /** ECU init capability bit says not supported. */
     NOT_SUPPORTED_BY_ECU,
     COMMUNICATION_FAILED,
+    /** It answers, but with a cell that is not in use or a value that cannot be converted. */
+    NO_USABLE_VALUE,
 }
 
 data class VehicleParamUi(
@@ -153,6 +155,8 @@ data class VehicleParamUi(
     val kindLabel: String? = null,
     /** Whether the vehicle's ECU can deliver it; null = no ECU was connected with this definition yet. */
     val onThisEcu: Boolean? = null,
+    /** How many addresses are read for it (the more, the slower); null = known only with the ECU. */
+    val addresses: Int? = null,
 )
 
 data class DefinitionUi(

@@ -13,6 +13,7 @@ import io.github.zawa356.romlogger.core.remote.MeasurementPlanJson
 import io.github.zawa356.romlogger.core.remote.MeasurementPlanTranslator
 import io.github.zawa356.romlogger.core.vehicle.EcuParameterSupport
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmInitResponse
+import io.github.zawa356.romlogger.core.vehicle.ssm.SsmModule
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -29,15 +30,19 @@ class DefinitionItemsTest {
         <parameter id="P3" name="Absent" ecubyteindex="8" ecubit="2"><address>0x14</address><conversions><conversion units="%" expr="x"/></conversions></parameter>
         <parameter id="P4" name="IAM" ecubyteindex="8" ecubit="2"><address>0x15</address><conversions><conversion units="multiplier" expr="x/16"/></conversions></parameter>
         <parameter id="P5" name="Gearbox Temp" target="2"><address>0x16</address><conversions><conversion units="C" expr="x-40"/></conversions></parameter>
+        <parameter id="P6" name="Trim (16-bit ECU)" ecubyteindex="8" ecubit="0"><address>0x17</address><conversions><conversion units="%" expr="x-128"/></conversions></parameter>
+        <parameter id="P7" name="Trim (32-bit ECU)" ecubyteindex="8" ecubit="0"><address>0x17</address><conversions><conversion units="%" expr="x/10"/></conversions></parameter>
         <parameter id="P200" name="Load"><depends><ref parameter="P1"/><ref parameter="P2"/></depends><conversions><conversion units="g/rev" expr="(P2*60)/P1" format="0.00"/></conversions></parameter>
         <parameter id="P201" name="Load in lb"><depends><ref parameter="P2"/><ref parameter="P200"/></depends><conversions><conversion units="x" expr="[P2:lb/min]+P200"/></conversions></parameter>
         <parameter id="P202" name="Needs Absent"><depends><ref parameter="P3"/></depends><conversions><conversion units="%" expr="P3*2"/></conversions></parameter>
         </parameters><switches>
         <switch id="S1" name="Clutch" byte="0x20" bit="3" ecubyteindex="8" target="1"/>
+        <switch id="S9" name="Park" byte="0x21" bit="0" ecubyteindex="8" target="2"/>
         <switch id="S2" name="Not Here" byte="0x20" bit="2" ecubyteindex="8" target="1"/>
         </switches><ecuparams>
         <ecuparam id="E1" name="IAM (4-byte)*"><ecu id="5E5E5E5E01"><address length="4">0xFF0000</address></ecu><conversions><conversion units="multiplier" expr="x" storagetype="float"/></conversions></ecuparam>
         <ecuparam id="E2" name="Fine Learning Knock*"><ecu id="5E5E5E5E01"><address length="4">0xFF0010</address></ecu><conversions><conversion units="degrees" expr="x" storagetype="float" format="0.00"/></conversions></ecuparam>
+        <ecuparam id="E4" name="Target Boost (4-byte)*"><ecu id="5E5E5E5E01"><address length="4">0xFF0030</address></ecu><conversions><conversion units="kPa" expr="x*2"/><conversion units="mmHg" expr="x" storagetype="float"/></conversions></ecuparam>
         <ecuparam id="E3" name="Other Car*"><ecu id="5E5E5E5E09"><address length="4">0xFF0020</address></ecu><conversions><conversion units="degrees" expr="x" storagetype="float"/></conversions></ecuparam>
         </ecuparams></protocol></protocols></logger>"""
     private fun catalogOf(xml: String) =
@@ -57,12 +62,14 @@ class DefinitionItemsTest {
         assertEquals(UnsupportedReason.ECU_ID_MISMATCH, items.getValue("ecu.E2").unsupported, "decided by the ECU")
         assertNotNull(c.vocabulary().find("ecu.E2"))
         assertFalse("ecu.P1" in items, "already there as ecu.engine_speed")
-        assertFalse("ecu.P5" in items, "of the transmission control unit")
+        val gearbox = items.getValue("ecu.P5")
+        assertEquals("TCU Gearbox Temp" to true, gearbox.name to gearbox.transmission)
+        assertEquals(listOf(2, 4, 4, 1), listOf("ecu.P2", "ecu.E2", "ecu.P200", "ecu.S1").map { items.getValue(it).addresses })
     }
 
     @Test fun theConnectedEcuDecidesWhatIsAvailable() {
         val now = c.items(init).associateBy { it.parameterId }
-        assertEquals(setOf("ecu.engine_speed", "ecu.iam", "ecu.P2", "ecu.P200", "ecu.P201", "ecu.S1", "ecu.E2"),
+        assertEquals(setOf("ecu.engine_speed", "ecu.iam", "ecu.P2", "ecu.P7", "ecu.P200", "ecu.P201", "ecu.S1", "ecu.E2", "ecu.E4"),
             now.values.filter { it.available }.map { it.parameterId }.toSet())
         assertEquals(UnsupportedReason.NOT_SUPPORTED_BY_ECU, now.getValue("ecu.P202").unsupported, "calculated from an unsupported item")
         assertEquals(UnsupportedReason.ECU_ID_MISMATCH, now.getValue("ecu.E3").unsupported)
@@ -85,6 +92,38 @@ class DefinitionItemsTest {
         assertEquals(4.0, gear.bind(listOf("ecu.P3"), null).addresses.getValue("ecu.P3").decode(byteArrayOf(4)))
     }
 
+    /** Seen in the public definition: one conversion of a float item has no type, and reading it as a number gives 150 million kPa. */
+    @Test fun aConversionWithoutATypeUsesTheTypeOfTheOthers() = assertEquals(-3.0, value("ecu.E4", 0xBF, 0xC0, 0, 0))
+
+    @Test fun anUnusedMemoryCellIsNotAValue() {
+        assertNull(value("ecu.P2", 0xFF, 0xFF))
+        assertEquals(655.34, value("ecu.P2", 0xFF, 0xFE))
+        assertEquals(25.5, value("ecu.P7", 0xFF), "one byte may really be 255")
+    }
+
+    @Test fun theConversionOfAnotherEcuGenerationIsNotOffered() {
+        val i = c.items(init).single { it.parameterId == "ecu.P6" }
+        assertEquals(UnsupportedReason.ECU_ID_MISMATCH, i.unsupported)
+        assertTrue("別の世代" in i.detail!!, i.detail)
+        assertTrue(c.bind(listOf("ecu.P6"), init).addresses.isEmpty())
+        assertTrue(c.items().single { it.parameterId == "ecu.P6" }.available, "not known before the ECU answered")
+    }
+
+    @Test fun itemsOfTheTransmissionNeedItsAnswer() {
+        val ids = listOf("ecu.P5", "ecu.S9")
+        assertEquals(setOf(SsmModule.TRANSMISSION), c.bind(ids, null).addresses.values.map { it.module }.toSet())
+        assertTrue(c.bind(ids, init).addresses.isEmpty())
+        assertEquals(UnsupportedReason.TRANSMISSION_NOT_SEEN, c.items(init).single { it.parameterId == "ecu.P5" }.unsupported)
+        // Its own capability bits: 0 is set for Park.
+        val both = init.withTransmission(SsmInitResponse(ByteArray(3), ByteArray(5), byteArrayOf(0x01)))
+        assertEquals(ids, c.bind(ids, both).addresses.keys.toList())
+        val o = EcuCapabilityObserver().apply {
+            beginRun("r"); onEcuIdentified("k", both, c.summary.fingerprint, false)
+            onEcuIdentified("k", init, c.summary.fingerprint, false) // the next run does not ask the transmission
+        }
+        assertTrue(CapabilityViews.of(c, o.current("r", c.summary.fingerprint)).parameters.map { it.parameterId }.containsAll(ids))
+    }
+
     @Test fun aStandInAndItsOwnItemCanBeBoundTogether() {
         val b = c.bind(listOf("ecu.E1", "ecu.iam", "ecu.E2"), init)
         assertEquals(listOf("ecu.E1", "ecu.iam", "ecu.E2"), b.addresses.keys.toList())
@@ -94,7 +133,7 @@ class DefinitionItemsTest {
         assertEquals(12, CapabilityViews.of(c, null).parameters.size)
         val o = EcuCapabilityObserver().apply { beginRun("r"); onEcuIdentified("k", init, c.summary.fingerprint, false); onRead("ecu.E2") }
         val told = CapabilityViews.of(c, o.current("r", c.summary.fingerprint)).parameters.associateBy { it.parameterId }
-        assertEquals(setOf("ecu.P2", "ecu.P200", "ecu.P201", "ecu.S1", "ecu.E2"), told.keys.filter { it.substringAfter('.').first().isUpperCase() }.toSet())
+        assertEquals(setOf("ecu.P2", "ecu.P7", "ecu.P200", "ecu.P201", "ecu.S1", "ecu.E2", "ecu.E4"), told.keys.filter { it.substringAfter('.').first().isUpperCase() }.toSet())
         assertEquals(CapabilityAvailability.VERIFIED_READABLE, told.getValue("ecu.E2").availability)
         assertEquals("Fine Learning Knock*" to "degrees", told.getValue("ecu.E2").let { it.name to it.unit })
         assertFalse(told.toString().contains("FF0010"), "addresses stay on the device")

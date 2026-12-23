@@ -58,7 +58,8 @@ internal data class ItemSelection(val measured: List<String>, val shown: List<St
 /** Items to offer: every word of [query] in the name or ID; [onlyThisEcu] hides what the vehicle's ECU cannot deliver. */
 internal fun filterItems(params: List<VehicleParamUi>, query: String, onlyThisEcu: Boolean, only: Collection<String>?): List<VehicleParamUi> {
     val words = query.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-    return params.filter { p ->
+    // What this vehicle cannot deliver stays in the list, marked, after everything else.
+    return params.sortedBy { it.onThisEcu == false }.filter { p ->
         (only == null || p.parameterId in only) && (!onlyThisEcu || p.onThisEcu != false) &&
             words.all { p.name.contains(it, ignoreCase = true) || p.parameterId.contains(it, ignoreCase = true) }
     }
@@ -79,7 +80,7 @@ internal fun ItemPickerDialog(
     var selection by remember { mutableStateOf(ItemSelection(measured.filter { it in known }, shown.filter { it in known })) }
     var query by remember { mutableStateOf("") }
     val ecuKnown = params.any { it.onThisEcu != null }
-    var onlyThisEcu by remember { mutableStateOf(true) }
+    var onlyThisEcu by remember { mutableStateOf(false) }
     var onlySelected by remember { mutableStateOf(false) }
     val rows = remember(params, query, onlyThisEcu, onlySelected, if (onlySelected) selection else null) {
         filterItems(params, query, onlyThisEcu, selection.measured.takeIf { onlySelected })
@@ -119,7 +120,8 @@ private fun ItemRow(p: VehicleParamUi, measured: Boolean, shown: Boolean, select
         Tick("表示", shown, enabled = shown || selection.canShow(p.parameterId), describedAs = "表示 ${p.name}", onChange = onShow)
         Column(Modifier.weight(1f)) {
             Text(p.name + (if (p.unit.isNotEmpty()) " (${p.unit})" else ""), color = MeterColors.Text)
-            Text("${paramKindLabel(p)} ・ ${p.parameterId} ・ ${supportLabel(p.support)}",
+            Text("${paramKindLabel(p)} ・ ${p.parameterId}${p.addresses?.let { " ・ ${it}番地" }.orEmpty()} ・ ${supportLabel(p.support)}" +
+                (p.detail?.let { " - $it" } ?: ""),
                 color = if (supportReadable(p.support)) MeterColors.Dim else MeterColors.Caution, fontSize = 12.sp)
         }
     }

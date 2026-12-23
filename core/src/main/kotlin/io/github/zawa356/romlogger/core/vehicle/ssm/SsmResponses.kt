@@ -30,6 +30,12 @@ class SsmInitResponse(ssmId: ByteArray, romId: ByteArray, capabilities: ByteArra
         return (caps[byteIndex].toInt() shr bit) and 1 == 1
     }
 
+    /** The answer of the transmission control unit on the same line; null = not asked, or it did not answer. */
+    var transmission: SsmInitResponse? = null
+        private set
+
+    fun withTransmission(tcu: SsmInitResponse?): SsmInitResponse = SsmInitResponse(ssm, rom, caps).also { it.transmission = tcu }
+
     override fun toString(): String = "SsmInitResponse(romId=<redacted>, capabilityBytes=${caps.size})"
 }
 
@@ -111,7 +117,8 @@ class SsmExchanger(
         send(out)?.let { return it }
         // After an app restart or a lost adapter the ECU may still be answering an older request.
         return receive(out.size * 2 + (expectedResponseDataLength ?: 64) + SsmProtocol.FRAME_OVERHEAD) { f ->
-            request.command == SsmProtocol.CMD_INIT && f.command == SsmProtocol.RESP_READ_ADDRESSES
+            // A late answer of the other control unit is not the answer to this request.
+            f.module != request.module || request.command == SsmProtocol.CMD_INIT && f.command == SsmProtocol.RESP_READ_ADDRESSES
         }
     }
 

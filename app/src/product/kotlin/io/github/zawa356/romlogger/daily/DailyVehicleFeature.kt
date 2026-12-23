@@ -353,7 +353,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
             },
             reconnectDelay = openPortFactory?.takeIf { auth?.automatic == true }?.let { f -> f::nextReconnectDelayMs })
         // Without a fixed rate a switch is judged against single reads, which is what a link that cannot do better falls back to.
-        val expectedHz = if (targetHz == AcquisitionRequest.FASTEST) DailyCatalogBridge.fastestHz(pre, ids) else targetHz
+        val expectedHz = DailyCatalogBridge.expectedHz(pre, ids, targetHz)
         val link = Link(ssm, openPortFactory, auth, adapterOpen, expectedHz)
         if (restore) restored = link
         else { beforeSwitch = if (remoteSwitch) current else null; switched = link.takeIf { remoteSwitch }; restored = null }
@@ -819,6 +819,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
             when (st.support) {
                 EcuParameterSupport.NOT_SUPPORTED -> runtimeSupport[id] = ParamSupportUi.NOT_SUPPORTED_BY_ECU
                 EcuParameterSupport.DEFINITION_MISMATCH -> runtimeSupport[id] = ParamSupportUi.ECU_ID_MISMATCH
+                EcuParameterSupport.COMMUNICATION_ERROR -> runtimeSupport[id] = ParamSupportUi.COMMUNICATION_FAILED
                 else -> {}
             }
         }
@@ -839,7 +840,10 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         }
         for (m in o.missing) {
             if (runtimeSupport[m.parameterId] == ParamSupportUi.VERIFIED) continue
-            if (m.reason == SsmMissingReasons.NO_RESPONSE || m.reason == SsmMissingReasons.BAD_RESPONSE) {
+            if (m.reason == SsmMissingReasons.DECODE_FAILED && o.provenance == Provenance.MEASURED) {
+                if (runtimeSupport.put(m.parameterId, ParamSupportUi.NO_USABLE_VALUE) != ParamSupportUi.NO_USABLE_VALUE) changed = true
+            }
+            if (m.reason == SsmMissingReasons.TCU_NO_RESPONSE || m.reason == SsmMissingReasons.NO_RESPONSE || m.reason == SsmMissingReasons.BAD_RESPONSE) {
                 if (runtimeSupport.put(m.parameterId, ParamSupportUi.COMMUNICATION_FAILED) != ParamSupportUi.COMMUNICATION_FAILED) changed = true
             }
         }
@@ -878,6 +882,8 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     private fun rememberDeliverable(cat: ProductCatalog, init: SsmInitResponse) {
         val ids = cat.items(init).filter { it.available }.map { it.parameterId }.toSet()
         prefs.edit().putStringSet(deliverableKey(cat), ids).apply()
+        // Only a run with an item of the transmission asks it; what it said stays known until it is asked again.
+        if (init.transmission != null) prefs.edit().putStringSet(deliverableKey(cat) + "_tcu", ids).apply()
     }
 
     private fun deliverableKey(cat: ProductCatalog) = "deliverable_" + cat.summary.fingerprint.takeLast(16)
@@ -902,8 +908,9 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         val mode = _ui.value.mode
         val acked = access.acknowledgement.isAcknowledged
         val deliverable = cat?.let { prefs.getStringSet(deliverableKey(it), null) }
+        val deliverableTcu = cat?.let { prefs.getStringSet(deliverableKey(it) + "_tcu", null) }
         val params = cat?.items().orEmpty().map { item ->
-            val onThisEcu = deliverable?.contains(item.parameterId)
+            val onThisEcu = (if (item.transmission) deliverableTcu else deliverable)?.contains(item.parameterId)
             val support = runtimeSupport[item.parameterId]
                 ?: if (item.parameterId in verified) ParamSupportUi.VERIFIED
                 else if (onThisEcu == false) ParamSupportUi.NOT_SUPPORTED_BY_ECU
@@ -912,16 +919,17 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                     UnsupportedReason.CONVERSION_UNSUPPORTED -> ParamSupportUi.CONVERSION_UNSUPPORTED
                     UnsupportedReason.ECU_ID_MISMATCH -> ParamSupportUi.ECU_ID_MISMATCH
                     UnsupportedReason.NOT_SUPPORTED_BY_ECU -> ParamSupportUi.NOT_SUPPORTED_BY_ECU
+                    UnsupportedReason.TRANSMISSION_NOT_SEEN -> ParamSupportUi.COMMUNICATION_FAILED
                     UnsupportedReason.AMBIGUOUS, UnsupportedReason.NOT_IN_DEFINITION, null -> ParamSupportUi.NOT_IN_DEFINITION
                 }
             VehicleParamUi(item.parameterId, item.name, item.unit, item.kind == CatalogItemKind.ECU_SPECIFIC, support,
-                if (onThisEcu != null) null else item.detail ?: item.unsupported?.let { reasonText(it) },
-                kindLabel = when (item.kind) {
+                if (item.transmission) "変速機の項目は実車で確認していません" else if (onThisEcu != null) null else item.detail ?: item.unsupported?.let { reasonText(it) },
+                kindLabel = listOfNotNull("変速機".takeIf { item.transmission }, when (item.kind) {
                     CatalogItemKind.CALCULATED -> "計算"
                     CatalogItemKind.SWITCH -> "スイッチ"
                     else -> null
-                },
-                onThisEcu = onThisEcu)
+                }).joinToString("・").ifEmpty { null },
+                onThisEcu = onThisEcu, addresses = item.addresses)
         }
         val expectedHz = cat?.let { c ->
             BuiltInProfiles.PRODUCT.filter { it.ecuTargetHz == AcquisitionRequest.FASTEST }
@@ -964,6 +972,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         UnsupportedReason.ECU_ID_MISMATCH -> "この ECU の定義がありません（ECU 接続後に判定）"
         UnsupportedReason.NOT_SUPPORTED_BY_ECU -> "ECU が非対応"
         UnsupportedReason.AMBIGUOUS -> "定義内で複数一致（推測しません）"
+        UnsupportedReason.TRANSMISSION_NOT_SEEN -> "変速機のコンピューターの応答を確認できていません"
     }
 
     private class TooLarge : IOException("too large")

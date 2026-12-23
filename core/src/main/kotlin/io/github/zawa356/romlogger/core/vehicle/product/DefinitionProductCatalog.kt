@@ -40,23 +40,31 @@ class DefinitionProductCatalog private constructor(
         val standIns = if (init == null) emptySet() else resolutions.mapNotNull { (pick(it, init) as? Pick.Use)?.parameter?.id }.toSet()
         val others = extra.all.filter { it.source.id !in standIns }
         val statuses = if (init == null) null else extra.bind(others, init).statuses
-        return resolutions.map { r -> item(r, init) } + others.map { extraItem(it, statuses?.getValue(it.source.id)?.support) }
+        return resolutions.map { r -> item(r, init) } + others.map { extraItem(it, statuses?.getValue(it.source.id)?.support, init) }
     }
 
-    private fun extraItem(i: DefinitionItems.Item, support: EcuParameterSupport?): CatalogItem {
+    private fun extraItem(i: DefinitionItems.Item, support: EcuParameterSupport?, init: SsmInitResponse?): CatalogItem {
         val problem = i.problem ?: when {
             support == null -> UnsupportedReason.ECU_ID_MISMATCH.takeIf { i.kind == CatalogItemKind.ECU_SPECIFIC }
             support == EcuParameterSupport.POSSIBLY_SUPPORTED -> null
             support == EcuParameterSupport.NOT_SUPPORTED -> UnsupportedReason.NOT_SUPPORTED_BY_ECU
+            support == EcuParameterSupport.COMMUNICATION_ERROR -> UnsupportedReason.TRANSMISSION_NOT_SEEN
             else -> UnsupportedReason.ECU_ID_MISMATCH
         }
-        val detail = when (problem) {
+        val detail = when {
+            problem == UnsupportedReason.TRANSMISSION_NOT_SEEN -> "変速機のコンピューターの応答を確認できていません"
+            problem == UnsupportedReason.ECU_ID_MISMATCH && extra.isForOtherEcu(i, init) -> "別の世代の ECU 用の換算です（この ECU では誤った値になります）"
+            else -> detailOf(problem, support)
+        }
+        return CatalogItem(i.def.parameterId, i.def.name, i.def.unit, i.kind, problem == null, problem, detail,
+            transmission = !i.source.inEngineEcu, addresses = i.addresses)
+    }
+
+    private fun detailOf(problem: UnsupportedReason?, support: EcuParameterSupport?): String = when (problem) {
             null -> "定義上は読取可能（実 ECU 未確認）"
             UnsupportedReason.NOT_SUPPORTED_BY_ECU -> "ECU の対応ビットが未設定です"
             UnsupportedReason.ECU_ID_MISMATCH -> if (support == null) "ECU 固有項目: ECU 未接続（接続後に ROM ID で判定）" else "接続中の ECU 用のアドレスが定義にありません"
             else -> "変換・格納型を安全に評価できません"
-        }
-        return CatalogItem(i.def.parameterId, i.def.name, i.def.unit, i.kind, problem == null, problem, detail)
     }
 
     override fun gauge(parameterId: String): GaugeHint? {
@@ -91,7 +99,7 @@ class DefinitionProductCatalog private constructor(
             for (i in others) {
                 val id = i.def.parameterId
                 statuses[id] = b.statuses.getValue(i.source.id).copy(parameterId = id, unit = i.def.unit)
-                b.addresses[i.source.id]?.let { a -> addresses[id] = SsmParameterAddress(id, a.addresses, a.byteLength, a.decode) }
+                b.addresses[i.source.id]?.let { a -> addresses[id] = SsmParameterAddress(id, a.addresses, a.byteLength, a.decode, a.module) }
             }
         }
         for (id in ids) {
@@ -212,7 +220,7 @@ class DefinitionProductCatalog private constructor(
                 version = definition.version,
                 fileLabel = fileLabel,
                 importedAtMs = importedAtMs,
-                totalParameters = definition.parametersOf(SsmDefinitionBinder.PROTOCOL_SSM).count { it.inEngineEcu },
+                totalParameters = definition.parametersOf(SsmDefinitionBinder.PROTOCOL_SSM).size,
                 mappedParameters = res.count { it !is Resolution.Unavailable } + extra.count { it.problem == null },
                 skippedEntries = definition.protocols.firstOrNull { it.id == SsmDefinitionBinder.PROTOCOL_SSM }?.skipped ?: 0,
                 synthetic = synthetic,
@@ -223,6 +231,7 @@ class DefinitionProductCatalog private constructor(
         private fun supportOf(reason: UnsupportedReason): EcuParameterSupport = when (reason) {
             UnsupportedReason.NOT_IN_DEFINITION -> EcuParameterSupport.NOT_IN_DEFINITION
             UnsupportedReason.NOT_SUPPORTED_BY_ECU -> EcuParameterSupport.NOT_SUPPORTED
+            UnsupportedReason.TRANSMISSION_NOT_SEEN -> EcuParameterSupport.COMMUNICATION_ERROR
             UnsupportedReason.CONVERSION_UNSUPPORTED, UnsupportedReason.ECU_ID_MISMATCH, UnsupportedReason.AMBIGUOUS ->
                 EcuParameterSupport.DEFINITION_MISMATCH
         }
@@ -232,6 +241,7 @@ class DefinitionProductCatalog private constructor(
             UnsupportedReason.CONVERSION_UNSUPPORTED -> "conversion or storage type not supported"
             UnsupportedReason.ECU_ID_MISMATCH -> "no address for this ECU ID"
             UnsupportedReason.NOT_SUPPORTED_BY_ECU -> "ECU capability bit clear"
+            UnsupportedReason.TRANSMISSION_NOT_SEEN -> "the transmission control unit did not answer"
             UnsupportedReason.AMBIGUOUS -> "ambiguous: more than one definition parameter matches"
         }
     }

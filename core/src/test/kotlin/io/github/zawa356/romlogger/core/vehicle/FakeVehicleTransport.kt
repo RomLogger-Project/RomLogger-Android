@@ -2,6 +2,7 @@ package io.github.zawa356.romlogger.core.vehicle
 
 import io.github.zawa356.romlogger.core.util.Clock
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmFrame
+import io.github.zawa356.romlogger.core.vehicle.ssm.SsmModule
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmOutcome
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmProtocol
 import java.util.ArrayDeque
@@ -62,6 +63,9 @@ class FakeVehicleTransport(
     var closed = false
         private set
 
+    /** The transmission control unit on the same line: its ROM ID, capabilities and memory are its own. Null = none, silent. */
+    var tcu: FakeVehicleTransport? = null
+
     val requests = mutableListOf<ByteArray>()
     val rejected = mutableListOf<ByteArray>()
     var idleReads = 0
@@ -87,6 +91,14 @@ class FakeVehicleTransport(
         val parsed = SsmFrame.parse(copy)
         if (parsed !is SsmOutcome.Ok) { rejected += copy; return bytes.size }
         val req = parsed.value.data()
+        val module = parsed.value.module
+        if (module != SsmModule.ENGINE && continuous == null) {
+            val unit = tcu ?: return bytes.size
+            unit.write(SsmFrame.request(req).toBytes(), timeoutMs)
+            val answer = ByteArray(512); val n = unit.read(answer, 0)
+            if (n > 0) enqueueRaw(SsmFrame.response((SsmFrame.parse(answer, 0, n) as SsmOutcome.Ok).value.data(), module).toBytes())
+            return bytes.size
+        }
         if (continuous != null) {
             if (ignoredWhileContinuous > 0) { ignoredWhileContinuous--; return bytes.size }
             // As on the owner's car: the current answer is broken off and the request itself is not answered.

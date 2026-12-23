@@ -3,6 +3,7 @@ package io.github.zawa356.romlogger.core.vehicle
 import io.github.zawa356.romlogger.core.acquisition.AcquisitionRequest
 import io.github.zawa356.romlogger.core.acquisition.SourceStatus
 import io.github.zawa356.romlogger.core.model.RawObservation
+import io.github.zawa356.romlogger.core.vehicle.ssm.SsmModule
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -58,6 +59,36 @@ class SsmCycleReaderTest {
         assertEquals(setOf("a=9 b=17 S=32 T=34"), List(50) { c.next() }.map { it.text() }.toSet(), "continuous again")
         assertNull(reader.stopContinuous())
         assertEquals("a=9", reader.poll(reader.plan(listOf(p("a", 0x101)))).text())
+    }
+
+    private fun gear(id: String, at: Int) = SsmParameterAddress(id, listOf(at), 1, { it[0].toDouble() }, SsmModule.TRANSMISSION)
+
+    @Test fun theTransmissionIsReadWithRequestsOfItsOwn() {
+        ecu.tcu = FakeVehicleTransport().also { it.putMemory(0x101, 77) }
+        val c = cycles(items = fast + gear("G", 0x101))
+        assertEquals(setOf("a=1 b=17 G=77"), List(20) { c.next().text() }.toSet(), "the same address in both units")
+        assertFalse(c.continuous)
+        assertEquals(setOf(0x10, 0x18), ecu.requests.map { it[1].toInt() }.toSet())
+    }
+
+    @Test fun aSilentTransmissionNeverDisturbsTheEngineItems() {
+        ecu.tcu = FakeVehicleTransport()
+        val c = cycles(items = fast + gear("G", 0x101))
+        c.next(); ecu.tcu = null
+        val rest = List(30) { c.next() }
+        assertTrue(rest.all { it.values.map { v -> v.value } == listOf(1.0, 17.0) && it.errors.isEmpty() && it.missing.single().parameterId == "G" })
+        assertEquals(SsmMissingReasons.TCU_NO_RESPONSE, rest.last().missing.single().reason)
+        assertTrue(c.continuous, "back to continuous answers")
+        assertEquals(4, ecu.requests.count { it[1].toInt() == 0x18 }, "one answered, three not")
+    }
+
+    @Test fun anEcuThatIgnoresLongRequestsIsAskedForLess() {
+        repeat(0x40) { ecu.putMemory(0x1000 + it * 2, it) }
+        ecu.silentWhen = { (it.size - 7) / 3 > 40 }
+        val c = SsmCycleReader(reader, List(64) { p("i$it", 0x1000 + it * 2) }, emptySet(), null)
+        val results = List(6) { c.next() }
+        assertEquals(listOf(0, 0, 64, 64, 64, 64), results.map { it.values.size })
+        assertEquals(63.0, results.last().values.last().value)
     }
 
     @Test fun aStopTheEcuMissedIsRepeated() {

@@ -14,6 +14,8 @@ import io.github.zawa356.romlogger.core.vehicle.LinkFault
 object SsmProtocol {
     const val HEADER: Int = 0x80
     const val ADDR_ECU: Int = 0x10
+    /** Transmission control unit on the same line (automatic cars). NOT verified on a vehicle. */
+    const val ADDR_TCU: Int = 0x18
     const val ADDR_TESTER: Int = 0xF0
 
     const val CMD_INIT: Int = 0xBF
@@ -54,6 +56,9 @@ object SsmProtocol {
         return sum and 0xFF
     }
 }
+
+/** The control unit a request goes to and an answer comes from. */
+enum class SsmModule(val address: Int) { ENGINE(SsmProtocol.ADDR_ECU), TRANSMISSION(SsmProtocol.ADDR_TCU) }
 
 enum class SsmErrorKind {
     /** No complete response before the deadline. */

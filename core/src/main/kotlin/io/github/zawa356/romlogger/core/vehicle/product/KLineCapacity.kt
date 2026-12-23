@@ -9,6 +9,7 @@ import io.github.zawa356.romlogger.core.vehicle.SsmParameterAddress
 import io.github.zawa356.romlogger.core.vehicle.SsmReadSchedule
 import io.github.zawa356.romlogger.core.vehicle.SsmReader
 import io.github.zawa356.romlogger.core.vehicle.VehicleTransport
+import io.github.zawa356.romlogger.core.vehicle.ssm.SsmModule
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmProtocol
 
 /**
@@ -105,9 +106,16 @@ object KLineCapacity {
         return 1000.0 / SsmReadSchedule(all, SLOW_PARAMETERS).turns.map { estimate(it, timing).cycleMs }.average()
     }
 
-    /** Like [fastestHz] with continuous answers, which always carry every item. */
-    fun continuousHz(binding: SsmDefinitionBinding, ids: List<String>, timing: KLineSetting = KLineSetting()): Double =
-        1000.0 / timing.continuousMs(ids.sumOf { binding.addresses[it]?.byteLength ?: 4 })
+    /** Like [fastestHz] with continuous answers, which always carry every item; there are none with items of the transmission. */
+    fun continuousHz(binding: SsmDefinitionBinding, ids: List<String>, timing: KLineSetting = KLineSetting()): Double {
+        val addresses = ids.sumOf { binding.addresses[it]?.byteLength ?: 4 }
+        return if (addresses > SsmProtocol.MAX_ADDRESSES_PER_REQUEST || ids.any { binding.addresses[it]?.module == SsmModule.TRANSMISSION }) fastestHz(binding, ids, timing)
+        else 1000.0 / timing.continuousMs(addresses)
+    }
+
+    /** What a link is measured against: the rate asked for, or without one what single reads achieve ([fastestHz]). */
+    fun expectedHz(binding: SsmDefinitionBinding, ids: List<String>, targetHz: Double): Double =
+        if (targetHz == AcquisitionRequest.FASTEST) fastestHz(binding, ids) else targetHz
 
     /**
      * Refusal reason (Japanese, for the user and the remote-plan failure report) or null when

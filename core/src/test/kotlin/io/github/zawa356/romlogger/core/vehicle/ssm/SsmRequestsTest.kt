@@ -45,7 +45,7 @@ class SsmRequestsTest {
         assertEquals(setOf("init", "readAddresses", "readBlock"), builders.map { it.name }.toSet(),
             "new request builders must be reviewed against the read-only allowlist")
         val sampleArgs: Map<Class<*>, Any> = mapOf(java.util.List::class.java to listOf(0x000008, 0x00000E),
-            Boolean::class.javaPrimitiveType!! to true, Int::class.javaPrimitiveType!! to 8)
+            Boolean::class.javaPrimitiveType!! to true, Int::class.javaPrimitiveType!! to 8, SsmModule::class.java to SsmModule.TRANSMISSION)
         val commands = builders.map { m ->
             val args = m.parameterTypes.map { sampleArgs.getValue(it) }.toTypedArray()
             val req = m.invoke(SsmRequests, *args) as SsmRequest

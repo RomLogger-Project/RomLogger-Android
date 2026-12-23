@@ -32,6 +32,8 @@ enum class UnsupportedReason {
     NOT_SUPPORTED_BY_ECU,
     /** More than one definition parameter matches; never guessed. */
     AMBIGUOUS,
+    /** Item of the transmission control unit, which did not answer or was not asked yet. */
+    TRANSMISSION_NOT_SEEN,
 }
 
 enum class CatalogItemKind { STANDARD, ECU_SPECIFIC, CALCULATED, SWITCH }
@@ -45,6 +47,10 @@ data class CatalogItem(
     val available: Boolean,
     val unsupported: UnsupportedReason? = null,
     val detail: String? = null,
+    /** Read from the transmission control unit, not from the engine ECU. */
+    val transmission: Boolean = false,
+    /** Addresses to read: each costs time in every cycle. Null = decided by the ECU. */
+    val addresses: Int? = null,
 )
 
 data class GaugeHint(val min: Double?, val max: Double?, val decimals: Int)

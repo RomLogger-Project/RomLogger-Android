@@ -71,6 +71,7 @@ internal fun supportLabel(s: ParamSupportUi): String = when (s) {
     ParamSupportUi.ECU_ID_MISMATCH -> "未取得: ECU ID不一致または未確認"
     ParamSupportUi.NOT_SUPPORTED_BY_ECU -> "未取得: ECUが非対応"
     ParamSupportUi.COMMUNICATION_FAILED -> "未取得: 通信失敗"
+    ParamSupportUi.NO_USABLE_VALUE -> "未取得: 応答はあるが、使える値が入っていない"
 }
 
 internal fun supportReadable(s: ParamSupportUi): Boolean = s == ParamSupportUi.CANDIDATE || s == ParamSupportUi.VERIFIED

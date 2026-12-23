@@ -5,6 +5,7 @@ import io.github.zawa356.romlogger.core.acquisition.SourceStatus
 import io.github.zawa356.romlogger.core.model.ChannelKind
 import io.github.zawa356.romlogger.core.model.Provenance
 import io.github.zawa356.romlogger.core.model.RawObservation
+import io.github.zawa356.romlogger.core.vehicle.ssm.SsmModule
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -75,6 +76,27 @@ class SsmEcuSourceTest {
         assertTrue(transports.first().closed)
         assertEquals(SourceStatus.RUNNING, src.state.value.status)
         src.stop()
+    }
+
+    /** Cars with a manual gearbox: the engine items are recorded as without the item of the transmission. */
+    @Test
+    fun anItemOfTheTransmissionIsReadWhereThereIsOneAndMissingElsewhere() = runTest {
+        for (present in listOf(true, false)) {
+            val clock = ManualClock()
+            val fake = FakeVehicleTransport(clock).also { TestParams.fill(it) }
+            if (present) fake.tcu = FakeVehicleTransport().also { it.putMemory(0x49, 90) }
+            val gear = SsmParameterAddress("ecu.P104", listOf(0x49), 1, { it[0] - 50.0 }, SsmModule.TRANSMISSION)
+            val got = Collections.synchronizedList(mutableListOf<RawObservation>())
+            val src = SsmEcuSource({ fake }, catalog + (gear.parameterId to gear), backgroundScope, clock, SsmEcuSourceConfig(fastReads = true))
+            src.start(AcquisitionRequest(listOf("ecu.coolant_temp", "ecu.P104"), AcquisitionRequest.FASTEST)) { got += it }
+            runCurrent(); advanceTimeBy(500); runCurrent()
+            assertEquals(SourceStatus.RUNNING, src.state.value.status)
+            assertTrue(got.size > 5 && got.all { o -> o.values.any { it.parameterId == "ecu.coolant_temp" } })
+            if (present) assertEquals(setOf<Double?>(40.0), got.map { o -> o.values.single { it.parameterId == "ecu.P104" }.value }.toSet())
+            else assertEquals(setOf(SsmMissingReasons.TCU_NO_RESPONSE), got.map { it.missing.single().reason }.toSet())
+            assertEquals(if (present) null else SsmEcuSource.CONTINUOUS, src.state.value.detail)
+            src.stop(); runCurrent()
+        }
     }
 
     @Test

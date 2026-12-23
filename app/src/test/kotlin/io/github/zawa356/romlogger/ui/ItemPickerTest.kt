@@ -52,6 +52,8 @@ class ItemPickerTest {
         assertEquals(listOf("ecu.E3"), ids("e3"))
         assertEquals(listOf("ecu.P2", "ecu.E2"), ids("", only = true))
         assertEquals(listOf("ecu.E2"), ids("", selected = listOf("ecu.E2")))
+        assertEquals("unsupported ones stay, last", listOf("b", "a"),
+            filterItems(listOf(param("a", "x", false), param("b", "x", true)), "", false, null).map { it.parameterId })
         assertEquals("not known yet", 1, filterItems(listOf(param("ecu.P9", "x", null)), "", true, null).size)
     }
 
@@ -60,6 +62,8 @@ class ItemPickerTest {
         compose.setContent {
             RomLoggerTheme { ItemPickerDialog(params, listOf("ecu.P2", "ecu.gone"), emptyList(), { it.size * 10.0 }, {}, { m, s -> saved = m to s }) }
         }
+        compose.onNodeWithText("Other Car (u)").assertExists()
+        compose.onNodeWithText("この車で読める項目だけ").performClick()
         compose.onNodeWithText("Other Car (u)").assertDoesNotExist()
         compose.onNodeWithText("検索（例: boost）").performTextInput("knock")
         compose.onNodeWithContentDescription("計測 Mass Airflow").assertDoesNotExist()

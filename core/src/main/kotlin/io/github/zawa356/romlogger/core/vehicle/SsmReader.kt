@@ -11,6 +11,7 @@ import io.github.zawa356.romlogger.core.vehicle.ssm.SsmErrorKind
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmExchanger
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmFrame
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmInitResponse
+import io.github.zawa356.romlogger.core.vehicle.ssm.SsmModule
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmOutcome
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmProtocol
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmRequests
@@ -27,7 +28,12 @@ class SsmParameterAddress(
     val addresses: List<Int>,
     val byteLength: Int,
     val decode: (ByteArray) -> Double?,
+    /** The control unit that has these addresses. */
+    val module: SsmModule,
 ) {
+    constructor(parameterId: String, addresses: List<Int>, byteLength: Int, decode: (ByteArray) -> Double?) :
+        this(parameterId, addresses, byteLength, decode, SsmModule.ENGINE)
+
     init {
         require(parameterId.isNotEmpty()) { "parameterId empty" }
         require(byteLength in 1..8) { "byteLength out of range" }
@@ -50,6 +56,8 @@ object SsmMissingReasons {
     const val BAD_RESPONSE = "ecu_bad_response"
     const val DECODE_FAILED = "decode_failed"
     const val NOT_DEFINED = "not_in_ecu_definition"
+    /** The transmission control unit does not answer (a car without one, or it stopped); the engine ECU is read on. */
+    const val TCU_NO_RESPONSE = "tcu_no_response"
 }
 
 /** One polling cycle: values that were read and the parameters that were not. */
@@ -67,7 +75,10 @@ data class SsmPollResult(
 }
 
 /** Items of one request; [block]: their addresses are consecutive and read with one 0xA0 request. */
-internal class SsmChunk(val items: List<SsmParameterAddress>, val block: Boolean = false)
+internal class SsmChunk(val items: List<SsmParameterAddress>, val block: Boolean = false) {
+    val module: SsmModule get() = items.first().module
+    val addresses: Int get() = items.sumOf { it.byteLength }
+}
 
 /** Validated, request-split polling plan. Create via [SsmReader.plan]. */
 class SsmPollPlan internal constructor(
@@ -108,21 +119,30 @@ class SsmReader(
         }
     }
 
+    /** Asks the transmission control unit who it is. Most cars have none that answers here: a failure is no fault of the link. */
+    fun initTransmission(): SsmOutcome<SsmInitResponse> =
+        when (val r = exchanger.exchange(SsmRequests.init(SsmModule.TRANSMISSION))) {
+            is SsmOutcome.Failed -> r
+            is SsmOutcome.Ok -> SsmResponses.parseInit(r.value)
+        }
+
     /**
      * Validates the guard and splits into requests without splitting a parameter. With [blockReads],
-     * consecutive addresses are read as a block where that takes less time ([SsmBlockReads]).
+     * consecutive addresses are read as a block where that takes less time ([SsmBlockReads]). Items of
+     * the transmission control unit get requests of their own, after those of the engine ECU.
      */
-    fun plan(parameters: List<SsmParameterAddress>, blockReads: Boolean = false): SsmPollPlan {
+    fun plan(parameters: List<SsmParameterAddress>, blockReads: Boolean = false, addressesPerRequest: Int = maxAddressesPerRequest): SsmPollPlan {
         require(parameters.isNotEmpty()) { "no parameters" }
         require(parameters.size <= maxParameters) { "too many parameters: ${parameters.size} > $maxParameters" }
         require(parameters.map { it.parameterId }.toSet().size == parameters.size) { "duplicate parameterId" }
-        val (blocks, single) = if (blockReads) SsmBlockReads.split(parameters) else emptyList<List<SsmParameterAddress>>() to parameters
+        val (engine, transmission) = parameters.partition { it.module == SsmModule.ENGINE }
+        val (blocks, single) = if (blockReads) SsmBlockReads.split(engine) else emptyList<List<SsmParameterAddress>>() to engine
         val chunks = blocks.mapTo(mutableListOf()) { SsmChunk(it, block = true) }
         var current = mutableListOf<SsmParameterAddress>()
         var addrCount = 0
-        for (p in single) {
-            require(p.byteLength <= maxAddressesPerRequest) { "parameter wider than one request" }
-            if (addrCount + p.byteLength > maxAddressesPerRequest) {
+        for (p in single + transmission) {
+            require(p.byteLength <= addressesPerRequest) { "parameter wider than one request" }
+            if (current.isNotEmpty() && (addrCount + p.byteLength > addressesPerRequest || p.module != current[0].module)) {
                 chunks += SsmChunk(current)
                 current = mutableListOf()
                 addrCount = 0
@@ -142,7 +162,7 @@ class SsmReader(
         stopContinuous()?.let { e -> return result(capturedAt, plan.parameters, SsmOutcome.Failed(e)) }
         for (chunk in plan.chunks) {
             val addresses = chunk.items.flatMap { it.addresses }
-            val request = if (chunk.block) SsmRequests.readBlock(addresses.first(), addresses.size) else SsmRequests.readAddresses(addresses)
+            val request = if (chunk.block) SsmRequests.readBlock(addresses.first(), addresses.size) else SsmRequests.readAddresses(addresses, module = chunk.module)
             val code = if (chunk.block) SsmProtocol.RESP_READ_BLOCK else SsmProtocol.RESP_READ_ADDRESSES
             val r = result(capturedAt, chunk.items, bytesOf(exchanger.exchange(request, 1 + addresses.size), addresses.size, code))
             values += r.values
