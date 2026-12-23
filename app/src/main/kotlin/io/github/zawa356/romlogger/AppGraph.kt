@@ -54,6 +54,7 @@ import io.github.zawa356.romlogger.core.sync.ConnectionScope
 import io.github.zawa356.romlogger.core.sync.LiveScopedAgentApi
 import io.github.zawa356.romlogger.core.sync.ScopedCredentials
 import io.github.zawa356.romlogger.core.sync.OkHttpAgentApi
+import io.github.zawa356.romlogger.core.sync.RequestTimingLog
 import io.github.zawa356.romlogger.core.sync.StatusReporter
 import io.github.zawa356.romlogger.core.sync.SyncEngine
 import io.github.zawa356.romlogger.core.sync.SyncRunner
@@ -236,7 +237,10 @@ class AppGraph(context: Context) {
         ExecutorTicker(Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "mock-sources").apply { isDaemon = true } }, SystemClock)
     }
 
-    val apiFactory: AgentApiFactory by lazy { OkHttpAgentApi.factory() }
+    val apiFactory: AgentApiFactory by lazy {
+        OkHttpAgentApi.factory(OkHttpAgentApi.defaultClient().newBuilder()
+            .eventListenerFactory(RequestTimingLog { android.util.Log.i("RomLoggerSync", it) }).build())
+    }
 
     /** For status and remote commands: refuses bodies for another device/vehicle than the live scope. */
     private val api: AgentApi by lazy { LiveScopedAgentApi(::connectionScope, apiFactory) }
