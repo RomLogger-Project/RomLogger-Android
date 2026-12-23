@@ -20,4 +20,4 @@ Sprint 1残課題・P0/P1を確認後、実機でSDK/USB/センサー/CarPlay共
 
 現況（2026-12-21）: Sprint 2・3 は main 統合済み。Sprint 4-A（実機操作なしの先行開発、[S4 台帳](progress/S4.md)）は統合 Draft PR でレビュー中。Sprint 4-B（BP5/X10 の実車受入、[手順](testing/s4-field-acceptance.md)）はオーナーの指示待ち。
 
-定義XMLの自動取り込み（2026-12-22 追加、[台帳](progress/definition-delivery.md)）: Serverに登録した定義XMLを車載機が取り込む。Android側は PR #85、Server側は PR #164（2026-12-23 00:21 JST に本番へ反映、定義は未登録）。使い捨て環境の本物のServerとの結合試験と Beam Pro での確認は合格。残りは、所有者による本番Serverへの登録と X10 での確認。登録するまでは従来のファイル選択で動く。
+定義XMLの自動取り込み（2026-12-22 追加、[台帳](progress/definition-delivery.md)）: Serverに登録した定義XMLを車載機が取り込む。Android側は PR #85、Server側は PR #164（2026-12-23 00:21 JST に本番へ反映）。使い捨て環境の本物のServerとの結合試験と Beam Pro での確認は合格。X10（rc.4）が本番Serverに登録された定義を取り込んだことも確認済み（2026-12-23）。その定義で、実車走行中の ECU 読み取りも合格。
