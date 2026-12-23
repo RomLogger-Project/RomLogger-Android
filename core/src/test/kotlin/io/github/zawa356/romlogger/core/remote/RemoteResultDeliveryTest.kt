@@ -28,6 +28,7 @@ class RemoteResultDeliveryTest {
     private var settings = AppSettings(serverBaseUrl = "https://a.invalid", deviceId = uuid(), vehicleId = uuid())
     private var server = FakeCommandServer()
     private var allowed = true
+    private var ecuRead = true
     private var applied = 0
     private var reportStatus: Int? = null
     /** What the device itself knows about registrations (the spool). */
@@ -53,7 +54,7 @@ class RemoteResultDeliveryTest {
             RemoteActions.APPLY_MEASUREMENT_PLAN to MockApplyMeasurementPlanHandler(true, { true }, { applied++; afterApply(); true }, { true })),
             DefaultLocalSafetyGate({ false }, { false }, { flags.aiChangesSuspended }),
             { LocalRemoteState(observedProfileRevisionId = profile) }, enabled = { allowed },
-            profileRegistered = { _, id -> id !in knownUnregistered })
+            profileRegistered = { _, id -> id !in knownUnregistered }, mayClaim = { ecuRead })
     }
 
     private fun lease(action: String = RemoteActions.APPLY_MEASUREMENT_PLAN) = WireCommandLease(uuid(), action, uuid(),
@@ -103,6 +104,21 @@ class RemoteResultDeliveryTest {
         n.p.pollOnce()
         assertEquals(all, server.statesFor(l.commandId))
         assertEquals(1, applied, "never executed again")
+    }
+
+    /** Right after the start of a recording the ECU is not read yet: a change taken then would be refused and lost. */
+    @Test fun aChangeStaysAtTheServerUntilTheEcuIsRead() {
+        server.planRevisionId = uuid()
+        val l = lease()
+        server.queue += l
+        ecuRead = false
+        val n = Node()
+        repeat(3) { assertEquals(PollOutcome.NoCommand, n.p.pollOnce()) }
+        assertEquals(0, server.claims.size)
+        assertTrue(server.reconciles.isNotEmpty(), "the Server still learns the state")
+        ecuRead = true
+        assertEquals(CommandState.VERIFIED, assertIs<PollOutcome.Processed>(n.p.pollOnce()).state)
+        assertEquals(1, applied)
     }
 
     /** The profile is registered between two polls: the result is not sent before that only to be refused. */

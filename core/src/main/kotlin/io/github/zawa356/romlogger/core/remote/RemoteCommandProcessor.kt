@@ -69,6 +69,11 @@ class RemoteCommandProcessor(
     private val features: RemoteContractFeatures = RemoteContractFeatures.LEGACY,
     /** (ConnectionScope.registrationKey, profile revision) -> already registered at that Server. */
     private val profileRegistered: (String, String) -> Boolean = { _, _ -> true },
+    /**
+     * False while the ECU of the current run is not read (yet): a change of the measurement would be refused
+     * then, so it stays queued at the Server. Reports and reconcile go on.
+     */
+    private val mayClaim: () -> Boolean = { true },
 ) {
     private var recovered = false
 
@@ -125,6 +130,7 @@ class RemoteCommandProcessor(
         } else {
             revision = snap.revision
         }
+        if (!mayClaim()) return PollOutcome.NoCommand
         val claim = api.claim(WireClaimRequest(
             deviceId = cfg.deviceId, vehicleId = cfg.vehicleId,
             currentPlanRevisionId = claimPlanRevision(),

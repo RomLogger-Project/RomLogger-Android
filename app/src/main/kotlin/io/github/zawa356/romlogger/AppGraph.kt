@@ -399,6 +399,10 @@ class AppGraph(context: Context) {
             // Server #144-#146 extensions stay off until the Server publishes the confirmed contract.
             features = contractFeatures,
             profileRegistered = { scope, id -> spool.isProfileRegistered(id, scope) },
+            mayClaim = {
+                session.snapshot.value.sources[io.github.zawa356.romlogger.core.model.ChannelKind.ECU]
+                    ?.let { it.status == io.github.zawa356.romlogger.core.acquisition.SourceStatus.RUNNING } ?: true
+            },
         )
     }
 
