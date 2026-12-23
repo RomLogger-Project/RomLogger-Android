@@ -11,8 +11,8 @@ plugins {
 // reads productVersionCode from the line below, so keep that line a plain number.
 // -Promlogger.updateTestBuild=N (1, 2) makes the Nth following version for the CI in-place update
 // test only; the release workflow never passes it.
-val productVersion = "0.1.0-rc.2"
-val productVersionCode = 101
+val productVersion = "0.1.0-rc.3"
+val productVersionCode = 102
 val updateTestBuild = providers.gradleProperty("romlogger.updateTestBuild").orNull?.toInt() ?: 0
 
 android {

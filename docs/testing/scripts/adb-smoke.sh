@@ -111,6 +111,18 @@ scroll_find() { # scroll_find <mode> <text> [max_swipes]
   done
   return 1
 }
+# step_find <mode> <text> [max_steps]: small slow steps that cannot fling past a row (same as
+# adb-ui-lib.sh).
+step_find() {
+  local i pos wh w h
+  for i in $(seq 0 "${3:-20}"); do
+    if dump_ui && pos=$(find_node "$1" "$2"); then echo "$pos"; return 0; fi
+    wh=$(screen_box); w=${wh% *}; h=${wh#* }
+    adb shell input swipe $((w / 2)) $((h * 3 / 4)) $((w / 2)) $((h / 2)) 900
+    sleep 1
+  done
+  return 1
+}
 service_running() { sh_adb dumpsys activity services $PKG | grep -q "MeasurementService"; }
 service_foreground() { sh_adb dumpsys activity services $PKG | grep -q "isForeground=true"; }
 
@@ -232,7 +244,10 @@ fi
 if scroll_find exact "▶ 詳細設定（開発者向け）" 20 >/dev/null; then
   screenshot settings-normal-bottom
   tap_text exact "▶ 詳細設定（開発者向け）" 5 >/dev/null
-  if scroll_find exact "Server URL（手動）" 4 >/dev/null; then record settings_advanced PASS "詳細設定 expands (manual connection inside)"; else record settings_advanced FAIL "manual connection not inside 詳細設定"; fi
+  # A tap that lands while the column still settles only stops the scroll: tap once more.
+  sleep 1
+  if dump_ui && find_node exact "▶ 詳細設定（開発者向け）" >/dev/null; then tap_text exact "▶ 詳細設定（開発者向け）" 5 >/dev/null; fi
+  if step_find exact "Server URL（手動）" 20 >/dev/null; then record settings_advanced PASS "詳細設定 expands (manual connection inside)"; else record settings_advanced FAIL "manual connection not inside 詳細設定"; tr '>' '\n' < "$OUT/ui-last.xml" | grep -o ' text="[^"]\+"' | head -40; fi
   screenshot settings-advanced
 else
   record settings_advanced FAIL "▶ 詳細設定（開発者向け） not found"
