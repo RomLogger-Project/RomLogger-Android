@@ -7,9 +7,10 @@ record() { printf '%s\t%s\t%s\n' "$1" "$2" "${3:-}" | tee -a "$RESULTS"; }
 sh_adb() { adb shell "$@" 2>/dev/null | tr -d '\r'; }
 
 dump_ui() { # -> $OUT/ui-last.xml
-  adb shell uiautomator dump /sdcard/rl-ui.xml >/dev/null 2>&1 || return 1
-  adb pull /sdcard/rl-ui.xml "$OUT/ui-last.xml" >/dev/null 2>&1 || return 1
-  adb shell rm -f /sdcard/rl-ui.xml >/dev/null 2>&1
+  # One adb call: this runs several hundred times per test.
+  adb exec-out "rm -f /sdcard/rl-ui.xml; uiautomator dump /sdcard/rl-ui.xml >/dev/null 2>&1; cat /sdcard/rl-ui.xml 2>/dev/null" > "$OUT/ui-last.xml.new" 2>/dev/null
+  [ -s "$OUT/ui-last.xml.new" ] || return 1
+  mv "$OUT/ui-last.xml.new" "$OUT/ui-last.xml"
 }
 
 # find_node <mode> <text>: mode = exact|prefix|regex. Prints "x y" of the node center.
@@ -92,7 +93,7 @@ PY
 
 swipe() { # swipe up|down (content direction: up = scroll towards the end)
   local wh w h
-  dump_ui >/dev/null 2>&1; wh=$(screen_box); w=${wh% *}; h=${wh#* }
+  wh=$(screen_box); w=${wh% *}; h=${wh#* } # window size of the last dump; a dump here would cost seconds
   if [ "$1" = up ]; then adb shell input swipe $((w / 2)) $((h * 4 / 5)) $((w / 2)) $((h / 4)) 300
   else adb shell input swipe $((w / 2)) $((h / 4)) $((w / 2)) $((h * 4 / 5)) 300; fi
   sleep 1
@@ -107,7 +108,11 @@ scroll_find() {
   done
   return 1
 }
-scroll_top() { local i; for i in 1 2 3 4 5 6 7 8; do swipe down; done; }
+scroll_top() { # quick flings in one adb call; landing exactly does not matter at the top
+  local wh w h; wh=$(screen_box); w=${wh% *}; h=${wh#* }
+  adb shell "for i in 1 2 3 4 5 6 7 8 9 10; do input swipe $((w / 2)) $((h / 4)) $((w / 2)) $((h * 4 / 5)) 100; sleep 0.3; done"
+  sleep 1
+}
 
 screenshot() {
   SHOT=$((SHOT + 1))
@@ -155,13 +160,20 @@ stop_logging() {
   tap_text prefix "← メーター" 10 >/dev/null || adb shell input keyevent KEYCODE_BACK
 }
 
+# step_scroll up|down: 40 % of the window at about 240 px/s, too slow to fling, so every row passes
+# through the visible part.
+step_scroll() {
+  local wh w h a b
+  wh=$(screen_box); w=${wh% *}; h=${wh#* }; a=$((h * 3 / 4)); b=$((h * 7 / 20))
+  [ "$1" = up ] || { a=$b; b=$((h * 3 / 4)); }
+  adb shell input swipe $((w / 2)) $a $((w / 2)) $b $(((h * 2 / 5) * 1000 / 240))
+  sleep 0.3
+}
 step_find() { # step_find <mode> <text> [max_steps]: from here down, small steps that cannot fling past a row
-  local i pos wh w h
+  local i pos
   for i in $(seq 0 "${3:-60}"); do
     if dump_ui && pos=$(find_node "$1" "$2"); then echo "$pos"; return 0; fi
-    wh=$(screen_box); w=${wh% *}; h=${wh#* }
-    adb shell input swipe $((w / 2)) $((h * 3 / 4)) $((w / 2)) $((h / 2)) 900
-    sleep 1
+    step_scroll up
   done
   return 1
 }
@@ -186,7 +198,7 @@ set_debug_mode() {
 # no_demo_check <step>: reads the open settings (developer part closed) to the end; without debug mode
 # nothing synthetic may be offered.
 no_demo_check() {
-  local i all="$OUT/$1-texts.txt" prev= cur hits wh w h
+  local i all="$OUT/$1-texts.txt" prev= cur hits
   scroll_top; : > "$all"
   for i in $(seq 1 60); do
     if dump_ui; then
@@ -194,8 +206,7 @@ no_demo_check() {
       [ -n "$cur" ] && [ "$cur" = "$prev" ] && break
       echo "$cur" >> "$all"; prev=$cur
     fi
-    wh=$(screen_box); w=${wh% *}; h=${wh#* }
-    adb shell input swipe $((w / 2)) $((h * 3 / 4)) $((w / 2)) $((h / 2)) 900; sleep 1
+    step_scroll up
   done
   hits=$(grep -E '合成|デモ|SYNTHETIC|MOCK' "$all" | sort -u | tr '\n' ' ')
   if ! grep -q '定義XMLを選択' "$all" || ! grep -q '▶ 詳細設定' "$all"; then record "$1" FAIL "settings not read to the end: $(sort -u "$all" | tr '\n' ' ' | cut -c1-1200)"

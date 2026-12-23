@@ -1,9 +1,13 @@
 name: android
 
+# Branches are tested through their pull request (a draft is enough), main after each merge
+# (release.yml needs that run). Without a pull request: start this workflow by hand on the branch.
+# Pushing to a branch with an open pull request used to run everything twice.
 on:
   push:
-    branches: [main, "sprint/**", "task/**", "claude/**"]
+    branches: [main]
   pull_request:
+    paths-ignore: ["**.md"]
   workflow_dispatch:
     inputs:
       emulator_api:
@@ -25,7 +29,46 @@ concurrency:
   group: android-${{ github.ref }}
   cancel-in-progress: true
 
+# unit-tests, build and field-apk start together. The emulator jobs wait only for the APKs of
+# `build`; a failure in any job still fails the run.
 jobs:
+  unit-tests:
+    # Synthetic inputs only. No vehicle, home network, secrets or signing keys.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Core unit tests (pure JVM)
+        run: ./gradlew :core:test
+      - name: App unit tests (Robolectric)
+        run: ./gradlew :app:testDebugUnitTest
+      - name: Upload meter pictures (invented values, 1280x800)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: meter-pictures-${{ github.sha }}
+          path: app/build/meter-pictures/
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Lint (debug and release)
+        run: ./gradlew :app:lintDebug :app:lintRelease
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports-${{ github.sha }}
+          path: |
+            core/build/reports/
+            app/build/reports/
+            app/build/test-results/
+            core/build/test-results/
+          retention-days: 14
+
   build:
     # Synthetic inputs only. No vehicle, home network, secrets or signing keys.
     runs-on: ubuntu-24.04
@@ -51,26 +94,10 @@ jobs:
           echo "VEHICLE_GATE_STATUS=$(echo "$out" | sed -n 's/^vehicle_send_gate=//p' | tail -1)" >> "$GITHUB_ENV"
       - name: Release version and draft scripts (fake tags and gh, S9)
         run: docs/testing/scripts/check-release-scripts.sh
-      - name: Core unit tests (pure JVM)
-        run: ./gradlew --no-daemon :core:test
-      - name: App unit tests (Robolectric)
-        run: ./gradlew --no-daemon :app:testDebugUnitTest
-      - name: Upload meter pictures (invented values, 1280x800)
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: meter-pictures-${{ github.sha }}
-          path: app/build/meter-pictures/
-          if-no-files-found: warn
-          retention-days: 14
-      - name: Lint
-        run: ./gradlew --no-daemon :app:lintDebug
-      - name: Assemble debug APK
-        run: ./gradlew --no-daemon :app:assembleDebug
-      - name: Lint + assemble release APK (S7 product, unsigned; the release key is never available here)
+      - name: Assemble debug APK and release APK (S7 product, unsigned; the release key is never available here)
         env:
           ROMLOGGER_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: ./gradlew --no-daemon :app:lintRelease :app:assembleRelease
+        run: ./gradlew :app:assembleDebug :app:assembleRelease
       - name: Assemble baseline debug APK (old version for the in-job update test)
         id: baseline
         continue-on-error: true  # update test then reports NOT_RUN; never hides candidate failures
@@ -85,7 +112,7 @@ jobs:
           # still tests the in-place schema/settings migration of the old data.
           sed -i 's/^        debug {$/        debug {\n            applicationIdSuffix = ".debug"/' "$RUNNER_TEMP/baseline/app/build.gradle.kts"
           grep -q 'applicationIdSuffix = ".debug"' "$RUNNER_TEMP/baseline/app/build.gradle.kts"
-          (cd "$RUNNER_TEMP/baseline" && ./gradlew --no-daemon :app:assembleDebug)
+          (cd "$RUNNER_TEMP/baseline" && ./gradlew :app:assembleDebug)
           mkdir -p baseline-apk
           cp "$RUNNER_TEMP"/baseline/app/build/outputs/apk/debug/*.apk baseline-apk/romlogger-baseline-${BASELINE_SHA:0:7}-debug.apk
       - name: APK facts (sha256, signing, debuggable, network config, gate)
@@ -159,9 +186,10 @@ jobs:
           v2="$RUNNER_TEMP/v2-unsigned.apk"
           v3="$RUNNER_TEMP/v3-unsigned.apk"
           cp app/build/outputs/apk/release/app-release-unsigned.apk "$v1"
-          ./gradlew --no-daemon :app:assembleRelease -Promlogger.updateTestBuild=1
+          # Same sources with another version number: lint already ran on v1.
+          ./gradlew :app:assembleRelease -x :app:lintVitalRelease -Promlogger.updateTestBuild=1
           cp app/build/outputs/apk/release/app-release-unsigned.apk "$v2"
-          ./gradlew --no-daemon :app:assembleRelease -Promlogger.updateTestBuild=2
+          ./gradlew :app:assembleRelease -x :app:lintVitalRelease -Promlogger.updateTestBuild=2
           cp app/build/outputs/apk/release/app-release-unsigned.apk "$v3"
           mkdir -p release-test release-facts
           sign() { # <key> <in> <out>
@@ -186,17 +214,6 @@ jobs:
         with:
           name: romlogger-release-testsigned-${{ github.sha }}
           path: release-test/
-          retention-days: 14
-      - name: Upload reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: reports-${{ github.sha }}
-          path: |
-            core/build/reports/
-            app/build/reports/
-            app/build/test-results/
-            core/build/test-results/
           retention-days: 14
 
   emulator-smoke:
@@ -344,9 +361,14 @@ jobs:
     # Synthetic MOCK data only: no vehicle, ECU, server, home network, secrets or signing keys.
     # Missing KVM or an emulator that does not boot in time is reported as NOT RUN
     # (job stays green with a warning); a failed smoke step fails the job.
+    # Each test installs the app from scratch, so each runs on its own emulator at the same time.
     needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [smoke, update, capability]
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 35
     env:
       API: ${{ github.event.inputs.emulator_api || '33' }}
       BOOT_TIMEOUT_S: "600"
@@ -429,10 +451,10 @@ jobs:
             echo "::warning::emulator did not boot within ${BOOT_TIMEOUT_S}s: smoke NOT RUN"
             echo "- emulator boot: timeout after ${BOOT_S}s -> smoke **NOT RUN**" >> "$GITHUB_STEP_SUMMARY"
           fi
-      # S7-D: the product UI of the release variant (non-debuggable, final applicationId), then the
+      # S7-D: the product UI of the release variant (non-debuggable, final applicationId), and the
       # in-place update with un-ACKed data.
       - name: Release smoke (refusal without a vehicle, no demo input by default, debug mode run, debug mode OFF)
-        if: ${{ !cancelled() && steps.boot.outputs.ok == 'true' }}
+        if: matrix.test == 'smoke' && steps.boot.outputs.ok == 'true'
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           rc=0
@@ -441,7 +463,7 @@ jobs:
           cat release-smoke-out/summary.md >> "$GITHUB_STEP_SUMMARY" || true
           exit $rc
       - name: Release in-place update (un-ACKed records, registration, settings, definition)
-        if: ${{ !cancelled() && steps.boot.outputs.ok == 'true' }}
+        if: matrix.test == 'update' && steps.boot.outputs.ok == 'true'
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           rc=0
@@ -454,7 +476,7 @@ jobs:
       # S11-A: the ordinary app route against a real, disposable Server on this runner (public repo, pinned
       # commit; throwaway DB, CA and pairing code). No capability snapshot is registered by the test.
       - name: Check out RomRaiderServer (isolated Server for the capability E2E)
-        if: ${{ !cancelled() && steps.boot.outputs.ok == 'true' }}
+        if: matrix.test == 'capability' && steps.boot.outputs.ok == 'true'
         uses: actions/checkout@v4
         with:
           repository: zawa356/RomRaiderServer
@@ -462,7 +484,7 @@ jobs:
           path: romraider-server
           persist-credentials: false
       - name: Capability sync to AI measurement change (release app, real isolated Server)
-        if: ${{ !cancelled() && steps.boot.outputs.ok == 'true' }}
+        if: matrix.test == 'capability' && steps.boot.outputs.ok == 'true'
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           sudo systemctl start postgresql.service
@@ -475,7 +497,7 @@ jobs:
         if: always() && steps.kvm.outputs.available == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: release-emulator-smoke-api${{ env.API }}-${{ github.sha }}
+          name: release-emulator-${{ matrix.test }}-api${{ env.API }}-${{ github.sha }}
           path: |
             release-smoke-out/
             release-update-out/
@@ -490,7 +512,6 @@ jobs:
   # OpenPort, ECU, server, home network, secrets or signing keys. The APK is signed with this
   # run's throwaway debug key. Docs: docs/progress/S4B-B2-ci.md.
   field-apk:
-    needs: build  # standard tests/lint/APK policy of this trigger passed first
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
