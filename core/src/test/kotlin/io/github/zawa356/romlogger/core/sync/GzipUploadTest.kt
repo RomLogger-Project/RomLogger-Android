@@ -84,6 +84,20 @@ class GzipUploadTest {
         assertAllStored(500)
     }
 
+    @Test fun aRelayErrorWithoutTheAnnouncementKeepsGzip() {
+        supportGzip()
+        f.addEcu(run, 384)
+        val engine = f.engine()
+        engine.runOnce()
+        server.gzipAnnounced = false
+        server.batchFaults += FakeAgentServer.Fault.Status(502)
+        engine.runOnce()
+        server.gzipAnnounced = true
+        f.drain(engine)
+        assertEquals(listOf(false, true, true, true), compressed())
+        assertAllStored(384)
+    }
+
     @Test fun anAnnouncementOnAnErrorCounts() {
         supportGzip()
         f.addEcu(run, 128)

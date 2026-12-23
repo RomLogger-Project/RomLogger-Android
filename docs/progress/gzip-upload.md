@@ -1,6 +1,6 @@
 # 計測データ送信の gzip 圧縮（Issue #62）
 
-取り決めは RomRaiderServer `docs/interfaces/server_agent_wire_v1.md` §4.6（#148、Draft PR #170、936a1dc 時点）。Server 側は未統合・本番未反映。
+取り決めは RomRaiderServer `docs/interfaces/server_agent_wire_v1.md` §4.6（#148、PR #170、936a1dc 時点）。Server の main に統合済み、本番は未反映（2026-12-23）。対応前の Server にはこれまでどおり非圧縮で送る。
 
 ## 端末の動作
 
@@ -12,7 +12,7 @@
 - ほかのエラーと通信断では、圧縮の状態を変えない。
 - 状態はメモリーだけに持つ。アプリの再起動や接続先の変更で非圧縮に戻る。
 - 計測周期、項目、精度、端末内の保存、ACK、`record_id`、1回の上限（128件、圧縮前 256 KiB）は変えない。
-- §4.6 にある「端末の設定で無効にできる」は**未実装**。Server がヘッダーを止めれば全端末が非圧縮に戻るため、任意にするよう Server 側へ提案した。
+- 端末に圧縮を止める設定はない（Server 側と合意し、任意になる）。止めるときは Server の `ROMLOGGER_ANNOUNCE_GZIP`（追加予定）で通知を止める。
 
 ## 大きさの試算
 
@@ -27,7 +27,7 @@
 
 ## 試験
 
-`GzipUploadTest`（模擬 Server）: 対応、旧 Server、旧版への巻き戻し（400・413・415・422）、圧縮の拒否、5xx、応答の喪失、Server 側での停止、展開後の 413、不正な記録の隔離、小さい本文。
+`GzipUploadTest`（模擬 Server）: 対応、旧 Server、旧版への巻き戻し（400・413・415・422）、圧縮の拒否、5xx、応答の喪失、Server 側での停止、展開後の 413、ヘッダーのない 502、不正な記録の隔離、小さい本文。
 
 `LiveGzipUploadE2ETest`（使い捨ての実 Server、`docs/testing/scripts/live-server-up.sh`、合成400件、2026-12-23）: どちらの Server でも、保存された値は記録した値とすべて一致した。
 
