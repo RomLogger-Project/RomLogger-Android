@@ -333,6 +333,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        // After onCreate has handled an attach intent; a run it started is not started twice.
+        graph.usbAutoStart.onAppShown(graph.usbAttach.state.value)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)

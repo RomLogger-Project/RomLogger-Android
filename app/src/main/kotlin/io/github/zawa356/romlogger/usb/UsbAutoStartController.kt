@@ -41,6 +41,10 @@ interface StopTimer {
  *   away for at least [detachGraceMs] is a new drive and starts a run again (the process often
  *   outlives the drive); a shorter glitch never restarts what the user stopped. That start ends the
  *   user stop ([clearUserStop]), so the new run takes remote changes like any other run.
+ * - Nobody presses start in the car: showing the app starts a run too when the adapter is already
+ *   attached ([onAppShown]), once per process and again after the device slept (ignition off) for at
+ *   least [detachGraceMs]. Such a sleep also ends a user stop: it is a new drive, even if the adapter
+ *   kept its power or its detach is only delivered after waking up.
  * - A detach stops the run after [detachGraceMs] only if this controller started it. A
  *   re-attach within the grace time cancels the stop and keeps the same run (short
  *   connector glitches do not split runs). Manual runs keep recording GNSS/IMU on detach.
@@ -65,6 +69,8 @@ class UsbAutoStartController(
     private val persist: (Boolean) -> Unit = {},
     private val detachGraceMs: Long = DEFAULT_DETACH_GRACE_MS,
     private val clearUserStop: () -> Unit = {},
+    /** Total deep sleep since boot (elapsedRealtime - uptimeMillis). */
+    private val sleptMs: () -> Long = { 0L },
 ) {
     private val _status = MutableStateFlow<UsbAutoStartStatus>(UsbAutoStartStatus.Idle)
     val status: StateFlow<UsbAutoStartStatus> = _status.asStateFlow()
@@ -92,11 +98,15 @@ class UsbAutoStartController(
      * becomes active, on detach (a re-plug may retry) and when the start is refused.
      */
     private var startPending = false
+    /** [sleptMs] when the last run ended (a user stop ends with it). */
+    private var sleptAtRunEnd = sleptMs()
+    /** [sleptMs] when [onAppShown] last looked; null = not yet in this process. */
+    private var sleptAtShown: Long? = null
 
     /** Collects both inputs. Call once (owner: AppGraph), after the attached-device scan. */
     fun bind(usbState: StateFlow<UsbAttachState>, loggerState: StateFlow<LoggerState>) {
         // The current values are a baseline, not events: an adapter that is already attached
-        // when the app opens does not start a run (only an attach does).
+        // when the process starts does not start a run by itself (see [onAppShown]).
         usbGranted = usbState.value.isPermissionGranted()
         usbAttached = usbState.value != UsbAttachState.NONE
         loggerActive = loggerState.value.let { it == LoggerState.LOGGING || it == LoggerState.STARTING }
@@ -135,6 +145,7 @@ class UsbAutoStartController(
         }
         if (wasActive && !active) {
             stopping = false
+            sleptAtRunEnd = sleptMs()
             if (restartQueued) {
                 restartQueued = false
                 return // the queued run is still ours
@@ -169,6 +180,22 @@ class UsbAutoStartController(
         onGranted()
     }
 
+    /**
+     * The app came to the front with the adapter in [state]. Not an attach, so it counts only as the first
+     * look of this process or the first one after a long sleep: coming back from another screen, or a
+     * start that was refused, does not start runs again and again.
+     */
+    fun onAppShown(state: UsbAttachState) {
+        val slept = sleptMs()
+        val since = sleptAtShown
+        sleptAtShown = slept
+        if (since != null && slept - since < detachGraceMs) return
+        if (!state.isPermissionGranted() || stopDeadline != null) return
+        usbGranted = true
+        usbAttached = true
+        onGranted()
+    }
+
     /** The absence ends with the attach itself, not with a permission given later. */
     private fun noteAttached() {
         val since = detachedAtMs ?: return
@@ -177,7 +204,7 @@ class UsbAutoStartController(
     }
 
     private fun onGranted() {
-        val afterAbsence = newConnection
+        val afterAbsence = newConnection || sleptMs() - sleptAtRunEnd >= detachGraceMs
         newConnection = false
         val deadline = stopDeadline
         if (deadline != null) {
@@ -203,7 +230,7 @@ class UsbAutoStartController(
             // (stopping a service that is not running is harmless).
             setStartedByUsb(true)
             _status.value = UsbAutoStartStatus.RunningByUsb
-            Log.i(TAG, "measurement started by USB attach")
+            Log.i(TAG, "measurement started by USB attach or app start")
         } catch (e: RuntimeException) {
             // ForegroundServiceStartNotAllowedException (IllegalStateException) etc.
             startPending = false

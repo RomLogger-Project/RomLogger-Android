@@ -196,6 +196,7 @@ class AppGraph(context: Context) {
             clock = android.os.SystemClock::elapsedRealtime,
             persistedStartedByUsb = runtimePrefs.usbStartedRun,
             persist = { runtimePrefs.usbStartedRun = it },
+            sleptMs = { android.os.SystemClock.elapsedRealtime() - android.os.SystemClock.uptimeMillis() },
         ).also { c ->
             usbAttach.scanAttached() // adopt an already attached + permitted adapter first
             c.bind(usbAttach.state, session.snapshot.map { it.loggerState }.stateIn(appScope, SharingStarted.Eagerly, session.snapshot.value.loggerState))
