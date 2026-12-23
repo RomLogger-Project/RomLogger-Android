@@ -30,7 +30,7 @@
 - HTTPS＋端末別Bearerトークン、MCP認証とは分離。TLS検証必須。入口のTraefik/Authentik/Entra IDに依存させず、新規ブローカーも不要。
 - 既存の製品版契約を優先。 [wire v1](https://github.com/zawa356/RomRaiderServer/blob/main/docs/interfaces/server_agent_wire_v1.md)、[Server #73](https://github.com/zawa356/RomRaiderServer/issues/73)、[#76](https://github.com/zawa356/RomRaiderServer/issues/76) を参照。Server実装とOpenAPIの基準SHAを記録。未マージPRは確定仕様としない。GPS/IMUや表示設定の未対応部分はローカル保持・模擬検証として分離し、Server側Issue候補として報告する。
 - 不変record ID、run全体の一意なsequence、source/segment/profileの対応、定義先行登録、原子的ACKと再送、認証失効、操作の期限・対象・承認・重複防止を守る。
-- 定義XMLの配布は独立した契約 `logger_definition_delivery_v1.md` 版1.0（Server [PR #164](https://github.com/zawa356/RomRaiderServer/pull/164)、未マージ）に従う。Android側の設計は [architecture.md](architecture.md) の「定義XMLの取り込み」。
+- 定義XMLの配布は独立した契約 `logger_definition_delivery_v1.md` 版1.0（Server [PR #164](https://github.com/zawa356/RomRaiderServer/pull/164)、main 統合済み）に従う。Android側の設計は [architecture.md](architecture.md) の「定義XMLの取り込み」。
 
 ## R6: 技術と配布
 - Kotlin主体、Java併用。OSSの既存コードは必要なく移植・翻訳しない。Android対応済OSS、PC用Javaからの切出し、プラットフォーム依存部のみ移植、新規実装の順。ライセンス・配布可否と実際の対応根拠を確認する。非公開・無許諾コードは取り込まない。

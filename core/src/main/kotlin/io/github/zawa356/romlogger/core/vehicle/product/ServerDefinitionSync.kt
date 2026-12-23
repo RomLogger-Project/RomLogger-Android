@@ -11,6 +11,7 @@ import io.github.zawa356.romlogger.core.util.Clock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 enum class ServerDefinitionState {
     /** No finished check yet (since the start of the process or a new registration). */
@@ -67,6 +68,8 @@ class ServerDefinitionSync(
     private val _status = MutableStateFlow(ServerDefinitionStatus())
     val status: StateFlow<ServerDefinitionStatus> = _status.asStateFlow()
 
+    /** The Server's version as of the last finished check. */
+    @Volatile private var serverSha: String? = null
     private var attemptScope: ConnectionScope? = null
     private var failures = 0
     /** Next automatic check; null = not before a restart, another connection or the button. */
@@ -108,6 +111,22 @@ class ServerDefinitionSync(
         return failures > 0
     }
 
+    /**
+     * The definition in use was changed on the device: corrects the shown state without waiting for the
+     * next check. Not serialized with [runOnce], which may be waiting for the network.
+     */
+    fun localDefinitionChanged() {
+        val active = host.activeFingerprint()
+        _status.update {
+            when {
+                it.state != ServerDefinitionState.UP_TO_DATE && it.state != ServerDefinitionState.LOCAL_CHOICE_KEPT -> it
+                active == null -> ServerDefinitionStatus()
+                active == serverSha -> ServerDefinitionStatus(ServerDefinitionState.UP_TO_DATE)
+                else -> ServerDefinitionStatus(ServerDefinitionState.LOCAL_CHOICE_KEPT)
+            }
+        }
+    }
+
     /** False = interrupted by a run. */
     private fun check(sc: ConnectionScope, force: Boolean): Boolean {
         val api = apiFactory.create(sc)
@@ -124,6 +143,7 @@ class ServerDefinitionSync(
             is ApiResult.NetworkError -> { retryLater(null); return true }
             is ApiResult.NotConfigured -> { stop(ServerDefinitionState.UNSUPPORTED_BY_SERVER); return true }
         }
+        serverSha = offer.sha256
         val key = sc.registrationKey
         val active = host.activeFingerprint()
         if (active == offer.sha256) {

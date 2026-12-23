@@ -83,6 +83,8 @@ class SyncEngine(
     private var batchLimit = config.maxRecords.coerceIn(1, 128)
     private var consecutiveFailures = 0
     private var nextAttemptAtMs: Long? = null
+    /** The current delay follows a failed connection, not an answer of the Server. */
+    private var waitsForConnection = false
     private var lastAckAtMs: Long? = null
     private var ackedBatch = false
 
@@ -223,7 +225,7 @@ class SyncEngine(
                     }
                     else -> return Step.Stop(handleGenericHttp(ctx, res, "profile registration"))
                 }
-                is ApiResult.NetworkError -> return Step.Stop(fail("profile registration: ${res.message}", null))
+                is ApiResult.NetworkError -> return Step.Stop(fail("profile registration: ${res.message}", null, connection = true))
                 is ApiResult.NotConfigured -> {
                     publish(SyncPhase.NOT_CONFIGURED, res.reason)
                     return Step.Stop(SyncCycleResult.BLOCKED)
@@ -340,7 +342,7 @@ class SyncEngine(
             is ApiResult.HttpError -> handleBatchError(ctx, res, sent, fromBisect)
             is ApiResult.NetworkError -> {
                 if (fromBisect) bisectQueue.addFirst(sent)
-                Step.Stop(fail("batch outcome unknown: ${res.message}", null))
+                Step.Stop(fail("batch outcome unknown: ${res.message}", null, connection = true))
             }
             is ApiResult.NotConfigured -> {
                 publish(SyncPhase.NOT_CONFIGURED, res.reason)
@@ -551,8 +553,9 @@ class SyncEngine(
     }
 
     /** Count a failure and schedule the next attempt (Retry-After wins when given). */
-    private fun fail(reason: String, retryAfterSec: Long?, phase: SyncPhase = SyncPhase.BACKOFF): SyncCycleResult {
+    private fun fail(reason: String, retryAfterSec: Long?, phase: SyncPhase = SyncPhase.BACKOFF, connection: Boolean = false): SyncCycleResult {
         consecutiveFailures++
+        waitsForConnection = connection
         val delay = if (retryAfterSec != null) {
             (retryAfterSec * 1000).coerceIn(0, config.maxRetryAfterMs)
         } else {
@@ -563,6 +566,12 @@ class SyncEngine(
         nextAttemptAtMs = clock.nowMs() + delay
         publish(phase, reason)
         return SyncCycleResult.BACKING_OFF
+    }
+
+    override fun onServerReachableAgain(): Boolean {
+        if (nextAttemptAtMs == null || !waitsForConnection) return false
+        nextAttemptAtMs = null // the failure count stays: the next failure waits as long as before
+        return true
     }
 
     private fun idle(result: SyncCycleResult): SyncCycleResult {

@@ -11,6 +11,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import org.junit.After
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -63,6 +64,27 @@ class SyncEngineTest {
         // New batch_id for the resend; record IDs unchanged.
         assertTrue(batches[0]["batch_id"] != batches[1]["batch_id"])
         assertEquals(f.server.sentRecordIds().take(3), f.server.sentRecordIds().drop(3))
+    }
+
+    @Test fun aReachableServerEndsTheWaitAfterFailedConnectionsButNotOneItAskedFor() {
+        f.addEcu(f.newRun(), 2)
+        val e = f.engine()
+        assertFalse(e.onServerReachableAgain(), "nothing is waiting")
+        repeat(7) { // an outage of about two minutes: the next attempt would be minutes away
+            f.server.batchFaults += FakeAgentServer.Fault.DisconnectBeforeCommit
+            assertEquals(SyncCycleResult.BACKING_OFF, e.runOnce())
+            if (it < 6) f.clock.advance(5 * 60_000)
+        }
+        f.clock.advance(10_000)
+        assertEquals(SyncCycleResult.BACKING_OFF, e.runOnce())
+        assertTrue(e.onServerReachableAgain())
+        assertEquals(SyncCycleResult.PROGRESS, e.runOnce())
+
+        f.addEcu(f.newRun(), 2)
+        f.server.batchFaults += FakeAgentServer.Fault.Status(503, retryAfter = "120")
+        assertEquals(SyncCycleResult.BACKING_OFF, e.runOnce())
+        assertFalse(e.onServerReachableAgain())
+        assertEquals(SyncCycleResult.BACKING_OFF, e.runOnce())
     }
 
     @Test fun ct05_disconnectBeforeCommitKeepsPending() {

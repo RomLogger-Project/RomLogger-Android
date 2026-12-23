@@ -22,4 +22,10 @@ interface SyncRunner {
 
     /** The last cycle committed a full batch: more sendable records are probably waiting. */
     val lastBatchFull: Boolean get() = false
+
+    /**
+     * Another request reached the Server after an outage: do not wait out the delay that failed
+     * connections have built up. True when something was waiting. Delays the Server asked for stay.
+     */
+    fun onServerReachableAgain(): Boolean = false
 }

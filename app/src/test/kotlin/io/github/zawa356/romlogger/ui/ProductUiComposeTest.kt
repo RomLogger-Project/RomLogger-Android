@@ -198,6 +198,12 @@ class ProductUiComposeTest {
         assertEquals(listOf("fetch"), fake.calls)
     }
 
+    @Test fun aFailedCheckSaysWhetherADefinitionIsStillInUse() {
+        val s = ServerDefinitionStatus(ServerDefinitionState.RETRYING)
+        assertEquals("Serverの定義XMLを確認できませんでした。今の定義を使い続け、あとで自動的に再試行します", serverDefinitionText(s, hasDefinition = true))
+        assertEquals("Serverの定義XMLを取り込めませんでした。あとで自動的に再試行します", serverDefinitionText(s, hasDefinition = false))
+    }
+
     @Test fun withoutPairingOnlyTheManualChoiceIsOffered() {
         settings(VehicleUi(serverDefinition = ServerDefinitionStatus(ServerDefinitionState.NOT_PAIRED)))
         compose.onNodeWithText("ペアリングすると、Serverに登録した定義XMLを自動で取り込みます").assertExists()
