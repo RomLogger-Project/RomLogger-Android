@@ -85,6 +85,13 @@ class SsmCycleReader(
     private var plans: List<SsmPollPlan> = emptyList()
     private var cycle = 0L
 
+    /** Why these items cannot be one continuous request: null = they can. */
+    val singleReadsBecause: String? get() = when {
+        parameters.any { it.module == SsmModule.TRANSMISSION } -> SsmEcuSource.SINGLE_READS_TCU
+        !oneContinuousRequest -> SsmEcuSource.SINGLE_READS + parameters.sumOf { it.byteLength }
+        else -> null
+    }
+
     /** The latest cycle was a continuous answer. */
     var continuous = false
         private set

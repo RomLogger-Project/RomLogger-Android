@@ -94,9 +94,23 @@ class SsmEcuSourceTest {
             assertTrue(got.size > 5 && got.all { o -> o.values.any { it.parameterId == "ecu.coolant_temp" } })
             if (present) assertEquals(setOf<Double?>(40.0), got.map { o -> o.values.single { it.parameterId == "ecu.P104" }.value }.toSet())
             else assertEquals(setOf(SsmMissingReasons.TCU_NO_RESPONSE), got.map { it.missing.single().reason }.toSet())
-            assertEquals(if (present) SsmEcuSource.SINGLE_READS else SsmEcuSource.CONTINUOUS, src.state.value.detail)
+            assertEquals(if (present) SsmEcuSource.SINGLE_READS_TCU else SsmEcuSource.CONTINUOUS, src.state.value.detail)
             src.stop(); runCurrent()
         }
+    }
+
+    /** The screen says why the ECU is asked once per answer: how many addresses the chosen items have. */
+    @Test
+    fun moreAddressesThanOneRequestAreNamedInTheState() = runTest {
+        val clock = ManualClock()
+        val fake = FakeVehicleTransport(clock)
+        val items = (0 until 13).associate { i -> "p$i" to SsmParameterAddress.contiguous("p$i", 0x1000 + 8 * i, 4) { 1.0 } }
+        items.values.flatMap { it.addresses }.forEach { fake.putMemory(it, 1) }
+        val src = SsmEcuSource({ fake }, items, backgroundScope, clock, SsmEcuSourceConfig(fastReads = true))
+        src.start(AcquisitionRequest(items.keys.toList(), AcquisitionRequest.FASTEST)) { }
+        runCurrent(); advanceTimeBy(500); runCurrent()
+        assertEquals("${SsmEcuSource.SINGLE_READS}52", src.state.value.detail)
+        src.stop()
     }
 
     @Test

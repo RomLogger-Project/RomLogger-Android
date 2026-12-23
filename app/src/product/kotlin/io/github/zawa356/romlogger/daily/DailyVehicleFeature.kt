@@ -66,6 +66,7 @@ import io.github.zawa356.romlogger.core.vehicle.product.ServerDefinitionSync
 import io.github.zawa356.romlogger.core.vehicle.product.SyntheticProductDefinition
 import io.github.zawa356.romlogger.core.vehicle.product.UnsupportedReason
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmInitResponse
+import io.github.zawa356.romlogger.core.vehicle.ssm.SsmProtocol
 import io.github.zawa356.romlogger.usb.AndroidUsbBulkIo
 import io.github.zawa356.romlogger.usb.UsbAttachHandler
 import io.github.zawa356.romlogger.usb.UsbAttachState
@@ -378,8 +379,9 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                     SourceStatus.RUNNING -> "読取中" + when (st.detail) {
                         SsmEcuSource.CONTINUOUS -> "・連続"
                         SsmEcuSource.CONTINUOUS_GIVEN_UP -> "・連続は中止"
-                        SsmEcuSource.SINGLE_READS -> "・1回ずつ"
-                        else -> ""
+                        SsmEcuSource.SINGLE_READS_TCU -> "・1回ずつ（変速機の項目あり）"
+                        else -> st.detail?.takeIf { it.startsWith(SsmEcuSource.SINGLE_READS) }
+                            ?.let { "・1回ずつ（${it.removePrefix(SsmEcuSource.SINGLE_READS)}番地。連続は${SsmProtocol.ADDRESSES_PER_REQUEST}番地まで）" }.orEmpty()
                     } + (if (provenance == Provenance.SYNTHETIC) "（合成）" else "")
                     SourceStatus.CONNECTING -> if ((a?.consecutiveReconnects ?: 0) > 0)
                         "再接続 ${a!!.consecutiveReconnects}/${DailyVehicleLimits.MAX_CONSECUTIVE_RECONNECTS}" else "接続中"
