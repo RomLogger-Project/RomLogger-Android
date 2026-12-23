@@ -47,6 +47,10 @@ import kotlin.math.sin
 
 private const val START_ANGLE = 135f
 private const val SWEEP = 270f
+/** Line height of one line of text, in font sizes. */
+private const val LINE = 1.2f
+/** Kept free next to the name of a tile, so that an alert does not move or shrink the name. */
+private val ALERT_WIDTH = 64.dp
 private val TileShape = RoundedCornerShape(8.dp)
 
 /**
@@ -61,6 +65,19 @@ internal fun fitTextSize(text: String, maxWidth: Dp, maxHeight: Dp, largest: Dp)
 }
 
 /**
+ * What a gauge shows, readable from the driver's seat: the name grows with its tile. The line is as high as
+ * the letters (the theme's fixed line height is that of a paragraph).
+ */
+@Composable
+private fun GaugeName(text: String, maxWidth: Dp, size: TextUnit) {
+    Text(text, color = MeterColors.Text, fontSize = size, lineHeight = size * LINE, fontWeight = FontWeight.Medium,
+        maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = maxWidth))
+}
+
+@Composable
+private fun TextUnit.asDp(): Dp = with(LocalDensity.current) { toDp() }
+
+/**
  * Small provenance/freshness line shown under every value: 合成 / 実測 / 古い, and for a
  * missing value the reason ([missing], e.g. "欠測: ECU非対応"). A missing value is never 0.
  */
@@ -68,15 +85,15 @@ internal fun fitTextSize(text: String, maxWidth: Dp, maxHeight: Dp, largest: Dp)
 fun ValueBadges(display: WidgetDisplay, modifier: Modifier = Modifier, missing: String? = null) {
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         when (display.provenance) {
-            Provenance.SYNTHETIC -> Text("合成", color = MeterColors.Synthetic, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            Provenance.MEASURED -> Text("実測", color = MeterColors.Ok, fontSize = 12.sp)
+            Provenance.SYNTHETIC -> Text("合成", color = MeterColors.Synthetic, fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.Bold)
+            Provenance.MEASURED -> Text("実測", color = MeterColors.Ok, fontSize = 12.sp, lineHeight = 15.sp)
             null -> Unit
         }
         val age = display.ageMs
         if (display.freshness == Freshness.STALE && age != null) {
-            Text("古い ${GaugeValueFormatter.ageText(age)}", color = MeterColors.Caution, fontSize = 12.sp)
+            Text("古い ${GaugeValueFormatter.ageText(age)}", color = MeterColors.Caution, fontSize = 12.sp, lineHeight = 15.sp)
         }
-        if (missing != null) Text(missing, color = MeterColors.Caution, fontSize = 12.sp, maxLines = 1)
+        if (missing != null) Text(missing, color = MeterColors.Caution, fontSize = 12.sp, lineHeight = 15.sp, maxLines = 1)
     }
 }
 
@@ -107,6 +124,9 @@ internal object GaugeGeometry {
     const val TICK_TO = OUTER_RADIUS - STROKE / 2f
     const val VALUE_WIDTH = 0.56f
     const val VALUE_HEIGHT = 0.2f
+    const val NAME_WIDTH = 0.5f
+    const val NAME_HEIGHT = 0.1f
+    const val UNIT_HEIGHT = 0.06f
     /** The two scale ends stand below the ends of the arc, inside its open bottom. */
     const val SCALE_WIDTH = 0.56f
     const val SCALE_BOTTOM = 0.04f
@@ -167,13 +187,14 @@ fun AnalogGauge(display: WidgetDisplay, modifier: Modifier = Modifier, missing: 
         val dim = minOf(maxWidth, maxHeight)
         val valueSize = fitTextSize(display.text, dim * GaugeGeometry.VALUE_WIDTH, dim * GaugeGeometry.VALUE_HEIGHT, if (fraction == null) 28.dp else 96.dp)
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(display.label, color = MeterColors.GaugeText, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = dim * GaugeGeometry.VALUE_WIDTH))
+            GaugeName(display.label, dim * GaugeGeometry.NAME_WIDTH,
+                fitTextSize(display.label, dim * GaugeGeometry.NAME_WIDTH, dim * GaugeGeometry.NAME_HEIGHT, 56.dp))
             Text(
-                display.text, color = valueColor(display), fontSize = valueSize,
+                display.text, color = valueColor(display), fontSize = valueSize, lineHeight = valueSize * LINE,
                 fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false,
             )
-            Text(display.unit, color = MeterColors.GaugeText, fontSize = 15.sp, maxLines = 1)
+            val unitSize = fitTextSize(display.unit, dim * GaugeGeometry.NAME_WIDTH, dim * GaugeGeometry.UNIT_HEIGHT, 28.dp)
+            Text(display.unit, color = MeterColors.GaugeText, fontSize = unitSize, lineHeight = unitSize * LINE, maxLines = 1)
             // Its place is always kept: the value does not jump, and gauges side by side are level.
             if (alerts(display)) AlertBadge(display)
             else AlertBadge(display, Modifier.alpha(0f).clearAndSetSemantics { })
@@ -198,24 +219,26 @@ fun DigitalTile(display: WidgetDisplay, modifier: Modifier = Modifier, missing: 
         modifier.tile(display).padding(horizontal = 10.dp, vertical = 6.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
-        val unitWidth = if (display.unit.isEmpty()) 0.dp else (display.unit.length * 10 + 8).dp
+        val nameWidth = maxWidth - ALERT_WIDTH
+        val nameSize = fitTextSize(display.label, nameWidth, maxHeight * 0.22f, 44.dp)
+        val unitSize = fitTextSize(display.unit, maxWidth * 0.35f, nameSize.asDp() * 0.7f, 28.dp)
+        val unitWidth = if (display.unit.isEmpty()) 0.dp else unitSize.asDp() * (display.unit.length + 1) * 0.65f
         val valueSize = fitTextSize(
-            display.text, maxWidth - unitWidth, (maxHeight - 40.dp) / 1.25f,
+            display.text, maxWidth - unitWidth, (maxHeight - nameSize.asDp() * LINE - 18.dp) / 1.25f,
             if (display.value == null) 32.dp else 96.dp,
         )
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(display.label, color = MeterColors.GaugeText, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false))
+                GaugeName(display.label, nameWidth, nameSize)
                 if (alerts(display)) AlertBadge(display)
             }
             Row(verticalAlignment = Alignment.Bottom) {
                 Text(
-                    display.text, color = valueColor(display), fontSize = valueSize,
+                    display.text, color = valueColor(display), fontSize = valueSize, lineHeight = valueSize * LINE,
                     fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false,
                 )
                 if (display.unit.isNotEmpty()) {
-                    Text(" ${display.unit}", color = MeterColors.GaugeText, fontSize = 16.sp, maxLines = 1,
+                    Text(" ${display.unit}", color = MeterColors.GaugeText, fontSize = unitSize, lineHeight = unitSize * LINE, maxLines = 1,
                         modifier = Modifier.padding(bottom = 6.dp))
                 }
             }
@@ -232,29 +255,32 @@ fun BarGauge(display: WidgetDisplay, modifier: Modifier = Modifier, missing: Str
         GaugeValueFormatter.fraction(0.0, display.min, display.max)
     } else 0f
     val fill = valueColor(display).let { if (it == MeterColors.Text) MeterColors.Gauge else it }
-    Column(
-        modifier.tile(display).padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(display.label, color = MeterColors.GaugeText, fontSize = 16.sp, maxLines = 1, modifier = Modifier.weight(1f))
-            if (alerts(display)) { AlertBadge(display); Spacer(Modifier.width(6.dp)) }
-            Text(display.text, color = valueColor(display), fontSize = 24.sp, fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace, maxLines = 1)
-            if (display.unit.isNotEmpty()) Text(" ${display.unit}", color = MeterColors.GaugeText, fontSize = 12.sp)
-        }
-        Box(
-            Modifier.fillMaxWidth().height(14.dp).clip(RoundedCornerShape(4.dp)).background(MeterColors.GaugeTrack)
-                .drawWithCache {
-                    onDrawBehind {
-                        if (fraction != null) {
-                            val a = minOf(origin, fraction) * size.width
-                            val b = maxOf(origin, fraction) * size.width
-                            drawRect(fill, topLeft = Offset(a, 0f), size = Size(maxOf(b - a, 2f), size.height))
+    BoxWithConstraints(modifier.tile(display).padding(horizontal = 10.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
+        val nameWidth = maxWidth * 0.45f
+        val nameSize = fitTextSize(display.label, nameWidth, maxHeight * 0.25f, 40.dp)
+        val valueSize = fitTextSize(display.text, maxWidth * 0.35f, maxHeight * 0.32f, 56.dp)
+        Column(verticalArrangement = Arrangement.Center) {
+            Row(verticalAlignment = Alignment.Bottom) {
+                GaugeName(display.label, nameWidth, nameSize)
+                Spacer(Modifier.weight(1f))
+                if (alerts(display)) { AlertBadge(display); Spacer(Modifier.width(6.dp)) }
+                Text(display.text, color = valueColor(display), fontSize = valueSize, lineHeight = valueSize * LINE, fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace, maxLines = 1)
+                if (display.unit.isNotEmpty()) Text(" ${display.unit}", color = MeterColors.GaugeText, fontSize = 12.sp)
+            }
+            Box(
+                Modifier.fillMaxWidth().height(14.dp).clip(RoundedCornerShape(4.dp)).background(MeterColors.GaugeTrack)
+                    .drawWithCache {
+                        onDrawBehind {
+                            if (fraction != null) {
+                                val a = minOf(origin, fraction) * size.width
+                                val b = maxOf(origin, fraction) * size.width
+                                drawRect(fill, topLeft = Offset(a, 0f), size = Size(maxOf(b - a, 2f), size.height))
+                            }
                         }
-                    }
-                },
-        )
-        ValueBadges(display, missing = missing)
+                    },
+            )
+            ValueBadges(display, missing = missing)
+        }
     }
 }

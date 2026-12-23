@@ -20,14 +20,18 @@ import io.github.zawa356.romlogger.core.config.display.WidgetDisplay
 import io.github.zawa356.romlogger.core.config.display.WidgetStyle
 
 internal const val METER_GAUGES_TAG = "meter-gauges"
+/** Width of one column of round gauges; the tiles beside them have 1. */
+private const val ANALOG_WEIGHT = 0.6f
+private val STACK_FROM = 480.dp
 
 @Composable
 private fun Widget(d: WidgetDisplay, state: MeterUiState, modifier: Modifier) {
     val missing = missingReason(d, state.sources, state.loggerState)
+    val tagged = modifier.testTag(d.parameterId)
     when (d.style) {
-        WidgetStyle.ANALOG -> AnalogGauge(d, modifier, missing)
-        WidgetStyle.DIGITAL -> DigitalTile(d, modifier, missing)
-        WidgetStyle.BAR -> BarGauge(d, modifier, missing)
+        WidgetStyle.ANALOG -> AnalogGauge(d, tagged, missing)
+        WidgetStyle.DIGITAL -> DigitalTile(d, tagged, missing)
+        WidgetStyle.BAR -> BarGauge(d, tagged, missing)
     }
 }
 
@@ -70,17 +74,18 @@ fun MeterScreen(
         StatusBar(state, onOpenSettings, onStart = onStart, onStop = onStop, onOpenDiagnostics = onOpenDiagnostics)
         BoxWithConstraints(Modifier.testTag(METER_GAUGES_TAG).weight(1f).fillMaxWidth().padding(6.dp)) {
             val landscape = maxWidth >= maxHeight
+            val gaugesHeight = maxHeight
             if (landscape) {
                 Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (analogs.isNotEmpty()) {
-                        // The width limits a round gauge: two side by side get more of it.
-                        val analogWeight = if (tiles.isEmpty()) 1f else if (analogs.size > 1) 1.6f else 1.2f
-                        Row(Modifier.weight(analogWeight).fillMaxHeight(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            for (a in analogs) Widget(a, state, Modifier.weight(1f).fillMaxHeight())
-                        }
+                        // Round gauges take about a third of the width: two stand one above the other where the
+                        // height allows it, so that the numbers beside them (IAM, knock) have the larger part.
+                        val rows = if (analogs.size > 1 && gaugesHeight >= STACK_FROM && (tiles.isNotEmpty() || analogs.size > 3)) 2 else 1
+                        val cols = (analogs.size + rows - 1) / rows
+                        TileGrid(analogs, cols, state, Modifier.weight(ANALOG_WEIGHT * cols).fillMaxHeight())
                     }
                     if (tiles.isNotEmpty()) {
-                        TileGrid(tiles, if (analogs.isEmpty()) 3 else 2, state, Modifier.weight(1f).fillMaxHeight())
+                        TileGrid(tiles, if (analogs.isEmpty() || tiles.size > 6) 3 else 2, state, Modifier.weight(1f).fillMaxHeight())
                     }
                 }
             } else {
