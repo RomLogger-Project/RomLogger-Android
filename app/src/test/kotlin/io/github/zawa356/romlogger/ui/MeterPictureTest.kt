@@ -85,7 +85,7 @@ class MeterPictureTest {
     /** Test drive with rc.4: the names were too small to tell what a number is, and BOOST took half of the screen. */
     @Test fun namesAreReadFromTheSeatAndOneRoundGaugeDoesNotTakeHalfOfTheScreen() {
         val monitor = BuiltInDisplayPresets.resolve("monitor")
-        val driven = monitor.copy(widgets = monitor.widgets.map { if (it.parameterId == "ecu.boost") it else it.copy(style = WidgetStyle.DIGITAL) })
+        val driven = monitor.copy(widgets = monitor.widgets.map { if (it.parameterId == "ecu.boost") it else it.copy(style = WidgetStyle.DIGITAL.name) })
         picture("one-gauge", driven, mapOf("ecu.boost" to 64.0, "ecu.afr" to 14.7, "ecu.knock_correction" to -0.35, "ecu.iam" to 0.8125,
             "ecu.ignition_timing" to 24.5, "ecu.intake_air_temp" to 31.0))
         for (name in listOf("BOOST", "IAM", "A/F", "ノック補正", "点火時期", "吸気温")) {
