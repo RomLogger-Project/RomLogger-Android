@@ -412,8 +412,7 @@ class AppGraph(context: Context) {
         val rev = snap.profileRevisionId?.let { runCatching { spool.profileRevision(it) }.getOrNull() }
         val summary = runCatching { remotePlan.summary() }.getOrNull()
         return MeasurementStatusText.chips(summary, AppliedMeasurementView.build(snap, rev, nowMs), remoteTestSession.remainingMs(),
-            remotePermissionActive = remotePlan.permissionActive(), aiChangesSuspended = remoteFlags.aiChangesSuspended) +
-            listOfNotNull(displayReceiver.status.value.heldReason?.let { MeasurementChip("表示変更を保留中（停車後に反映）", false) })
+            remotePermissionActive = remotePlan.permissionActive(), aiChangesSuspended = remoteFlags.aiChangesSuspended)
     }
 
     /**
@@ -438,7 +437,7 @@ class AppGraph(context: Context) {
             lookup = productVocabulary::find,
         )).also { receiver ->
             if (VariantPolicy.REMOTE_PERSISTENT_PERMISSION_ALLOWED) appScope.launch(Dispatchers.IO) {
-                // Once a second while recording (vehicle standstill), rarely otherwise (expiry only).
+                // Only settles requests left open by a process end or an old version.
                 session.snapshot.map { it.loggerState == io.github.zawa356.romlogger.core.acquisition.LoggerState.LOGGING }
                     .distinctUntilChanged()
                     .collectLatest { logging ->

@@ -1,9 +1,7 @@
 # shellcheck shell=bash
 # S12-D: display delivery v1 on the emulator (sourced by adb-release-update.sh, which has the
 # registered release build, the synthetic HTTPS server and the UI helpers). Synthetic values only.
-# The emulator has measured IMU values and no measured speed, so the standstill is never proven: a
-# layout must stay held until it is chosen on the device. The automatic switch after a proven
-# standstill is covered by RemoteDisplayPresetReceiverTest.
+# A layout is shown as soon as it arrives, whatever is known about the vehicle speed.
 
 display_put() { # display_put <version> <name> <ttl_s> [after_plan]; returns once the app has been offered it
   local before i; before=$(server_get display_id)
@@ -38,9 +36,6 @@ PY
   echo "no $1 report"; return 1
 }
 display_meter_has() { dump_ui && find_node exact "$1" >/dev/null && echo shown || echo missing; }
-display_choose() { # opens the settings and taps the "show it, parked" button
-  open_settings && tap_slow exact "停車中なので反映する" && scroll_top && to_meter
-}
 display_shape() { python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); print(len(s["segments"]), len(s["profiles"]))' "$WORK/server.json"; }
 
 display_delivery_checks() {
@@ -57,33 +52,25 @@ display_delivery_checks() {
   scroll_top; to_meter
   sleep 8; before=$(display_shape)
 
-  # 1. Display-only change: held, then chosen on the device.
+  # 1. Display-only change: shown without touching the device (the speed is not known here).
   display_put 1 AAA 3600
-  v=$(display_wait held 30); check display_held "held stop_state_unknown standard/1" "$v" "held while the standstill is not proven"
-  check display_old_kept missing "$(display_meter_has AAARPM)" "old layout while held"
-  wait_for prefix "表示変更を保留中" 10 >/dev/null && v=shown || v=missing
-  check display_held_chip shown "$v" "held chip on the meter"; screenshot display-held
-  display_choose
-  v=$(display_wait applied 20); check display_applied "applied None custom/1" "$v" "applied by the owner's choice"
+  v=$(display_wait applied 30); check display_applied "applied None custom/1" "$v" "applied without a touch"
   check display_new_shown shown "$(display_meter_has AAARPM)" "new layout on the meter"
   check display_missing_value shown "$(display_meter_has 未取得)" "an item that is not measured shows 未取得, never 0"
   screenshot display-applied
   sleep 6
   check display_measurement_untouched "$before" "$(display_shape)" "run/segments and profile revisions seen by the server"
 
-  # 2. Invalid content, a plan that is not applied, and expiry while held: the layout stays.
+  # 2. Invalid content, and a plan that is not applied: the layout stays.
   display_put 2 BAD 3600; v=$(display_wait rejected 30)
   check display_invalid "rejected display_preset_invalid custom/1" "$v" "unknown key (external URL) refused"
   display_put 2 LNK 3600 00000000-0000-4000-8000-00000000a009; v=$(display_wait rejected 30)
   check display_linked "rejected linked_plan_not_applied custom/1" "$v" "linked measurement change not applied"
-  display_put 2 EXP 15; display_wait held 14 >/dev/null; v=$(display_wait expired 40)
-  check display_expired "expired expired_while_held custom/1" "$v" "expired while held"
-  check display_still_old shown "$(display_meter_has AAARPM)" "layout kept after three refusals"
+  check display_still_old shown "$(display_meter_has AAARPM)" "layout kept after two refusals"
 
   # 3. The result survives a server failure and a process restart, and so does the layout.
   echo hold > "$WORK/display_reports"
   display_put 3 CCC 3600; sleep 12
-  display_choose; sleep 3
   adb shell am force-stop $PKG; sleep 2
   launch 40 || record display_restart FAIL "meter not shown after restart"
   check display_restart shown "$(display_meter_has CCCRPM)" "received layout after a process restart"

@@ -190,18 +190,13 @@ print(json.dumps(getattr(display, sys.argv[2])(p, sys.argv[1], **json.loads(sys.
         assertEquals(201, admin.putCapabilities(dev, d.clock.now))
         val before = d.measurement()
 
-        // Display only: held while the state is unknown, then while moving; switched after standing still.
+        // Display only: switched at once while driving.
+        d.speedKmh = 40.0
         val custom = server.request("""{"name":"S12 display","widgets":[{"parameterId":"ecu.boost","style":"ANALOG"},{"parameterId":"ecu.coolant_temp"}]}""")
         assertEquals("waiting_for_device", server.outcome(custom).first)
-        d.display.tick(); d.display.pollOnce()
-        assertEquals("held" to "stop_state_unknown", server.outcome(custom))
-        assertEquals("standard", server.shown(custom), "the old display is still the one shown")
-        d.speedKmh = 40.0; d.watch(61); d.display.pollOnce()
-        assertEquals("standard", d.selected)
         // The answer to the result is lost: the same report is sent again after a restart.
-        d.speedKmh = 0.0
         d.api.loseNext = true
-        d.watch(5); d.display.pollOnce()
+        d.display.pollOnce()
         assertEquals("remote.$custom", d.selected)
         d.bootDisplay()
         assertEquals("S12 display", d.display.displayed().name, "kept over the restart")
@@ -210,7 +205,7 @@ print(json.dumps(getattr(display, sys.argv[2])(p, sys.argv[1], **json.loads(sys.
         assertEquals("custom", server.shown(custom))
         d.api.reportIds.takeLast(2).let { assertEquals(it[0], it[1], "resent with the same report ID") }
         assertEquals(before, d.measurement(), "a display-only change leaves run, segment and profile alone")
-        println("LIVE-S12 display only: held -> applied, resend after lost answer, restart, measurement unchanged")
+        println("LIVE-S12 display only: applied while moving, resend after lost answer, restart, measurement unchanged")
 
         // Linked, success: not offered before the plan is verified, then shown.
         val plan = admin.draftAndApprove(dev.vehicleId, "S12: linked", "ecu.engine_speed:5", "ecu.boost:5")
@@ -240,19 +235,5 @@ print(json.dumps(getattr(display, sys.argv[2])(p, sys.argv[1], **json.loads(sys.
         assertEquals("cancelled" to "measurement_not_applied", server.outcome(orphan))
         assertEquals("driving", d.selected)
         println("LIVE-S12 linked failure (${failed.state}): request closed, display kept")
-
-        // Expired while held: the device says so, the old display stays.
-        if (d.session.snapshot.value.loggerState != LoggerState.LOGGING) {
-            val again = d.factory.create(std, d.fp)
-            d.session.start(again, d.bindings(std, again)); d.tick(1_000)
-        }
-        d.speedKmh = null
-        val late = server.request("""{"preset_id":"standard","expires_in_seconds":600}""")
-        d.display.tick(); d.display.pollOnce()
-        assertEquals("held" to "stop_state_unknown", server.outcome(late))
-        d.tick(600_000); d.speedKmh = 0.0; d.watch(5); d.display.pollOnce()
-        assertEquals("expired" to "expired_while_held", server.outcome(late))
-        assertEquals("driving", d.selected)
-        println("LIVE-S12 expired while held: display kept")
     }
 }

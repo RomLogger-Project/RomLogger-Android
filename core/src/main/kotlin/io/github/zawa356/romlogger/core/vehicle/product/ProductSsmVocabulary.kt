@@ -20,9 +20,9 @@ import io.github.zawa356.romlogger.core.vehicle.SsmDefinitionBinder
  * (`depends`) parameters are never read directly.
  *
  * Preference: a unique STANDARD `<parameter>` wins (fixed address, capability bit from init).
- * Only when there is none, ECU-specific `<ecuparam>` candidates are kept and the address is
- * chosen at bind time by the connected ECU's ROM ID (exactly one candidate must have an address
- * for that ROM ID). More than one STANDARD candidate, or more than one ECU-specific candidate for
+ * When there is none, or the connected ECU reports the standard one as unsupported (capability
+ * bit clear), ECU-specific `<ecuparam>` candidates are used and the address is chosen at bind
+ * time by the connected ECU's ROM ID (exactly one candidate must have an address for that ROM ID). More than one STANDARD candidate, or more than one ECU-specific candidate for
  * the same ROM ID, is AMBIGUOUS: never guessed.
  */
 object ProductSsmVocabulary {
@@ -55,8 +55,15 @@ object ProductSsmVocabulary {
         val rule: Rule
         val standard: ParameterDef get() = rule.standard
 
-        /** Unique STANDARD parameter with a usable conversion in the standard unit. */
-        data class Standard(override val rule: Rule, val parameter: DefinedParameter) : Resolution
+        /**
+         * Unique STANDARD parameter with a usable conversion in the standard unit. [fallback]:
+         * ECU-specific candidates, used only when the ECU reports [parameter] as unsupported.
+         */
+        data class Standard(
+            override val rule: Rule,
+            val parameter: DefinedParameter,
+            val fallback: List<DefinedParameter> = emptyList(),
+        ) : Resolution
 
         /** No STANDARD parameter; ECU-specific candidates resolved by ROM ID at bind time. */
         data class EcuSpecific(override val rule: Rule, val candidates: List<DefinedParameter>) : Resolution
@@ -82,6 +89,7 @@ object ProductSsmVocabulary {
         if (inUnit.isEmpty()) {
             return Resolution.Unavailable(r, UnsupportedReason.CONVERSION_UNSUPPORTED, "単位 $unit の変換が定義にありません（別単位へ読み替えません）")
         }
+        val ecu = inUnit.filter { it.kind == DefinedParameterKind.ECU_SPECIFIC }
         val standard = inUnit.filter { it.kind == DefinedParameterKind.STANDARD && it.addresses.isNotEmpty() }
         if (standard.size > 1) {
             return Resolution.Unavailable(r, UnsupportedReason.AMBIGUOUS, "標準項目に同名・同単位の候補が ${standard.size} 件あり、推測しません")
@@ -91,12 +99,11 @@ object ProductSsmVocabulary {
             // Address width, storage type and expression checked by the existing binder (no ECU needed).
             val st = SsmDefinitionBinder.bind(def, listOf(p.id), preferredUnit = { unit }).statuses.getValue(p.id)
             return if (st.support == EcuParameterSupport.POSSIBLY_SUPPORTED) {
-                Resolution.Standard(r, p)
+                Resolution.Standard(r, p, fallback = ecu)
             } else {
                 Resolution.Unavailable(r, UnsupportedReason.CONVERSION_UNSUPPORTED, "変換・格納型を安全に評価できません（${st.detail}）")
             }
         }
-        val ecu = inUnit.filter { it.kind == DefinedParameterKind.ECU_SPECIFIC }
         if (ecu.isNotEmpty()) return Resolution.EcuSpecific(r, ecu)
         return Resolution.Unavailable(r, UnsupportedReason.NOT_IN_DEFINITION, "定義に読める候補がありません")
     }

@@ -209,15 +209,6 @@ class MainActivity : ComponentActivity() {
                         }
                         android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
                     },
-                    onApplyHeldDisplay = {
-                        lifecycleScope.launch(Dispatchers.IO) {
-                            val ok = runCatching { graph.displayReceiver.applyHeldByUser() }.getOrDefault(false)
-                            kotlinx.coroutines.withContext(Dispatchers.Main) {
-                                android.widget.Toast.makeText(this@MainActivity, if (ok) "表示を切り替えました" else "表示は切り替えていません（走行中、または条件が変わりました）", android.widget.Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    },
-                    onDismissHeldDisplay = { lifecycleScope.launch(Dispatchers.IO) { runCatching { graph.displayReceiver.dismissHeldByUser() } } },
                     onResumeAiChanges = {
                         lifecycleScope.launch(Dispatchers.IO) {
                             val ok = runCatching { graph.resumeAiChangesByOwner() }.isSuccess

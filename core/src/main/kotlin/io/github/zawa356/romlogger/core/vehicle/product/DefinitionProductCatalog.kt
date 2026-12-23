@@ -1,6 +1,7 @@
 package io.github.zawa356.romlogger.core.vehicle.product
 
 import io.github.zawa356.romlogger.core.definitions.DefinedParameter
+import io.github.zawa356.romlogger.core.definitions.DefinedParameterKind
 import io.github.zawa356.romlogger.core.definitions.LoggerDefinition
 import io.github.zawa356.romlogger.core.definitions.ParameterCatalog
 import io.github.zawa356.romlogger.core.model.ParameterDef
@@ -92,23 +93,42 @@ class DefinitionProductCatalog private constructor(
     }
 
     private fun pick(r: Resolution, init: SsmInitResponse?): Pick = when (r) {
-        is Resolution.Standard -> Pick.Use(r.parameter)
+        is Resolution.Standard -> pickStandard(r, init)
         is Resolution.Unavailable -> Pick.No(r.reason, r.detail, wireDetailOf(r.reason))
         is Resolution.EcuSpecific -> {
             if (init == null) {
                 Pick.No(UnsupportedReason.ECU_ID_MISMATCH, "ECU 固有項目: ECU 未接続（接続後に ROM ID で判定）",
                     "ECU-specific parameter but ECU not initialised")
             } else {
-                val rom = init.romIdHex()
-                val matches = r.candidates.filter { it.addressesFor(rom).isNotEmpty() }
-                when (matches.size) {
-                    1 -> Pick.Use(matches.single())
-                    0 -> Pick.No(UnsupportedReason.ECU_ID_MISMATCH, "接続中の ECU 用のアドレスが定義にありません",
+                pickByRomId(r.candidates, init)
+                    ?: Pick.No(UnsupportedReason.ECU_ID_MISMATCH, "接続中の ECU 用のアドレスが定義にありません",
                         "no address for this ECU ID")
-                    else -> Pick.No(UnsupportedReason.AMBIGUOUS, "接続中の ECU 用の候補が ${matches.size} 件あり、推測しません",
-                        "ambiguous: ${matches.size} ECU-specific candidates")
-                }
             }
+        }
+    }
+
+    /**
+     * The standard parameter, unless the ECU reports it as unsupported and the definition has an
+     * ECU-specific one for this ROM ID (the 1-byte IAM of older ECUs vs. the 4-byte one).
+     */
+    private fun pickStandard(r: Resolution.Standard, init: SsmInitResponse?): Pick {
+        val standard = Pick.Use(r.parameter)
+        if (init == null || r.fallback.isEmpty()) return standard
+        val support = SsmDefinitionBinder.bind(definition, listOf(r.parameter.id), init = init, preferredUnit = { r.standard.unit })
+            .statuses.getValue(r.parameter.id).support
+        if (support != EcuParameterSupport.NOT_SUPPORTED) return standard
+        return pickByRomId(r.fallback, init) ?: standard
+    }
+
+    /** The only candidate with an address for this ROM ID; null = none. More than one is never guessed. */
+    private fun pickByRomId(candidates: List<DefinedParameter>, init: SsmInitResponse): Pick? {
+        val rom = init.romIdHex()
+        val matches = candidates.filter { it.addressesFor(rom).isNotEmpty() }
+        return when (matches.size) {
+            0 -> null
+            1 -> Pick.Use(matches.single())
+            else -> Pick.No(UnsupportedReason.AMBIGUOUS, "接続中の ECU 用の候補が ${matches.size} 件あり、推測しません",
+                "ambiguous: ${matches.size} ECU-specific candidates")
         }
     }
 
@@ -116,8 +136,10 @@ class DefinitionProductCatalog private constructor(
         val std = r.standard
         fun unavailable(reason: UnsupportedReason, detail: String, kind: CatalogItemKind, name: String = std.name) =
             CatalogItem(std.parameterId, name, std.unit, kind, available = false, unsupported = reason, detail = detail)
-        val kind = if (r is Resolution.EcuSpecific) CatalogItemKind.ECU_SPECIFIC else CatalogItemKind.STANDARD
-        return when (val pick = pick(r, init)) {
+        val pick = pick(r, init)
+        val ecuSpecific = r is Resolution.EcuSpecific || (pick is Pick.Use && pick.parameter.kind == DefinedParameterKind.ECU_SPECIFIC)
+        val kind = if (ecuSpecific) CatalogItemKind.ECU_SPECIFIC else CatalogItemKind.STANDARD
+        return when (pick) {
             is Pick.No -> unavailable(pick.reason, pick.detail, kind, nameOf(r))
             is Pick.Use -> {
                 val name = pick.parameter.name.trim()

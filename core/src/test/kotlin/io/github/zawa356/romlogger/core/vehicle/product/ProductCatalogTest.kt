@@ -131,6 +131,36 @@ class ProductCatalogTest {
         assertEquals(listOf(0x000010), c.bind(listOf("ecu.iam"), init("5E5E5E5E01")).addresses.getValue("ecu.iam").addresses)
     }
 
+    /** An ECU that reports the standard item as unsupported may still offer the ECU-specific one. */
+    @Test fun unsupportedStandardItemFallsBackToTheOnlyEcuSpecificCandidate() {
+        fun specific(id: String, name: String, roms: String, addr: String) =
+            """<ecuparam id="$id" name="$name"><ecu id="$roms"><address length="4">$addr</address></ecu>
+              <conversions><conversion units="multiplier" expr="x" storagetype="float"/></conversions></ecuparam>"""
+        val c = catalog(wrap(
+            p("A1", "IAM", """<conversion units="multiplier" expr="x/16"/>""", extra = """ecubyteindex="8" ecubit="0""""),
+            specific("E1", "IAM (4-byte)*", "5E5E5E5E01,5E5E5E5E03", "0xFE0100") + specific("E2", "IAM*", "5E5E5E5E03", "0xFE0200"),
+        ))
+        val id = "ecu.iam"
+        fun addresses(rom: String, caps: Int) = c.bind(listOf(id), init(rom, byteArrayOf(caps.toByte()))).addresses[id]
+        fun item(rom: String, caps: Int) = c.items(init(rom, byteArrayOf(caps.toByte()))).single { it.parameterId == id }
+
+        val a = assertNotNull(addresses("5E5E5E5E01", 0x00))
+        assertEquals(listOf(0xFE0100, 0xFE0101, 0xFE0102, 0xFE0103), a.addresses)
+        assertEquals(0.5, a.decode(byteArrayOf(0x3F, 0, 0, 0)))
+        assertTrue(item("5E5E5E5E01", 0x00).available)
+        assertEquals(CatalogItemKind.ECU_SPECIFIC, item("5E5E5E5E01", 0x00).kind)
+        // The standard item stays the choice while the ECU supports it, and before the first init.
+        assertEquals(listOf(0x000010), addresses("5E5E5E5E01", 0x01)?.addresses)
+        assertEquals(CatalogItemKind.STANDARD, item("5E5E5E5E01", 0x01).kind)
+        assertEquals(listOf(0x000010), c.bind(listOf(id), null).addresses.getValue(id).addresses)
+        // No address for this ECU: the ECU's own answer stays the reason.
+        assertNull(addresses("5E5E5E5E09", 0x00))
+        assertEquals(UnsupportedReason.NOT_SUPPORTED_BY_ECU, item("5E5E5E5E09", 0x00).unsupported)
+        // Two candidates for this ECU: never guessed.
+        assertNull(addresses("5E5E5E5E03", 0x00))
+        assertEquals(UnsupportedReason.AMBIGUOUS, item("5E5E5E5E03", 0x00).unsupported)
+    }
+
     @Test fun capabilityBitClearIsNotSupportedByEcu() {
         val c = catalog(wrap(p("A1", "Coolant Temperature", """<conversion units="C" expr="x-40"/>""", extra = """ecubyteindex="8" ecubit="0"""")))
         val clear = init("5E5E5E5E01", byteArrayOf(0x00))

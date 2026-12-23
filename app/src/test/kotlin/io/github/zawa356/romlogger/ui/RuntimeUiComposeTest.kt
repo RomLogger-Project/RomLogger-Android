@@ -28,6 +28,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /** Compose UI on Robolectric with synthetic values only. */
 @RunWith(RobolectricTestRunner::class)
@@ -110,27 +111,14 @@ class RuntimeUiComposeTest {
         org.junit.Assert.assertEquals(listOf(true), set)
     }
 
-    @Test fun heldDisplayOffersApplyOnlyWhenNotKnownToMove() {
-        val calls = mutableListOf<String>()
-        val ui = androidx.compose.runtime.mutableStateOf(RuntimeUi(remotePermissionAvailable = true, remotePermission = true,
-            remoteDisplay = io.github.zawa356.romlogger.core.remote.display.RemoteDisplayStatus("合成の表示", "vehicle_moving")))
+    @Test fun aDisplayChangeThatWasNotShownSaysWhy() {
         compose.setContent {
             RomLoggerTheme {
-                RemotePermissionSection(ui.value, RuntimeCallbacks(onApplyHeldDisplay = { calls += "apply" }, onDismissHeldDisplay = { calls += "dismiss" }))
+                RemotePermissionSection(RuntimeUi(remotePermissionAvailable = true, remotePermission = true,
+                    remoteDisplay = io.github.zawa356.romlogger.core.remote.display.RemoteDisplayStatus(lastProblem = "expired")), RuntimeCallbacks())
             }
         }
-        compose.onNodeWithText("保留中の表示変更: 合成の表示（走行中のため停車待ち）").assertExists()
-        compose.onNodeWithText("停車中なので反映する").performClick() // disabled
-        assertEquals(emptyList<String>(), calls)
-        ui.value = ui.value.copy(remoteDisplay = ui.value.remoteDisplay.copy(heldReason = "stop_state_unknown"))
-        compose.waitForIdle()
-        compose.onNodeWithText("停車中なので反映する").performClick()
-        compose.onNodeWithText("この変更を使わない").performClick()
-        assertEquals(listOf("apply", "dismiss"), calls)
-        ui.value = ui.value.copy(remoteDisplay = io.github.zawa356.romlogger.core.remote.display.RemoteDisplayStatus(lastProblem = "expired_while_held"))
-        compose.waitForIdle()
         compose.onNodeWithText("前回の表示変更は反映していません（期限切れ）").assertExists()
-        compose.onNodeWithText("停車中なので反映する").assertDoesNotExist()
     }
 
     @Test fun deviceSensorSwitchIsHiddenUnlessTheBuildAllowsIt() {
@@ -163,6 +151,7 @@ class RuntimeUiComposeTest {
         compose.onNodeWithText("権限を許可").assertIsNotEnabled()
     }
 
+    @Config(qualifiers = "w1280dp-h720dp-land")
     @Test fun meterShowsMissingSyntheticCautionAndUsbStatus() {
         val now = 1_700_000_000_000L
         val snapshot = MeterUiStateBuilder.emptySnapshot().copy(
@@ -191,6 +180,7 @@ class RuntimeUiComposeTest {
      * S4-A2: the debug measured mode never looks like MOCK. ECU stays UNSUPPORTED (未取得),
      * GNSS without a fix is 接続中, measured values carry 実測, a stale one is marked 古い.
      */
+    @Config(qualifiers = "w1280dp-h720dp-land")
     @Test fun measuredModeMeterShowsNoSyntheticBadgeAndMarksStaleAndMissing() {
         val now = 1_700_000_000_000L
         val snapshot = MeterUiStateBuilder.emptySnapshot().copy(

@@ -1,11 +1,16 @@
 package io.github.zawa356.romlogger.core.remote.display
 
+import io.github.zawa356.romlogger.core.acquisition.LatestValue
 import io.github.zawa356.romlogger.core.acquisition.LoggerState
+import io.github.zawa356.romlogger.core.acquisition.SessionSnapshot
 import io.github.zawa356.romlogger.core.config.display.BuiltInDisplayPresets
 import io.github.zawa356.romlogger.core.config.display.DisplayPreset
 import io.github.zawa356.romlogger.core.config.display.DisplayPresetValidator
 import io.github.zawa356.romlogger.core.config.display.PresetValidation
 import io.github.zawa356.romlogger.core.config.display.RemotePresetPolicy
+import io.github.zawa356.romlogger.core.model.ParamValue
+import io.github.zawa356.romlogger.core.model.Provenance
+import io.github.zawa356.romlogger.core.model.StandardParameters
 import io.github.zawa356.romlogger.core.remote.PollOutcome
 import io.github.zawa356.romlogger.core.sync.AgentApi
 import io.github.zawa356.romlogger.core.sync.ApiResult
@@ -39,7 +44,6 @@ import java.util.UUID
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
@@ -66,7 +70,9 @@ class RemoteDisplayPresetReceiverTest {
     private var saveWorks = true
     private var dieAfterSave = false
     private var dieBeforeSave = false
-    private var speed: Double? = 0.0
+    /** Synthetic vehicle speed in km/h; null = not known. */
+    private var speed: Double? = null
+    private var selections = 0
     private var state = LoggerState.LOGGING
     private val api = FakeApi()
     private var r = receiver()
@@ -77,13 +83,18 @@ class RemoteDisplayPresetReceiverTest {
 
     private fun receiver() = RemoteDisplayPresetReceiver(api, JdbcSqlDriver(dbFile.path).also { drivers += it }, { now }, UuidGenerator,
         DisplayReceiverHost({ scope }, { permitted }, { stop }, { plan },
-            { speedSnapshot(now, ecuKmh = speed, state = state) }, { selected },
+            { snapshot() }, { selected },
             {
                 if (dieBeforeSave) throw Death()
-                if (saveWorks) selected = it
+                if (saveWorks) { selected = it; selections++ }
                 if (dieAfterSave) throw Death()
                 saveWorks
             }))
+
+    private fun snapshot() = SessionSnapshot(state, "run-1", null, null, listOfNotNull(speed?.let {
+        val p = StandardParameters.VEHICLE_SPEED
+        p.parameterId to LatestValue(ParamValue(p.parameterId, it), p.channel, Provenance.SYNTHETIC, now)
+    }).toMap(), emptyMap(), now, null, 0, null)
 
     private inner class FakeApi : AgentApi {
         var offer: WireDisplayOffer? = null
@@ -116,7 +127,6 @@ class RemoteDisplayPresetReceiverTest {
     }
 
     private fun seconds(n: Int) = repeat(n) { now += 1000; r.tick() }
-    private fun parked() { speed = 0.0; seconds(5) }
     private fun states() = api.reports.map { it.state to it.resultReason }
     private fun http(status: Int, code: String) = ApiResult.HttpError(status, WireErrorResponse(null, WireErrorDetail(code, "", false)), null)
     private fun custom(version: Int, name: String = "合成 $version", base: WireDisplayOffer = offer("offer_custom")) = base.copy(
@@ -132,7 +142,6 @@ class RemoteDisplayPresetReceiverTest {
     }
 
     @Test fun invalidPresetsOfTheContractAreRejectedAndKeepTheOldDisplay() {
-        parked()
         for (c in json("invalid_presets").jsonArray.map { it.jsonObject }) {
             // d9ba450: this example has warnLow only (no warnHigh), so it is valid here; see warnLimits.
             if (c["case"]!!.jsonPrimitive.content == "warn_low_not_below_warn_high") continue
@@ -146,7 +155,6 @@ class RemoteDisplayPresetReceiverTest {
     }
 
     @Test fun invalidOffersOfTheContract() {
-        parked()
         for (c in json("invalid_offers").jsonArray.map { it.jsonObject }) {
             api.reports.clear()
             val merged = JsonObject(json("offer_custom").jsonObject["display"]!!.jsonObject + c["change"]!!.jsonObject +
@@ -162,7 +170,6 @@ class RemoteDisplayPresetReceiverTest {
     }
 
     @Test fun reportsHaveExactlyTheContractKeys() {
-        parked()
         api.offer = offer("offer_custom")
         r.pollOnce()
         val sent = WireJson.keepNulls.encodeToJsonElement(WireDisplayReportRequest.serializer(), api.reports.single()).jsonObject
@@ -178,125 +185,67 @@ class RemoteDisplayPresetReceiverTest {
 
     // ---------------------------------------------------------------- when it is shown
 
-    @Test fun parkedShowsAtOnceAndMovingWaits() {
-        parked()
-        api.offer = offer("offer_built_in")
-        r.pollOnce()
-        assertEquals("engine", selected)
-        assertEquals(listOf<Pair<String, String?>>("applied" to null), states())
-
-        speed = 50.0; seconds(1)
-        api.offer = custom(1)
-        r.pollOnce(); seconds(30); r.pollOnce()
-        assertEquals("engine", r.displayed().presetId)
-        assertEquals("vehicle_moving", r.status.value.heldReason)
-        parked(); r.pollOnce()
-        assertEquals("custom", r.displayed().presetId)
-        assertEquals(listOf("applied", "held", "applied"), api.reports.map { it.state })
-        assertNull(r.status.value.heldReason)
+    /** Voice requests are made while driving: the speed never delays a layout, whatever is known about it. */
+    @Test fun shownAtOnceWhileMovingParkedOrWithUnknownSpeed() {
+        for ((i, kmh) in listOf(50.0, 0.0, null).withIndex()) {
+            speed = kmh
+            api.offer = custom(i + 2)
+            r.pollOnce()
+            assertEquals(i + 2, r.displayed().version, "speed $kmh")
+        }
+        assertEquals(List(3) { "applied" to null }, states())
+        assertEquals(3, selections, "one switch per request")
     }
 
-    @Test fun unknownMotionIsHeldUntilTheOwnerChooses() {
-        speed = null
-        api.offer = offer("offer_custom")
-        r.pollOnce(); seconds(60)
-        assertEquals("standard", selected)
-        assertEquals("過給圧の確認", r.status.value.heldName)
-        assertTrue(r.applyHeldByUser())
+    /** Received by an app version that waited for a standstill, or interrupted by a process end. */
+    @Test fun waitingRequestOfTheOldVersionIsShownOnTheNextCheck() {
+        waiting()
+        r = receiver(); speed = 40.0; seconds(1)
         assertEquals("custom", r.displayed().presetId)
         r.pollOnce()
-        assertEquals(listOf<Pair<String, String?>>("held" to "stop_state_unknown", "applied" to null), states())
+        assertEquals("applied", states().last().first)
     }
 
-    @Test fun theOwnerCannotForceItWhileMoving() {
-        speed = 30.0; seconds(1)
-        api.offer = offer("offer_custom")
-        r.pollOnce()
-        assertFalse(r.applyHeldByUser())
+    // ---------------------------------------------------------------- re-checks before it is shown
+
+    /** Stored and still open, as left by a version that waited for a standstill. */
+    private fun waiting(o: WireDisplayOffer = offer("offer_custom")) {
+        DisplayRequestStore(JdbcSqlDriver(dbFile.path).also { drivers += it }).put(DisplayRequest(o.displayRequestId, device, vehicle,
+            o.source, o.afterPlanRevisionId, java.time.Instant.parse(o.expiresAt).toEpochMilli(), o.contentHash, o.preset.toString(),
+            null, DisplayRequestState.HELD, "vehicle_moving", now))
+        api.offer = o
+    }
+
+    @Test fun expiredWhileWaitingIsNeverShown() {
+        waiting()
+        now = java.time.Instant.parse("2026-12-22T01:00:01Z").toEpochMilli()
+        api.offer = null; seconds(1); r.pollOnce()
         assertEquals("standard", selected)
-        r.dismissHeldByUser(); parked(); r.pollOnce()
-        assertEquals("standard", selected)
-        assertEquals("rejected" to "rejected_by_user", states().last())
-    }
-
-    @Test fun aStoppedTickerIsNotAStandstill() {
-        parked(); now += 10_000
-        api.offer = offer("offer_custom")
-        r.pollOnce()
-        assertEquals(listOf<Pair<String, String?>>("held" to "stop_state_unknown"), states())
-    }
-
-    @Test fun stopAndGoDoesNotFloodReports() {
-        api.offer = offer("offer_custom")
-        repeat(20) { speed = if (it % 2 == 0) 20.0 else null; seconds(2); r.pollOnce() }
-        assertTrue(api.reports.size <= 2, states().toString())
-        assertTrue(api.reports.all { it.state == "held" })
-    }
-
-    // ---------------------------------------------------------------- re-checks while held
-
-    private fun held(o: WireDisplayOffer = offer("offer_custom")) {
-        speed = 40.0; seconds(1); api.offer = o; r.pollOnce()
-        assertEquals("held", api.reports.last().state)
-    }
-
-    @Test fun expiryWhileHeldOfflineIsNeverShown() {
-        held()
-        api.claimError = ApiResult.NetworkError("offline"); api.reportError = { ApiResult.NetworkError("offline") }
-        now = java.time.Instant.parse("2026-12-22T00:59:58Z").toEpochMilli()
-        seconds(3); speed = 0.0; seconds(5)
-        assertEquals("standard", selected)
-        assertIs<PollOutcome.ReportsPending>(r.pollOnce())
-        api.reportError = { null }; api.claimError = null; api.offer = null
-        r.pollOnce()
         assertEquals("expired" to "expired_while_held", states().last())
-        assertEquals(api.attempts.last().reportId, api.attempts[api.attempts.size - 2].reportId)
     }
 
-    @Test fun offlineButStillValidIsShownWhenParked() {
-        held()
-        api.claimError = ApiResult.NetworkError("offline"); r.pollOnce()
-        parked()
-        assertEquals("custom", r.displayed().presetId)
-    }
-
-    @Test fun permissionOffOrLocalStopRejectsTheHeldRequestAndStillReportsIt() {
-        held(); permitted = false; parked()
-        val claims = api.claims
+    @Test fun permissionOffOrLocalStopRejectsAWaitingRequestAndStillReportsIt() {
+        waiting(); permitted = false; seconds(1)
         assertEquals(PollOutcome.NotConfigured("display_claim_off"), r.pollOnce())
-        assertEquals(claims, api.claims)
+        assertEquals(0, api.claims)
         assertEquals("rejected" to "remote_changes_not_permitted", states().last())
-        permitted = true
-        held(custom(5)); stop = "ai_changes_suspended"; parked(); r.pollOnce()
+        permitted = true; stop = "ai_changes_suspended"
+        api.offer = custom(5); r.pollOnce()
         assertEquals("rejected" to "local_safety_gate:ai_changes_suspended", states().last())
         assertEquals("standard", selected)
     }
 
-    @Test fun withdrawnOrReplacedRequestIsDropped() {
-        held(); api.offer = null; r.pollOnce(); parked()
+    @Test fun withdrawnRequestIsDroppedAndMayBeOfferedAgain() {
+        waiting(); api.offer = null; r.pollOnce(); seconds(5)
         assertEquals("standard", selected)
-        assertNull(r.status.value.heldName)
-        assertEquals(1, api.reports.size) // nothing to report about it
-        // The same request offered again (e.g. delivery was paused) starts over.
+        assertEquals(0, api.reports.size) // nothing to report about it
         api.offer = offer("offer_custom"); r.pollOnce()
         assertEquals("custom", r.displayed().presetId)
-
-        val second = custom(2)
-        held(second); val third = custom(3); api.offer = third; r.pollOnce(); parked()
-        assertEquals("remote.${third.displayRequestId}", selected)
-    }
-
-    @Test fun heldButClosedOnTheServerIsDropped() {
-        api.reportError = { if (it.state == "held") http(409, "DISPLAY_NOT_OPEN") else null }
-        speed = 40.0; seconds(1); api.offer = offer("offer_custom"); r.pollOnce()
-        assertNull(r.status.value.heldName)
-        parked()
-        assertEquals("standard", selected)
     }
 
     @Test fun changedContentUnderTheSameIdIsRefused() {
-        held()
-        api.offer = offer("offer_custom").copy(contentHash = "other"); r.pollOnce(); parked()
+        waiting()
+        api.offer = offer("offer_custom").copy(contentHash = "other"); r.pollOnce()
         assertEquals("rejected" to "display_preset_invalid", states().last())
         assertEquals("standard", selected)
     }
@@ -304,13 +253,12 @@ class RemoteDisplayPresetReceiverTest {
     // ---------------------------------------------------------------- linked to a measurement change
 
     @Test fun linkedDisplayFollowsOnlyTheAppliedPlan() {
-        parked()
         plan = "00000000-0000-4000-8000-00000000a001"
         api.offer = offer("offer_after_measurement"); r.pollOnce()
         assertEquals("計測変更後の表示", r.displayed().name)
 
-        // The plan is no longer in effect when the vehicle stops.
-        held(custom(3, base = offer("offer_after_measurement"))); plan = null; parked(); r.pollOnce()
+        // The plan is no longer in effect.
+        plan = null; api.offer = custom(3, base = offer("offer_after_measurement")); r.pollOnce()
         assertEquals("rejected" to "linked_plan_not_applied", states().last())
         assertEquals("計測変更後の表示", r.displayed().name)
     }
@@ -318,7 +266,6 @@ class RemoteDisplayPresetReceiverTest {
     // ---------------------------------------------------------------- versions, duplicates
 
     @Test fun olderCustomVersionIsRefusedAndTheSameOneMayReturn() {
-        parked()
         val two = custom(2); api.offer = two; r.pollOnce()
         api.offer = custom(1); r.pollOnce()
         assertEquals("rejected" to "display_preset_version_not_newer", states().last())
@@ -332,15 +279,15 @@ class RemoteDisplayPresetReceiverTest {
         assertEquals("remote.${again.displayRequestId}", selected)
     }
 
-    @Test fun alreadyShownIsReportedAppliedEvenWhileMoving() {
-        speed = 60.0; seconds(1); selected = "engine"
+    @Test fun alreadyShownIsReportedApplied() {
+        selected = "engine"
         api.offer = offer("offer_built_in"); r.pollOnce()
         assertEquals(listOf<Pair<String, String?>>("applied" to "already_active"), states())
     }
 
     @Test fun repeatedOfferIsNeverAppliedTwice() {
         api.closesOnResult = false
-        parked(); api.offer = offer("offer_custom"); r.pollOnce()
+        api.offer = offer("offer_custom"); r.pollOnce()
         selected = "driving" // the user chose another one afterwards
         repeat(20) { r.pollOnce(); seconds(1) }
         assertEquals("driving", selected)
@@ -351,7 +298,7 @@ class RemoteDisplayPresetReceiverTest {
     // ---------------------------------------------------------------- persistence
 
     @Test fun shownPresetSurvivesARestartAndIsBoundToTheVehicle() {
-        parked(); api.offer = offer("offer_custom"); r.pollOnce()
+        api.offer = offer("offer_custom"); r.pollOnce()
         val before: DisplayPreset = r.displayed()
         r = receiver()
         assertEquals(before, r.displayed())
@@ -363,19 +310,19 @@ class RemoteDisplayPresetReceiverTest {
     }
 
     @Test fun failedSaveKeepsTheOldDisplay() {
-        parked(); saveWorks = false; api.offer = offer("offer_custom"); r.pollOnce()
+        saveWorks = false; api.offer = offer("offer_custom"); r.pollOnce()
         assertEquals("failed" to "display_save_failed", states().single())
         assertEquals("standard", api.reports.single().displayedPresetId)
         assertEquals("standard", r.displayed().presetId)
     }
 
     @Test fun processDeathAroundTheSwitchIsSettledFromTheStoredSelection() {
-        parked(); api.offer = offer("offer_custom")
+        api.offer = offer("offer_custom")
         dieBeforeSave = true
         runCatching { r.pollOnce() }.let { assertIs<Death>(it.exceptionOrNull()) }
         dieBeforeSave = false; api.claimError = ApiResult.NetworkError("offline")
         r = receiver(); assertEquals("standard", selected)
-        parked(); assertEquals("custom", r.displayed().presetId) // still valid: shown after all
+        seconds(1); assertEquals("custom", r.displayed().presetId) // still valid: shown after all
 
         api.claimError = null; api.offer = custom(2); dieAfterSave = true
         assertIs<Death>(runCatching { r.pollOnce() }.exceptionOrNull())
@@ -387,15 +334,8 @@ class RemoteDisplayPresetReceiverTest {
         assertNotEquals(applied[0].displayRequestId, applied[1].displayRequestId)
     }
 
-    @Test fun heldRequestSurvivesARestartAndIsCheckedAgain() {
-        held(); r = receiver(); parked()
-        assertEquals("custom", r.displayed().presetId)
-        held(custom(2)); now += 3_600_000; r = receiver(); parked()
-        assertEquals(1, r.displayed().version)
-    }
-
     @Test fun lostReportResponseIsResentIdenticallyAfterARestart() {
-        parked(); api.reportError = { ApiResult.NetworkError("lost") }
+        api.reportError = { ApiResult.NetworkError("lost") }
         api.offer = offer("offer_custom")
         assertIs<PollOutcome.ReportsPending>(r.pollOnce())
         r = receiver(); permitted = false; state = LoggerState.STOPPED; api.reportError = { null }
@@ -407,7 +347,7 @@ class RemoteDisplayPresetReceiverTest {
     }
 
     @Test fun reportsNeverGoToAnotherAssignment() {
-        parked(); api.reportError = { ApiResult.NetworkError("lost") }
+        api.reportError = { ApiResult.NetworkError("lost") }
         api.offer = offer("offer_custom"); r.pollOnce()
         api.attempts.clear(); api.reportError = { null }; api.offer = null
         scope = UUID.randomUUID().toString() to vehicle
@@ -420,7 +360,7 @@ class RemoteDisplayPresetReceiverTest {
     // ---------------------------------------------------------------- Server answers
 
     @Test fun permanentRefusalsAreNotRepeatedAndTemporaryOnesAre() {
-        parked(); api.offer = offer("offer_custom"); api.reportError = { http(503, "X") }
+        api.offer = offer("offer_custom"); api.reportError = { http(503, "X") }
         assertEquals(PollOutcome.ReportsPending(true, null), r.pollOnce())
         api.reportError = { http(409, "DISPLAY_STATE_CONFLICT") }; api.offer = null
         assertEquals(PollOutcome.NoCommand, r.pollOnce())
@@ -443,10 +383,10 @@ class RemoteDisplayPresetReceiverTest {
     }
 
     @Test fun deviceClockBehindWaitsInsteadOfRefusing() {
-        val right = now; now -= 86_400_000; parked()
+        val right = now; now -= 86_400_000
         api.offer = offer("offer_custom"); r.pollOnce()
         assertEquals(0, api.reports.size)
-        now = right; parked(); r.pollOnce()
+        now = right; r.pollOnce()
         assertEquals("applied", api.reports.single().state)
     }
 

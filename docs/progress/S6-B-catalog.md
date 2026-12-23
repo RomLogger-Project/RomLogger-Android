@@ -20,7 +20,7 @@
 
 ## 標準 ID → 定義項目の対応（1 つの意味に固定）
 
-照合: 定義の項目名から末尾 `*`/`**` と幅表記 ` (1-byte)/(2-byte)/(4-byte)` を除いた名前が正規表現に**全体一致**し、かつ標準単位の変換を持つこと（`SsmDefinitionBinder.unitsMatch`、別単位へ読み替えない）。計算項目（depends）は直接読まない。STANDARD `<parameter>` が一意ならそれを使い、無い場合のみ ECU 固有 `<ecuparam>` を候補とし、接続後の ROM ID でアドレスがちょうど 1 件の候補だけ束縛する。候補複数は AMBIGUOUS（推測しない）。名前・単位は所有者の定義（logger_METRIC_EN v370）の命名をローカルで照合して決めた（内容は転載していない）。
+照合: 定義の項目名から末尾 `*`/`**` と幅表記 ` (1-byte)/(2-byte)/(4-byte)` を除いた名前が正規表現に**全体一致**し、かつ標準単位の変換を持つこと（`SsmDefinitionBinder.unitsMatch`、別単位へ読み替えない）。計算項目（depends）は直接読まない。STANDARD `<parameter>` が一意ならそれを使い、無い場合と、接続した ECU の対応ビットで標準項目が非対応と分かった場合のみ ECU 固有 `<ecuparam>` を候補とし、接続後の ROM ID でアドレスがちょうど 1 件の候補だけ束縛する。候補複数は AMBIGUOUS（推測しない）。名前・単位は所有者の定義（logger_METRIC_EN v370）の命名をローカルで照合して決めた（内容は転載していない）。
 
 | 標準 ID | 単位 | 名前パターン（全体一致・大小無視） | 主な種別 | 意味・根拠 |
 | --- | --- | --- | --- | --- |
@@ -33,7 +33,7 @@
 | ecu.battery_voltage | V | `battery voltage` | STANDARD | |
 | ecu.maf | g/s | `mass air ?flow` | STANDARD | "Mass Airflow Sensor Voltage" は不一致 |
 | ecu.ignition_timing | deg | `ignition (total )?timing` | STANDARD | 最終点火時期（degrees↔deg は同一視） |
-| ecu.iam | multiplier | `iam` | STANDARD 優先 / ECU 固有 | 標準 "IAM" があれば固定アドレス。無ければ "IAM*"・"IAM (n-byte)*" を ROM ID で選択 |
+| ecu.iam | multiplier | `iam` | STANDARD 優先 / ECU 固有 | 標準 "IAM" があれば固定アドレス。無い場合、または ECU が標準項目を非対応と答えた場合は "IAM*"・"IAM (n-byte)*" を ROM ID で選択（候補が複数なら選ばない） |
 | ecu.knock_correction | deg | `feedback knock correction` | ECU 固有 | **FBKC（即時のノック由来遅角）に固定**。"Knock Correction Advance"（IAM×マップの進角量）や "Fine Learning Knock Correction"（学習値）は意味が異なるので割り当てない。Server の合成 DB も同名を使う |
 | ecu.afr | AFR | `a/f sensor #1` | STANDARD | A/F センサー#1 の AFR 変換のみ。"estimated AFR"・lambda のみは不一致 |
 

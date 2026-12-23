@@ -45,8 +45,6 @@ class DisplayReceiverHost(
 
 /** Shown to the user; null fields = nothing to show. */
 data class RemoteDisplayStatus(
-    val heldName: String? = null,
-    val heldReason: String? = null,
     /** Reason of the last request when it was not shown (rejected, failed, expired). */
     val lastProblem: String? = null,
     /** Newest custom preset received for this vehicle, offered in the preset list. */
@@ -59,8 +57,9 @@ data class RemoteDisplayStatus(
  * switches only what the meter shows: no source, run, profile revision or rate is touched, and the
  * measurement command journal is not used.
  *
- * - A layout never changes by itself while the vehicle moves or its state is unknown; it is held and
- *   every condition is checked again right before the switch.
+ * - A valid request is shown at once, also while driving: it is asked for by voice so that nobody has
+ *   to stop or touch the screen (owner's decision 2026-12-23). The state `held` is only left over from
+ *   app versions that waited for a standstill.
  * - The single switch point is the stored preset selection, so a crash leaves either the old or the
  *   new display. A received preset is selected as `remote.<request id>` and read back from the
  *   store; choosing another preset on the device simply replaces it.
@@ -75,15 +74,12 @@ class RemoteDisplayPresetReceiver(
     private val clock: Clock,
     private val ids: IdGenerator,
     private val host: DisplayReceiverHost,
-    private val motion: VehicleMotionDetector = VehicleMotionDetector(),
 ) {
     private val store = DisplayRequestStore(db)
     private val _status = MutableStateFlow(RemoteDisplayStatus())
     val status: StateFlow<RemoteDisplayStatus> = _status.asStateFlow()
 
     @Volatile private var cached: Pair<String, DisplayPreset>? = null
-    private var lastMotion = VehicleMotion.UNKNOWN
-    private var lastMotionAtMs = Long.MIN_VALUE / 2
     private var claimPausedUntilMs = Long.MIN_VALUE
     private var statusScope: Pair<String?, String?>? = null
 
@@ -116,19 +112,17 @@ class RemoteDisplayPresetReceiver(
 
     // ---------------------------------------------------------------- periodic work
 
-    /** About once a second: observes the vehicle and re-checks a held request. No I/O except the local store. */
+    /** Periodic: settles a request left open by a process end or an old version. No I/O except the local store. */
     @Synchronized
     fun tick() {
-        lastMotionAtMs = clock.nowMs()
-        lastMotion = motion.observe(host.snapshot(), lastMotionAtMs)
         // Another vehicle/device assignment: the names shown must not come from the previous one.
         if (statusScope != host.scope()) refreshStatus()
-        store.open().forEach { evaluate(it, byUser = false) }
+        store.open().forEach { evaluate(it) }
     }
 
     /**
      * Sends stored results, then asks for a request (only with the permission and while recording).
-     * The answer also confirms or withdraws a held request, so it is current when the vehicle stops.
+     * The answer also withdraws a request that is still open here.
      */
     fun pollOnce(): PollOutcome {
         flushReports()?.let { return it }
@@ -160,19 +154,6 @@ class RemoteDisplayPresetReceiver(
         return PollOutcome.NoCommand
     }
 
-    // ---------------------------------------------------------------- user actions
-
-    /**
-     * The owner chose to show the held request now (settings screen). Every check still applies; only
-     * an unknown vehicle state is accepted. Returns false when nothing was switched.
-     */
-    @Synchronized
-    fun applyHeldByUser(): Boolean =
-        store.open().map { evaluate(it, byUser = true) }.any { it == DisplayRequestState.APPLIED }
-
-    @Synchronized
-    fun dismissHeldByUser() = store.open().forEach { settle(it, DisplayRequestState.REJECTED, "rejected_by_user") }
-
     // ---------------------------------------------------------------- one request
 
     private fun accept(o: WireDisplayOffer, device: String, vehicle: String) {
@@ -181,7 +162,7 @@ class RemoteDisplayPresetReceiver(
         if (known != null && known.state != DisplayRequestState.DISCARDED) {
             if (known.state !in DisplayRequestState.OPEN) store.resendLast(known.requestId, MAX_RESENDS)
             else if (known.contentHash != o.contentHash) settle(known, DisplayRequestState.REJECTED, INVALID)
-            else evaluate(known, byUser = false)
+            else evaluate(known)
             return
         }
         val issued = RemoteCommandProcessor.parseTime(o.issuedAt)
@@ -194,12 +175,12 @@ class RemoteDisplayPresetReceiver(
         when {
             o.deviceId != device || o.vehicleId != vehicle -> settle(r, DisplayRequestState.REJECTED, "wrong_target")
             issued == null || expires == null || expires <= issued -> settle(r, DisplayRequestState.REJECTED, "malformed_timestamp")
-            else -> evaluate(r, byUser = false)
+            else -> evaluate(r)
         }
     }
 
-    /** All conditions, in contract order; used on receipt, on every tick while held and for the user's choice. */
-    private fun evaluate(r: DisplayRequest, byUser: Boolean): DisplayRequestState {
+    /** All conditions, in contract order, right before the switch. */
+    private fun evaluate(r: DisplayRequest): DisplayRequestState {
         if (host.scope() != r.deviceId to r.vehicleId) return discard(r)
         if (clock.nowMs() >= r.expiresAtMs) {
             return settle(r, DisplayRequestState.EXPIRED, if (r.state == DisplayRequestState.HELD) "expired_while_held" else "expired")
@@ -220,13 +201,6 @@ class RemoteDisplayPresetReceiver(
             }
         }
         if (shown == preset) return settle(r.copy(presetVersion = preset.version), DisplayRequestState.APPLIED, "already_active")
-        val current = if (clock.nowMs() - lastMotionAtMs in 0..MOTION_VALID_MS) lastMotion else VehicleMotion.UNKNOWN
-        val wait = when (current) {
-            VehicleMotion.STOPPED -> null
-            VehicleMotion.MOVING -> "vehicle_moving"
-            VehicleMotion.UNKNOWN -> if (byUser) null else "stop_state_unknown"
-        }
-        if (wait != null) return hold(r, wait)
         return switch(r.copy(presetVersion = preset.version))
     }
 
@@ -234,20 +208,6 @@ class RemoteDisplayPresetReceiver(
         store.put(r.copy(state = DisplayRequestState.APPLYING, updatedAtMs = clock.nowMs()))
         val stored = try { host.selectPreset(targetId(r)) } catch (_: Exception) { false }
         return if (stored) settle(r, DisplayRequestState.APPLIED, null) else settle(r, DisplayRequestState.FAILED, "display_save_failed")
-    }
-
-    private fun hold(r: DisplayRequest, reason: String): DisplayRequestState {
-        if (r.state == DisplayRequestState.HELD && r.reason == reason) return r.state
-        val now = clock.nowMs()
-        // Stop-and-go traffic changes the reason often: at most one report a minute, the first one at once.
-        val last = store.lastReport(r.requestId)?.takeIf { it.state == DisplayRequestState.HELD.wire }
-        val tell = last == null || last.reason != reason && now - last.createdAtMs !in 0 until HELD_REPORT_INTERVAL_MS
-        store.transaction {
-            store.put(r.copy(state = DisplayRequestState.HELD, reason = reason, updatedAtMs = now))
-            if (tell) report(r, DisplayRequestState.HELD, reason, now)
-        }
-        refreshStatus()
-        return DisplayRequestState.HELD
     }
 
     private fun settle(r: DisplayRequest, state: DisplayRequestState, reason: String?): DisplayRequestState {
@@ -332,11 +292,8 @@ class RemoteDisplayPresetReceiver(
         val (device, vehicle) = scope
         if (device == null || vehicle == null) { _status.value = RemoteDisplayStatus(); return }
         val last = store.latest(device, vehicle)
-        val held = last?.takeIf { it.state == DisplayRequestState.HELD }
         val custom = store.lastAppliedCustom(vehicle)
         _status.value = RemoteDisplayStatus(
-            heldName = held?.let { decode(it)?.name },
-            heldReason = held?.reason,
             lastProblem = last?.takeIf { it.state in PROBLEMS }?.reason,
             customPreset = custom?.let { decodeCustom(it.presetJson) },
             customPresetId = custom?.let { SELECTED_PREFIX + it.requestId },
@@ -350,8 +307,6 @@ class RemoteDisplayPresetReceiver(
         const val CUSTOM = "custom"
         const val MAX_JSON_CHARS = 64 * 1024
         const val UNSUPPORTED_RETRY_MS = 3_600_000L
-        const val HELD_REPORT_INTERVAL_MS = 60_000L
-        private const val MOTION_VALID_MS = 3_000L
         private const val MAX_RESENDS = 5
         private const val KEEP_MS = 30L * 86_400_000
         private const val INVALID = "display_preset_invalid"
