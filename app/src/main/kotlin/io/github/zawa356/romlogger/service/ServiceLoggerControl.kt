@@ -10,6 +10,8 @@ class ServiceLoggerControl(context: Context) : LoggerControl {
     private val appContext = context.applicationContext
 
     override fun requestStart() {
+        // While it waits it is already in the foreground; a new start from the background could lose the location type.
+        if (MeasurementService.startWhileWaiting()) return
         ContextCompat.startForegroundService(appContext, MeasurementService.startIntent(appContext))
     }
 

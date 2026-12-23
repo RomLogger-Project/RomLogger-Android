@@ -81,12 +81,18 @@ class RecordingStartReceiver(
     private var active: Active? = null
     private var claimPausedUntilMs = Long.MIN_VALUE
 
-    /** The Server has this contract; only then it also accepts `logger_state_reason` in a status. */
-    @Volatile var supported = false
+    /** The Server has this contract (null = not asked yet); only then it also accepts `logger_state_reason` in a status. */
+    @Volatile var supported: Boolean? = null
         private set
 
     /** A request is being worked on: call [tick] about once per second. */
     @get:Synchronized val working: Boolean get() = active != null
+
+    /** Results that still have to be sent for the current assignment. */
+    fun hasPendingResults(): Boolean {
+        val (device, vehicle) = host.scope()
+        return device != null && vehicle != null && store.pending(device, vehicle).isNotEmpty()
+    }
 
     /** Sends stored results, then asks for a request (only with the permission, and while one could be carried out). */
     fun pollOnce(): PollOutcome {

@@ -269,6 +269,7 @@ class RecordingStartReceiverTest {
         api.reportError = { ApiResult.NetworkError("down") }
         view = RecordingView(uuid(), ecuRecorded = true)
         assertIs<PollOutcome.ReportsPending>(r.pollOnce())
+        assertTrue(r.hasPendingResults())
         view = RecordingView(null)
         r = receiver()
         api.reportError = { null }
@@ -295,11 +296,11 @@ class RecordingStartReceiverTest {
         assertIs<PollOutcome.NotConfigured>(r.pollOnce())
         r.pollOnce()
         assertEquals(1, api.claims)
-        assertFalse(r.supported)
+        assertEquals(false, r.supported)
         elapsed += 3_600_001
         api.claimError = null
         r.pollOnce()
-        assertTrue(r.supported)
+        assertEquals(true, r.supported)
     }
 
     @Test fun waitingIsGivenUpWhenTheServerClosedTheRequest() {

@@ -45,12 +45,15 @@ class UsbAutoStartControllerTest {
         persisted: Boolean = false,
         initialUsb: UsbAttachState = UsbAttachState.NONE,
         initialLogger: LoggerState = LoggerState.NOT_STARTED,
+        /** A user stop of an earlier process, at this much sleep. */
+        stoppedAtSlept: Long? = null,
+        slept: Long = 0L,
     ) {
         var starts = 0
         var stops = 0
         var enabledFlag = enabled
-        var userStopped = false
-        var slept = 0L
+        var userStopped = stoppedAtSlept != null
+        var slept = slept
         val persistedValues = mutableListOf<Boolean>()
         val t = FakeTimer()
         val usb = MutableStateFlow(initialUsb)
@@ -67,7 +70,8 @@ class UsbAutoStartControllerTest {
             persistedStartedByUsb = persisted,
             persist = { persistedValues += it },
             clearUserStop = { userStopped = false },
-            sleptMs = { slept },
+            sleptMs = { this.slept },
+            userStoppedAtSleptMs = stoppedAtSlept,
         )
         init { c.bind(usb, logger) }
     }
@@ -92,6 +96,39 @@ class UsbAutoStartControllerTest {
         assertEquals(1, h.stops)
         assertEquals(UsbAutoStartStatus.Idle, h.c.status.value)
         assertEquals(listOf(true, false), h.persistedValues)
+    }
+
+    @Test fun aStopOfAnEarlierProcessHoldsWhenTheAppIsOpenedButNotForANewDrive() = runTest {
+        val opened = Harness(this, initialUsb = UsbAttachState.ATTACHED_UNSUPPORTED, stoppedAtSlept = 1_000, slept = 2_000)
+        runCurrent()
+        opened.c.onAppShown(opened.usb.value)
+        assertEquals(0, opened.starts)
+
+        val slept = Harness(this, initialUsb = UsbAttachState.ATTACHED_UNSUPPORTED, stoppedAtSlept = 1_000, slept = 1_000 + grace)
+        runCurrent()
+        slept.c.onAppShown(slept.usb.value)
+        assertEquals(1, slept.starts)
+
+        val startedByAttach = Harness(this, initialUsb = UsbAttachState.ATTACHED_UNSUPPORTED, stoppedAtSlept = 1_000, slept = 2_000)
+        runCurrent()
+        startedByAttach.c.onAttachIntent(startedByAttach.usb.value)
+        assertEquals(1, startedByAttach.starts)
+
+        val attachedLater = Harness(this, stoppedAtSlept = 1_000, slept = 2_000)
+        runCurrent()
+        attachedLater.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
+        assertEquals(1, attachedLater.starts)
+    }
+
+    @Test fun aRunAskedForRemotelyEndsWithTheAdapter() = runTest {
+        val h = Harness(this, initialUsb = UsbAttachState.ATTACHED_UNSUPPORTED)
+        runCurrent()
+        h.c.onRemoteStart()
+        h.logger.value = LoggerState.LOGGING; runCurrent()
+        assertEquals(listOf(true), h.persistedValues)
+        h.usb.value = UsbAttachState.NONE; runCurrent()
+        h.t.advance(grace)
+        assertEquals(1, h.stops)
     }
 
     @Test fun earlyWakeUpDoesNotStopBeforeDeadline() = runTest {

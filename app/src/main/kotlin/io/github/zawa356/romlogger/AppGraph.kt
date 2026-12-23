@@ -196,7 +196,8 @@ class AppGraph(context: Context) {
             clock = android.os.SystemClock::elapsedRealtime,
             persistedStartedByUsb = runtimePrefs.usbStartedRun,
             persist = { runtimePrefs.usbStartedRun = it },
-            sleptMs = { android.os.SystemClock.elapsedRealtime() - android.os.SystemClock.uptimeMillis() },
+            sleptMs = ::sleptMs,
+            userStoppedAtSleptMs = userStop.sleptMs,
         ).also { c ->
             usbAttach.scanAttached() // adopt an already attached + permitted adapter first
             c.bind(usbAttach.state, session.snapshot.map { it.loggerState }.stateIn(appScope, SharingStarted.Eagerly, session.snapshot.value.loggerState))
@@ -278,7 +279,70 @@ class AppGraph(context: Context) {
     private val journal: CommandJournal by lazy { CommandJournal(sqlDriver, SystemClock) }
     val remoteFlags: RemoteFlags by lazy { RemoteFlags(journal) }
 
-    @Volatile var loggingStoppedByUser: Boolean = false
+    private fun sleptMs() = android.os.SystemClock.elapsedRealtime() - android.os.SystemClock.uptimeMillis()
+
+    private val userStop: io.github.zawa356.romlogger.core.acquisition.UserStop by lazy {
+        io.github.zawa356.romlogger.core.acquisition.UserStop(runtimePrefs.loadUserStop(), runtimePrefs::saveUserStop,
+            android.os.SystemClock::elapsedRealtime, ::sleptMs) {
+            runCatching {
+                android.provider.Settings.Global.getInt(appContext.contentResolver, android.provider.Settings.Global.BOOT_COUNT)
+            }.getOrNull()
+        }
+    }
+
+    /** Set by every stop of the user (app, notification); ended by a start of the user, a new drive or a requested start. */
+    var loggingStoppedByUser: Boolean
+        get() = userStop.active
+        set(value) = if (value) userStop.stop() else userStop.clear()
+
+    /** The one place that decides whether the Server may pass on a request to start a recording. */
+    private fun recordingStartAllowed(): Boolean =
+        VariantPolicy.REMOTE_PERSISTENT_PERMISSION_ALLOWED && runtimePrefs.remoteChangesAllowed.value
+
+    /** After a recording the service stays to wait for such a request (not with a Server that has none). */
+    fun waitsForRecordingRequests(): Boolean = recordingStartAllowed() && recordingReceiver.supported != false &&
+        settings.settings.value.let { it.deviceId != null && it.vehicleId != null } && connectionScope() != null
+
+    private fun usbReady() = usbAttach.state.value == io.github.zawa356.romlogger.usb.UsbAttachState.ATTACHED_UNSUPPORTED
+
+    /** Recording start v1: the owner's request, passed on by the Server, starts a recording like the start button. */
+    val recordingReceiver: io.github.zawa356.romlogger.core.remote.recording.RecordingStartReceiver by lazy {
+        io.github.zawa356.romlogger.core.remote.recording.RecordingStartReceiver(api, sqlDriver, SystemClock,
+            android.os.SystemClock::elapsedRealtime, UuidGenerator,
+            io.github.zawa356.romlogger.core.remote.recording.RecordingHost(
+                scope = { settings.settings.value.let { it.deviceId to it.vehicleId } },
+                permitted = ::recordingStartAllowed,
+                aiSuspended = { remoteFlags.aiChangesSuspended },
+                ready = { io.github.zawa356.romlogger.service.MeasurementService.running },
+                view = ::recordingView,
+                userStoppedAtMs = { userStop.atElapsedMs },
+                start = {
+                    if (vehicle != null && !usbReady()) io.github.zawa356.romlogger.core.remote.recording.StartAttempt.NotYet
+                    else if (io.github.zawa356.romlogger.service.MeasurementService.startByRequest())
+                        io.github.zawa356.romlogger.core.remote.recording.StartAttempt.Requested
+                    else io.github.zawa356.romlogger.core.remote.recording.StartAttempt.NotYet
+                },
+                stop = { runId -> if (session.snapshot.value.runId == runId) loggerControl.requestStop() },
+                clearUserStop = { userStop.clear() },
+            ))
+    }
+
+    private fun recordingView(): io.github.zawa356.romlogger.core.remote.recording.RecordingView {
+        val s = session.snapshot.value
+        val phase = runSequencer.currentPhase
+        val run = s.runId.takeIf { s.loggerState == io.github.zawa356.romlogger.core.acquisition.LoggerState.LOGGING }
+        val revision = s.profileRevisionId
+        val busy = phase == io.github.zawa356.romlogger.core.acquisition.RunSequencer.Phase.STARTING ||
+            phase == io.github.zawa356.romlogger.core.acquisition.RunSequencer.Phase.STOPPING
+        return io.github.zawa356.romlogger.core.remote.recording.RecordingView(
+            runId = run,
+            busy = busy,
+            ecuRecorded = !busy && run != null && revision != null &&
+                s.sources[io.github.zawa356.romlogger.core.model.ChannelKind.ECU]?.status ==
+                io.github.zawa356.romlogger.core.acquisition.SourceStatus.RUNNING && session.ecuValuePersisted(run, revision),
+            storageFailed = s.loggerState == io.github.zawa356.romlogger.core.acquisition.LoggerState.ERROR,
+        )
+    }
 
     /** Server wire extensions: M3 (Server #147, Wire v1.3) in the Field Test build, LEGACY otherwise. */
     private val contractFeatures =
@@ -400,8 +464,10 @@ class AppGraph(context: Context) {
             features = contractFeatures,
             profileRegistered = { scope, id -> spool.isProfileRegistered(id, scope) },
             mayClaim = {
-                session.snapshot.value.sources[io.github.zawa356.romlogger.core.model.ChannelKind.ECU]
-                    ?.let { it.status == io.github.zawa356.romlogger.core.acquisition.SourceStatus.RUNNING } ?: true
+                val s = session.snapshot.value
+                s.loggerState == io.github.zawa356.romlogger.core.acquisition.LoggerState.LOGGING &&
+                    s.sources[io.github.zawa356.romlogger.core.model.ChannelKind.ECU]
+                        ?.let { it.status == io.github.zawa356.romlogger.core.acquisition.SourceStatus.RUNNING } ?: true
             },
         )
     }
@@ -438,19 +504,14 @@ class AppGraph(context: Context) {
         RemoteDisplayPresetReceiver(api, sqlDriver, SystemClock, UuidGenerator, DisplayReceiverHost(
             scope = { settings.settings.value.let { it.deviceId to it.vehicleId } },
             permitted = { VariantPolicy.REMOTE_PERSISTENT_PERMISSION_ALLOWED && runtimePrefs.remoteChangesAllowed.value },
-            stopReason = {
-                when {
-                    loggingStoppedByUser -> "logging_stopped_by_user"
-                    remoteFlags.aiChangesSuspended -> "ai_changes_suspended"
-                    else -> null
-                }
-            },
+            stopReason = { "ai_changes_suspended".takeIf { remoteFlags.aiChangesSuspended } },
             appliedPlan = { remotePlan.handler.currentAppliedPlan() },
             snapshot = { session.snapshot.value },
             selectedPresetId = { settings.settings.value.activeDisplayPresetId },
             selectPreset = { id -> runCatching { settings.update { it.copy(activeDisplayPresetId = id) } }.isSuccess },
             lookup = { productVocabulary.find(it) },
             ownPreset = ::ownDisplayPreset,
+            waiting = { io.github.zawa356.romlogger.service.MeasurementService.running },
         )).also { receiver ->
             if (VariantPolicy.REMOTE_PERSISTENT_PERMISSION_ALLOWED) appScope.launch(Dispatchers.IO) {
                 // Only settles requests left open by a process end or an old version.
@@ -496,7 +557,12 @@ class AppGraph(context: Context) {
         if (selectedId == SelectedItems.ID) SelectedItems.display(settings.settings.value, productVocabulary::find) { vehicle?.gauge(it) } else null
 
     private val statusReporter by lazy {
-        StatusReporter(api, { settings.settings.value }, SystemClock, BuildConfig.VERSION_NAME)
+        StatusReporter(api, { settings.settings.value }, SystemClock, BuildConfig.VERSION_NAME) { snapshot ->
+            // A Server without the recording start contract refuses the key.
+            if (recordingReceiver.supported != true) null
+            else io.github.zawa356.romlogger.core.sync.LoggerStateReason.of(snapshot, loggingStoppedByUser,
+                startsByItself = VariantPolicy.USB_AUTO_START_ALLOWED && runtimePrefs.usbAutoStart.value)
+        }
     }
 
     /** S11: what this device can measure -> Server capability snapshot (product builds; nothing elsewhere). */
@@ -513,6 +579,8 @@ class AppGraph(context: Context) {
             remoteReconcile = { remote.reconcile() },
             remotePoll = { remote.pollOnce() },
             displayPoll = { displayReceiver.pollOnce() },
+            recordingPoll = { recordingReceiver.pollOnce() },
+            recordingUrgent = { recordingReceiver.working || recordingReceiver.hasPendingResults() },
             // S5: 2 s claim polling only while recording with remote changes enabled.
             remoteFast = {
                 session.snapshot.value.loggerState == io.github.zawa356.romlogger.core.acquisition.LoggerState.LOGGING &&

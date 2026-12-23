@@ -127,6 +127,27 @@ class BackgroundCycleTest {
         assertEquals(listOf("poll", "telemetry"), order)
     }
 
+    @Test fun recordingStartIsAskedForFirstWhileWaitingAndLastWhileRecording() {
+        val order = mutableListOf<String>()
+        var urgent = false
+        var recording = false
+        val tel = object : SyncRunner {
+            override val status: StateFlow<SyncStatus> = MutableStateFlow(SyncStatus(SyncPhase.IDLE))
+            override fun runOnce(): SyncCycleResult { order += "telemetry"; return SyncCycleResult.NOTHING_TO_DO }
+        }
+        var now = 0L
+        val c = BackgroundCycle(tel, { now }, statusReport = {}, remoteReconcile = { Unit }, remotePoll = { Unit },
+            remoteFast = { recording }, recordingPoll = { order += "recording" }, recordingUrgent = { urgent })
+        c.runOnce()
+        assertEquals(listOf("recording", "telemetry"), order)
+        order.clear(); now += 2_000; c.runOnce()
+        assertEquals(listOf("telemetry"), order)
+        order.clear(); urgent = true; now += 2_000; c.runOnce()
+        assertEquals(listOf("recording", "telemetry"), order)
+        order.clear(); recording = true; now += 2_000; c.runOnce()
+        assertEquals(listOf("telemetry", "recording"), order)
+    }
+
     @Test fun displayPollRunsLastAndItsFailureDelaysNeitherMeasurementNorTelemetry() {
         val order = mutableListOf<String>()
         val tel = object : SyncRunner {
