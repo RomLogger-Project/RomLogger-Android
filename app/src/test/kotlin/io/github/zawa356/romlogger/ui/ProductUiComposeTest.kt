@@ -54,6 +54,7 @@ private class FakeVehicleFeature(initial: VehicleUi) : VehicleFeature {
     override fun checkAdapter() { calls += "adapter" }
     override fun setSafetyAcknowledged(acknowledged: Boolean) { calls += "ack:$acknowledged" }
     override fun setSourceMode(mode: VehicleSourceMode) { calls += "mode:$mode" }
+    override fun setFastReads(enabled: Boolean) { calls += "fast:$enabled" }
     override fun setDebugMode(enabled: Boolean) { calls += "debug:$enabled" }
     override fun onUsbDetached() {}
     override fun onRunEnded() {}
@@ -66,6 +67,7 @@ private class FakeVehicleFeature(initial: VehicleUi) : VehicleFeature {
         onAcknowledgeSafety = { setSafetyAcknowledged(true) },
         onSetSourceMode = ::setSourceMode,
         onSetDebugMode = ::setDebugMode,
+        onSetFastReads = ::setFastReads,
     )
 }
 
@@ -108,7 +110,7 @@ class ProductUiComposeTest {
             recentHz = 9.8,
         )
         return MeterUiStateBuilder.build(
-            snapshot, SpoolStats(12, 1000, 3, 2, 0, null), SyncStatus(SyncPhase.IDLE), BuiltInDisplayPresets.resolve("standard"),
+            snapshot, SpoolStats(12, 1000, 2, null), SyncStatus(SyncPhase.IDLE), BuiltInDisplayPresets.resolve("standard"),
             null, emptyList(), now,
             measurement = listOf(MeasurementChip("計測: 端末設定", false)),
             profileName = "Standard", runStartedAtMs = now - 65_000, vehicle = vehicle,
@@ -167,6 +169,7 @@ class ProductUiComposeTest {
         compose.onNodeWithText("合成デモ定義を読込（合成）").performScrollTo().performClick()
         compose.onNodeWithText("アダプターを確認").performScrollTo().performClick()
         compose.onNodeWithText("合成SSM（試験用・合成データ）").performScrollTo().performClick()
+        compose.onNodeWithText("高速読み取り").assertExists()
         compose.onNodeWithText("・安全確認が未完了").assertExists()
         compose.onNodeWithText("▶ 項目の対応状況（読取可能 1/2）").performScrollTo().performClick()
         compose.onNodeWithText("未取得: 変換式に未対応").assertExists()

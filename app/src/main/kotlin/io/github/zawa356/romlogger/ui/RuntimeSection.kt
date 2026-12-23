@@ -46,7 +46,7 @@ data class RuntimeUi(
     /** S10: this build offers the stored permission for remote measurement changes. */
     val remotePermissionAvailable: Boolean = false,
     val remotePermission: Boolean = false,
-    /** S12: display preset received from the Server (held / last problem). */
+    /** S12: display preset received from the Server (last problem). */
     val remoteDisplay: RemoteDisplayStatus = RemoteDisplayStatus(),
     /** S13: the Server suspended AI changes; only [RuntimeCallbacks.onResumeAiChanges] ends it. */
     val aiChangesSuspended: Boolean = false,
@@ -62,9 +62,6 @@ data class RuntimeCallbacks(
     val onRemoteTestSession: (Boolean) -> Unit = {},
     /** S10: owner allows remote measurement changes (stored) or turns them off. */
     val onSetRemotePermission: (Boolean) -> Unit = {},
-    /** S12: owner shows the held display preset now (parked), or refuses it. */
-    val onApplyHeldDisplay: () -> Unit = {},
-    val onDismissHeldDisplay: () -> Unit = {},
     /** S13: owner ends the Server's suspension of AI changes (after a confirmation). */
     val onResumeAiChanges: () -> Unit = {},
     /** S5: owner confirms `unknown` remote commands after checking the device (never re-executed). */
@@ -171,21 +168,12 @@ fun RemotePermissionSection(ui: RuntimeUi, callbacks: RuntimeCallbacks) {
                 "記録を停止すると変更も止まります。ECUを読み取れていない間は切り替えません。" +
                 "切替の直後にECUを正常に読み取れなかった場合は、安全を確認できるときだけ元の計測に1回戻し、" +
                 "戻せないときはその記録のECU読取を停止します（位置と加速度の記録は続きます）。" +
-                "メーターの表示項目の変更も受け取ります。表示は停車を確認できてから切り替え、計測には影響しません。" +
+                "メーターの表示項目の変更も受け取り、走行中でもすぐに切り替えます。計測には影響しません。" +
                 "OFFの間も、受け取り済みの変更の結果だけはServerへ報告します。",
             color = MeterColors.Dim, fontSize = 13.sp,
         )
-        val display = ui.remoteDisplay
-        val held = display.heldReason
-        val problem = display.lastProblem
-        if (held != null) {
-            Text("保留中の表示変更: ${display.heldName ?: "不明"}（${displayReasonText(held)}）", color = MeterColors.Caution)
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedButton(onClick = callbacks.onApplyHeldDisplay, enabled = held != "vehicle_moving") { Text("停車中なので反映する") }
-                OutlinedButton(onClick = callbacks.onDismissHeldDisplay) { Text("この変更を使わない") }
-            }
-        } else if (problem != null) {
-            Text("前回の表示変更は反映していません（${displayReasonText(problem)}）", color = MeterColors.Dim)
+        ui.remoteDisplay.lastProblem?.let {
+            Text("前回の表示変更は反映していません（${displayReasonText(it)}）", color = MeterColors.Dim)
         }
         if (ui.aiChangesSuspended) AiSuspensionSection(callbacks)
     }
@@ -211,8 +199,6 @@ fun AiSuspensionSection(callbacks: RuntimeCallbacks) {
 
 /** Reasons of display delivery v1 (§6) in plain words; unknown ones are shown as they are. */
 internal fun displayReasonText(reason: String): String = when (reason) {
-    "vehicle_moving" -> "走行中のため停車待ち"
-    "stop_state_unknown" -> "停車を確認できないため待機"
     "expired", "expired_while_held" -> "期限切れ"
     "rejected_by_user" -> "この端末で取り消し"
     "remote_changes_not_permitted" -> "許可がOFF"

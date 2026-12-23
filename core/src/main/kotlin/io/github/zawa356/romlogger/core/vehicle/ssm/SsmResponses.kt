@@ -1,7 +1,9 @@
 package io.github.zawa356.romlogger.core.vehicle.ssm
 
 import io.github.zawa356.romlogger.core.util.Clock
+import io.github.zawa356.romlogger.core.vehicle.LinkFault
 import io.github.zawa356.romlogger.core.vehicle.VehicleTransport
+import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortException
 
 /**
  * Parsed 0xFF init response. [romId] identifies the ECU/vehicle calibration: do not log
@@ -28,6 +30,12 @@ class SsmInitResponse(ssmId: ByteArray, romId: ByteArray, capabilities: ByteArra
         return (caps[byteIndex].toInt() shr bit) and 1 == 1
     }
 
+    /** The answer of the transmission control unit on the same line; null = not asked, or it did not answer. */
+    var transmission: SsmInitResponse? = null
+        private set
+
+    fun withTransmission(tcu: SsmInitResponse?): SsmInitResponse = SsmInitResponse(ssm, rom, caps).also { it.transmission = tcu }
+
     override fun toString(): String = "SsmInitResponse(romId=<redacted>, capabilityBytes=${caps.size})"
 }
 
@@ -48,9 +56,9 @@ object SsmResponses {
     }
 
     /** Returns one byte per requested address, in request order. */
-    fun parseRead(frame: SsmFrame, expectedAddressCount: Int): SsmOutcome<ByteArray> {
+    fun parseRead(frame: SsmFrame, expectedAddressCount: Int, code: Int = SsmProtocol.RESP_READ_ADDRESSES): SsmOutcome<ByteArray> {
         if (frame.direction != SsmDirection.ECU_TO_TESTER) return failed(SsmErrorKind.BAD_DIRECTION, "not an ECU response")
-        if (frame.command != SsmProtocol.RESP_READ_ADDRESSES) {
+        if (frame.command != code) {
             return failed(SsmErrorKind.UNEXPECTED_RESPONSE, "not an address read response")
         }
         val d = frame.data()
@@ -84,6 +92,7 @@ data class SsmTimeouts(
  * - Resynchronisation: garbage/corrupted bytes are skipped by [SsmFrameDecoder].
  * - After a failed exchange, stale input is drained before the next request so a late
  *   answer is not attributed to the next request.
+ * - Continuous answers ([SsmRequest.continuous]): [next] waits for one more, [stopContinuous] ends them.
  */
 class SsmExchanger(
     private val transport: VehicleTransport,
@@ -98,22 +107,80 @@ class SsmExchanger(
     var echoFramesSkipped: Long = 0
         private set
 
+    /** Data length of the continuous answers the ECU may still be sending; null = none. */
+    var continuousLength: Int? = null
+        private set
+
     fun exchange(request: SsmRequest, expectedResponseDataLength: Int? = null): SsmOutcome<SsmFrame> {
+        if (request.continuous) continuousLength = 1 + request.addressCount
         val out = request.toBytes()
+        send(out)?.let { return it }
+        // After an app restart or a lost adapter the ECU may still be answering an older request.
+        return receive(out.size * 2 + (expectedResponseDataLength ?: 64) + SsmProtocol.FRAME_OVERHEAD) { f ->
+            // A late answer of the other control unit is not the answer to this request.
+            f.module != request.module || request.command == SsmProtocol.CMD_INIT && f.command == SsmProtocol.RESP_READ_ADDRESSES
+        }
+    }
+
+    /**
+     * Ends continuous answers. Any request does that, but the ECU does not answer the one it was
+     * interrupted by: it breaks off its current answer and is quiet (owner's car, 2026-12-23, every time).
+     * The start of that answer may still come about 500 ms later. So [stop] is sent, everything arriving
+     * within [SETTLE_MS] is thrown away, and [QUIET_MS] of silence at the end mean success; answers that
+     * go on mean that the ECU missed it. Null = quiet, otherwise the failure.
+     */
+    fun stopContinuous(stop: SsmRequest): SsmError? {
+        val length = continuousLength ?: return null
+        val error = SsmError(SsmErrorKind.UNEXPECTED_RESPONSE, "the ECU keeps answering continuously")
+        repeat(STOP_ATTEMPTS) {
+            send(stop.toBytes())?.let { return it.error }
+            var received = 0
+            val sentAt = clock.nowMs()
+            var quietSince = sentAt
+            var idleReads = 0
+            while (received <= MAX_LEFTOVERS * (length + SsmProtocol.FRAME_OVERHEAD)) {
+                val now = clock.nowMs()
+                if (now - quietSince >= QUIET_MS && now - sentAt >= SETTLE_MS || idleReads > SETTLE_MS / timeouts.readSliceMs) {
+                    continuousLength = null
+                    decoder.clear()
+                    return null
+                }
+                val n = try { transport.read(readBuf, timeouts.readSliceMs) } catch (e: Exception) { -1 }
+                if (n < 0) return SsmError(SsmErrorKind.TRANSPORT, "transport closed", fault = LinkFault.DISCONNECTED)
+                if (n == 0) idleReads++ else { received += n; quietSince = clock.nowMs(); idleReads = 0 }
+            }
+        }
+        return error
+    }
+
+    /** One more continuous answer. Anything lost or damaged since the last one is a failure. */
+    fun next(): SsmOutcome<SsmFrame> {
+        val length = checkNotNull(continuousLength) { "no continuous read" }
+        val r = receive(length + SsmProtocol.FRAME_OVERHEAD) { false }
+        if (r !is SsmOutcome.Ok) return r
+        val lost = decoder.discardedBytes
+        return if (lost == 0L) r else failed(SsmErrorKind.GARBAGE, "$lost bytes lost between continuous answers")
+    }
+
+    private fun send(out: ByteArray): SsmOutcome.Failed? {
         if (needsDrain) drain()
         decoder.clear()
         try {
             val written = transport.write(out, timeouts.writeMs)
             if (written != out.size) {
                 needsDrain = true
-                return failed(SsmErrorKind.TRANSPORT, "short write: $written of ${out.size}")
+                return SsmOutcome.Failed(SsmError(SsmErrorKind.TRANSPORT, "short write: $written of ${out.size}"))
             }
         } catch (e: Exception) {
             needsDrain = true
-            return failed(SsmErrorKind.TRANSPORT, "write failed: ${e.javaClass.simpleName}")
+            return SsmOutcome.Failed(SsmError(SsmErrorKind.TRANSPORT, "write failed: ${reason(e)}", fault = (e as? OpenPortException)?.fault))
         }
-        val expectedBytes = (expectedResponseDataLength ?: 64) + SsmProtocol.FRAME_OVERHEAD
-        val deadline = clock.nowMs() + timeouts.responseMs + timeouts.perByteMs.toLong() * (out.size * 2 + expectedBytes)
+        return null
+    }
+
+    private fun receive(bytesOnWire: Int, leftover: (SsmFrame) -> Boolean): SsmOutcome<SsmFrame> {
+        val deadline = clock.nowMs() + timeouts.responseMs + timeouts.perByteMs.toLong() * bytesOnWire
+        var leftovers = 0
         // Upper bound on loop iterations even if the clock does not advance.
         var idleReads = 0
         val maxIdleReads = (deadline - clock.nowMs()) / timeouts.readSliceMs + 2
@@ -124,6 +191,11 @@ class SsmExchanger(
                     echoFramesSkipped++
                     continue
                 }
+                if (leftover(frame)) {
+                    if (++leftovers <= MAX_LEFTOVERS) continue
+                    needsDrain = true
+                    return failed(SsmErrorKind.UNEXPECTED_RESPONSE, "the ECU keeps answering an earlier request")
+                }
                 needsDrain = false
                 return SsmOutcome.Ok(frame)
             }
@@ -133,11 +205,11 @@ class SsmExchanger(
                 transport.read(readBuf, minOf(remaining, timeouts.readSliceMs.toLong()).toInt())
             } catch (e: Exception) {
                 needsDrain = true
-                return failed(SsmErrorKind.TRANSPORT, "read failed: ${e.javaClass.simpleName}")
+                return failed(SsmErrorKind.TRANSPORT, "read failed: ${reason(e)}", (e as? OpenPortException)?.fault)
             }
             if (n < 0) {
                 needsDrain = true
-                return failed(SsmErrorKind.TRANSPORT, "transport closed")
+                return failed(SsmErrorKind.TRANSPORT, "transport closed", LinkFault.DISCONNECTED)
             }
             if (n == 0) idleReads++ else decoder.feed(readBuf, 0, n)
         }
@@ -151,6 +223,20 @@ class SsmExchanger(
             else -> SsmOutcome.Failed(SsmError(SsmErrorKind.TIMEOUT,
                 "no response before deadline (${decoder.bufferedBytes} partial bytes)", decoder.bufferedBytes))
         }
+    }
+
+    /** An [OpenPortException] names the adapter command only (no ECU data); other messages may hold device paths. */
+    private fun reason(e: Exception) = e.javaClass.simpleName + if (e is OpenPortException) " (${e.message})" else ""
+
+    private companion object {
+        /** Answers in flight when a request ends them; more means that the ECU missed the request. */
+        const val MAX_LEFTOVERS = 4
+        const val STOP_ATTEMPTS = 3
+
+        const val QUIET_MS = 200L
+
+        /** From the stop to the next request: longer than the latest rest of an answer seen on the car (about 500 ms). */
+        const val SETTLE_MS = 700L
     }
 
     private fun drain() {

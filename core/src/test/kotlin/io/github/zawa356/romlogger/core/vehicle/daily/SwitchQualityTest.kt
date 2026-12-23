@@ -6,9 +6,14 @@ import io.github.zawa356.romlogger.core.model.ParamValue
 import io.github.zawa356.romlogger.core.model.Provenance
 import io.github.zawa356.romlogger.core.model.RawObservation
 import io.github.zawa356.romlogger.core.vehicle.ManualClock
+import io.github.zawa356.romlogger.core.acquisition.AcquisitionRequest
+import io.github.zawa356.romlogger.core.vehicle.SsmDefinitionBinding
 import io.github.zawa356.romlogger.core.vehicle.SsmMissingReasons
+import io.github.zawa356.romlogger.core.vehicle.SsmParameterAddress
+import io.github.zawa356.romlogger.core.vehicle.product.KLineCapacity
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -35,6 +40,18 @@ class SwitchQualityTest {
         assertNull(SwitchQualityRule.degradation(before, measure(5.0, 300, 20)), "somewhat slower is not clear")
         assertEquals(SwitchQualityRule.RATE, SwitchQualityRule.degradation(before, measure(5.0, 500, 12)))
         assertEquals(SwitchQualityRule.READ_FAILURES, SwitchQualityRule.degradation(before, measure(5.0, 200, 20, ok = 2, failed = 2)))
+    }
+
+    /** A plan without a rate: the switch is judged against what single reads achieve, not skipped. */
+    @Test fun aPlanWithoutARateIsJudgedToo() {
+        val ids = List(4) { "p$it" }
+        val b = SsmDefinitionBinding(ids.associateWith { SsmParameterAddress.contiguous(it, 0x10, 1) { 0.0 } }, emptyMap())
+        val hz = KLineCapacity.expectedHz(b, ids, AcquisitionRequest.FASTEST)
+        assertNotNull(EcuLinkQualityMeter.window(hz))
+        val before = measure(hz, 40, 200)
+        assertEquals(SwitchQualityRule.READ_FAILURES, SwitchQualityRule.degradation(before, measure(hz, 100, 60, ok = 1, failed = 3)))
+        assertNull(SwitchQualityRule.degradation(before, measure(hz, 60, 80)))
+        assertFailsWith<IllegalArgumentException> { EcuLinkQualityMeter(AcquisitionRequest.FASTEST) }
     }
 
     @Test fun decidesNothingWithoutANormalMeasurementBefore() {

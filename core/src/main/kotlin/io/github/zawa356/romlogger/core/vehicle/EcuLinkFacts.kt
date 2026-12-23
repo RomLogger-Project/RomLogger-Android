@@ -2,6 +2,18 @@ package io.github.zawa356.romlogger.core.vehicle
 
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmErrorKind
 
+/** What went wrong between the app and the adapter when a request could not be sent or read. */
+enum class LinkFault {
+    /** The command was written but the adapter's reply did not arrive in time. */
+    NO_ADAPTER_REPLY,
+    /** The adapter answered with an error. */
+    ADAPTER_REFUSED,
+    /** The USB write itself failed or was cut short. */
+    USB_WRITE,
+    /** The adapter is gone from USB, or its endpoint keeps failing. */
+    DISCONNECTED,
+}
+
 /** How the adapter answered one of its own K-line settings. */
 enum class AdapterSettingResult { ACCEPTED, REFUSED, NO_REPLY }
 
@@ -47,10 +59,12 @@ data class EcuLinkFacts(
 }
 
 /** The last time an open ECU link stopped answering; kept after the run for the diagnosis text. */
-data class EcuLinkFailure(val phase: Phase, val kind: SsmErrorKind?, val partialBytes: Int?, val link: EcuLinkFacts?) {
+data class EcuLinkFailure(
+    val phase: Phase, val kind: SsmErrorKind?, val partialBytes: Int?, val link: EcuLinkFacts?, val fault: LinkFault? = null,
+) {
     /** INIT: ECU init (0xBF) failed. POLL: init had succeeded, address reads (0xA8) failed. */
     enum class Phase { INIT, POLL }
 
     fun summary(): String =
-        listOfNotNull(phase.name, kind?.name ?: "UNKNOWN", partialBytes?.let { "partial=$it" }, link?.summary()).joinToString(" ")
+        listOfNotNull(phase.name, kind?.name ?: "UNKNOWN", fault?.name, partialBytes?.let { "partial=$it" }, link?.summary()).joinToString(" ")
 }

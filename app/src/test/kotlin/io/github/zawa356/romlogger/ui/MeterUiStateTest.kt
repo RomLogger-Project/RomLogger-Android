@@ -43,7 +43,7 @@ class MeterUiStateTest {
             sources = mapOf(ChannelKind.IMU to SourceState(SourceStatus.UNSUPPORTED), ChannelKind.ECU to SourceState(SourceStatus.RUNNING)),
             lastObservedAtMs = 990,
         )
-        val stats = SpoolStats(12, 1000, 3, 2, 0, null)
+        val stats = SpoolStats(12, 1000, 2, null)
         val s = MeterUiStateBuilder.build(snap, stats, SyncStatus(SyncPhase.AUTH_FAILED, lastError = "401"), preset, "attached", listOf("n"), 1000)
         assertTrue(s.anySynthetic)
         assertEquals("01234567", s.runShortId)
@@ -75,14 +75,14 @@ class MeterUiStateTest {
     @Test fun holderKeepsThePolledInputsRunning() = runTest {
         val holder = MeterStateHolder(
             backgroundScope, MutableStateFlow(MeterUiStateBuilder.emptySnapshot()), MutableStateFlow(preset),
-            spoolStats = pollingStateFlow(backgroundScope, 20) { SpoolStats(12, 1000, 3, 0, 0, null) },
-            measurement = pollingStateFlow(backgroundScope, 20) { listOf(MeasurementChip("表示変更を保留中（停車後に反映）", false)) },
+            spoolStats = pollingStateFlow(backgroundScope, 20) { SpoolStats(12, 1000, 0, null) },
+            measurement = pollingStateFlow(backgroundScope, 20) { listOf(MeasurementChip("遠隔変更 許可中", false)) },
             profileName = pollingStateFlow(backgroundScope, 20) { "標準" },
             runStartedAtMs = pollingStateFlow(backgroundScope, 20) { 1L },
             periodMs = 20,
         )
         val s = holder.uiState.first { it.measurement.isNotEmpty() && it.sync.pendingRecords != null && it.profileName != null }
-        assertEquals("表示変更を保留中（停車後に反映）", s.measurement.single().text)
+        assertEquals("遠隔変更 許可中", s.measurement.single().text)
         assertEquals(12L, s.sync.pendingRecords)
         assertEquals("標準", s.profileName)
     }

@@ -64,7 +64,7 @@
   - append と set は同じモニタで直列化されるため、(b) の buffer 由来も「set より前に append → set で LOCAL_ONLY 化」「set より後 → append 時に LOCAL_ONLY」のどちらかになり、OFF 後に PENDING の GNSS は存在しない。
   - 判定は spool の中で完結し、SessionManager・IMU・ECU の経路は変わらない（R2）。
 - 付与状態: **既存の `SyncState.LOCAL_ONLY` を再利用**（eligibility は SENDABLE のまま）。
-  - 理由: LOCAL_ONLY は既に「送らない・自動削除しない・PENDING に戻らない」が全経路で保証されている（`SENDABLE_FILTER`、`unregisteredProfileRevisionsWithPending`、`purgeAcked`、`stats().localOnlyRecords`）。新状態を足すと全 SQL・stats・`stateOf` の網羅確認が必要になる。
+  - 理由: LOCAL_ONLY は既に「送らない・自動削除しない・PENDING に戻らない」が全経路で保証されている（`SENDABLE_FILTER`、`unregisteredProfileRevisionsWithPending`、`purgeAcked`、`count(LOCAL_ONLY)`）。新状態を足すと全 SQL・stats・`stateOf` の網羅確認が必要になる。
   - state は TEXT 列なので **DB migration は不要**（`SCHEMA_VERSION` は 2 のまま）。
   - 失う情報: 「ユーザー OFF による LOCAL_ONLY」と「S1 以前の LOCAL_ONLY」の区別。必要なら `channel='GNSS' AND eligibility='SENDABLE' AND state='LOCAL_ONLY'` で識別可能（S1 の LOCAL_ONLY は eligibility も LOCAL_ONLY、S2 以降の派生 segment なし GNSS も eligibility LOCAL_ONLY）。理由列（v3 migration）は今回入れない。
   - `model/Model.kt:23-26` と `Spool.kt` の KDoc を「state LOCAL_ONLY は eligibility LOCAL_ONLY または GNSS 送信 OFF で付与。逆遷移なし」に更新する。

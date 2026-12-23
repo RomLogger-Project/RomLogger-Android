@@ -56,7 +56,14 @@ data class DiagnosticsUi(
  * or refreshing it changes nothing. The only action is sharing a text the user has previewed.
  */
 @Composable
-fun DiagnosticsScreen(ui: DiagnosticsUi?, onBack: () -> Unit, onShare: (String) -> Unit, modifier: Modifier = Modifier) {
+fun DiagnosticsScreen(
+    ui: DiagnosticsUi?,
+    onBack: () -> Unit,
+    onShare: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    /** Cautions and details of the meter header, listed here in full (the header has a fixed size). */
+    header: HeaderItems? = null,
+) {
     // The previewed text is what gets shared, also when the state behind the dialog moves on.
     var preview by rememberSaveable { mutableStateOf<String?>(null) }
     // Like the meter: the display stays on while recording.
@@ -80,12 +87,12 @@ fun DiagnosticsScreen(ui: DiagnosticsUi?, onBack: () -> Unit, onShare: (String) 
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                 if (maxWidth >= maxHeight) {
                     Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        ConnectionPart(ui, Modifier.weight(1.1f).fillMaxHeight().verticalScroll(rememberScrollState()))
+                        ConnectionPart(ui, header, Modifier.weight(1.1f).fillMaxHeight().verticalScroll(rememberScrollState()))
                         LastRunPart(ui, Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()))
                     }
                 } else {
                     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        ConnectionPart(ui)
+                        ConnectionPart(ui, header)
                         LastRunPart(ui)
                     }
                 }
@@ -112,7 +119,7 @@ fun DiagnosticsScreen(ui: DiagnosticsUi?, onBack: () -> Unit, onShare: (String) 
 private fun Heading(text: String) = Text(text, color = MeterColors.Value, fontSize = 16.sp, fontWeight = FontWeight.Bold)
 
 @Composable
-private fun ConnectionPart(ui: DiagnosticsUi, modifier: Modifier = Modifier) {
+private fun ConnectionPart(ui: DiagnosticsUi, header: HeaderItems?, modifier: Modifier = Modifier) {
     val d = ui.connection
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Heading("現在の接続状況" + if (d.synthetic) "（合成データ）" else "")
@@ -127,6 +134,12 @@ private fun ConnectionPart(ui: DiagnosticsUi, modifier: Modifier = Modifier) {
         }
         for (s in d.stages) StageRow(s)
         Text("Server未登録や圏外でも、記録は端末内に保存されます。", color = MeterColors.Dim, fontSize = 13.sp)
+        if (header != null) {
+            Heading("メーター上部の表示")
+            for (c in header.cautions + header.details) {
+                Text(c.text, color = c.color, fontSize = 14.sp, fontWeight = if (c.bold) FontWeight.Bold else FontWeight.Normal)
+            }
+        }
     }
 }
 

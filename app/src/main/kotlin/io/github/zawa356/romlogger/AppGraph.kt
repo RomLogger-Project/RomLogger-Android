@@ -16,6 +16,7 @@ import io.github.zawa356.romlogger.core.config.AcquisitionMode
 import io.github.zawa356.romlogger.core.config.AcquisitionModePolicy
 import io.github.zawa356.romlogger.core.config.SettingsRepository
 import io.github.zawa356.romlogger.core.config.TokenStore
+import io.github.zawa356.romlogger.core.config.SelectedItems
 import io.github.zawa356.romlogger.core.config.profile.BuiltInProfiles
 import io.github.zawa356.romlogger.core.config.profile.ProfileRevisionFactory
 import io.github.zawa356.romlogger.core.model.ChannelKind
@@ -41,6 +42,7 @@ import io.github.zawa356.romlogger.core.remote.display.DisplayReceiverHost
 import io.github.zawa356.romlogger.core.remote.display.RemoteDisplayPresetReceiver
 import io.github.zawa356.romlogger.core.remote.display.RemoteDisplayStatus
 import io.github.zawa356.romlogger.core.config.display.BuiltInDisplayPresets
+import io.github.zawa356.romlogger.core.config.display.MeasuredDisplay
 import io.github.zawa356.romlogger.core.config.display.DisplayPreset
 import io.github.zawa356.romlogger.core.remote.SwitchRecovery
 import io.github.zawa356.romlogger.core.spool.Spool
@@ -54,6 +56,8 @@ import io.github.zawa356.romlogger.core.sync.ConnectionScope
 import io.github.zawa356.romlogger.core.sync.LiveScopedAgentApi
 import io.github.zawa356.romlogger.core.sync.ScopedCredentials
 import io.github.zawa356.romlogger.core.sync.OkHttpAgentApi
+import io.github.zawa356.romlogger.core.sync.RequestTimingLog
+import io.github.zawa356.romlogger.core.sync.UploadBacklogLog
 import io.github.zawa356.romlogger.core.sync.StatusReporter
 import io.github.zawa356.romlogger.core.sync.SyncEngine
 import io.github.zawa356.romlogger.core.sync.SyncRunner
@@ -85,6 +89,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
 
+private const val SYNC_LOG = "RomLoggerSync"
+
 /**
  * Composition point (owned by the integrator). Wires the S1 task implementations.
  * One SQLiteDatabase is shared by SqliteSpool and CommandJournal; the platform
@@ -101,7 +107,10 @@ class AppGraph(context: Context) {
         AndroidSqlDriver(db)
     }
 
-    val settings: SettingsRepository by lazy { SharedPrefsSettingsRepository(appContext) }
+    val settings: SettingsRepository by lazy {
+        if (BuildConfig.DAILY_VEHICLE) SharedPrefsSettingsRepository(appContext, defaultDisplayPresetId = BuiltInDisplayPresets.MONITOR)
+        else SharedPrefsSettingsRepository(appContext)
+    }
     private val keystoreTokens by lazy { KeystoreTokenStore(appContext) }
     val tokenStore: TokenStore get() = keystoreTokens
 
@@ -196,7 +205,8 @@ class AppGraph(context: Context) {
                     var attached = usbAttach.state.value != io.github.zawa356.romlogger.usb.UsbAttachState.NONE
                     usbAttach.state.collect { st ->
                         val now = st != io.github.zawa356.romlogger.usb.UsbAttachState.NONE
-                        if (attached && !now) runCatching { v.onUsbDetached() }
+                        if (now) runCatching { v.onUsbAttached() }
+                        else if (attached) runCatching { v.onUsbDetached() }
                         attached = now
                     }
                 }
@@ -236,7 +246,10 @@ class AppGraph(context: Context) {
         ExecutorTicker(Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "mock-sources").apply { isDaemon = true } }, SystemClock)
     }
 
-    val apiFactory: AgentApiFactory by lazy { OkHttpAgentApi.factory() }
+    val apiFactory: AgentApiFactory by lazy {
+        OkHttpAgentApi.factory(OkHttpAgentApi.defaultClient().newBuilder()
+            .eventListenerFactory(RequestTimingLog { android.util.Log.i(SYNC_LOG, it) }).build())
+    }
 
     /** For status and remote commands: refuses bodies for another device/vehicle than the live scope. */
     private val api: AgentApi by lazy { LiveScopedAgentApi(::connectionScope, apiFactory) }
@@ -408,8 +421,7 @@ class AppGraph(context: Context) {
         val rev = snap.profileRevisionId?.let { runCatching { spool.profileRevision(it) }.getOrNull() }
         val summary = runCatching { remotePlan.summary() }.getOrNull()
         return MeasurementStatusText.chips(summary, AppliedMeasurementView.build(snap, rev, nowMs), remoteTestSession.remainingMs(),
-            remotePermissionActive = remotePlan.permissionActive(), aiChangesSuspended = remoteFlags.aiChangesSuspended) +
-            listOfNotNull(displayReceiver.status.value.heldReason?.let { MeasurementChip("表示変更を保留中（停車後に反映）", false) })
+            remotePermissionActive = remotePlan.permissionActive(), aiChangesSuspended = remoteFlags.aiChangesSuspended)
     }
 
     /**
@@ -431,10 +443,11 @@ class AppGraph(context: Context) {
             snapshot = { session.snapshot.value },
             selectedPresetId = { settings.settings.value.activeDisplayPresetId },
             selectPreset = { id -> runCatching { settings.update { it.copy(activeDisplayPresetId = id) } }.isSuccess },
-            lookup = productVocabulary::find,
+            lookup = { productVocabulary.find(it) },
+            ownPreset = ::ownDisplayPreset,
         )).also { receiver ->
             if (VariantPolicy.REMOTE_PERSISTENT_PERMISSION_ALLOWED) appScope.launch(Dispatchers.IO) {
-                // Once a second while recording (vehicle standstill), rarely otherwise (expiry only).
+                // Only settles requests left open by a process end or an old version.
                 session.snapshot.map { it.loggerState == io.github.zawa356.romlogger.core.acquisition.LoggerState.LOGGING }
                     .distinctUntilChanged()
                     .collectLatest { logging ->
@@ -447,12 +460,34 @@ class AppGraph(context: Context) {
         }
     }
 
+    /**
+     * The chosen display preset; while recording, a built-in one gets the measured items in the places of
+     * ECU items that are not measured. A layout whose items were named one by one (own items, received
+     * preset) is shown as asked for. The choice itself, also as reported to the Server, stays as it is.
+     */
+    fun meterPreset(): DisplayPreset {
+        val chosen = displayReceiver.displayed()
+        val snap = session.snapshot.value
+        if (vehicle == null || BuiltInDisplayPresets.byId(chosen.presetId) == null || snap.loggerState != io.github.zawa356.romlogger.core.acquisition.LoggerState.LOGGING) return chosen
+        val measured = snap.profileRevisionId?.let { id -> runCatching { spool.profileRevision(id) }.getOrNull() }?.parameters ?: return chosen
+        return MeasuredDisplay.of(chosen, measured.map { it.parameterId }) { id ->
+            SelectedItems.widget(id, { measured.firstOrNull { p -> p.parameterId == it } }) { vehicle?.gauge(it) }
+        }
+    }
+
     /** Built-in presets plus the received one (the shown one, else the newest of this vehicle), as id -> preset. */
     fun displayPresetChoices(selectedId: String, status: RemoteDisplayStatus): List<Pair<String, DisplayPreset>> {
         val shown = displayReceiver.resolve(selectedId)?.let { selectedId to it }
         val received = shown ?: status.customPreset?.let { p -> status.customPresetId?.let { it to p } }
-        return BuiltInDisplayPresets.all.map { it.presetId to it } + listOfNotNull(received)
+        // Only the name is used here; the meter gets the widgets from [ownDisplayPreset].
+        val own = DisplayPreset(1, SelectedItems.ID, 1, SelectedItems.NAME, emptyList())
+            .takeIf { settings.settings.value.selectedDisplayParameters.isNotEmpty() }
+        return listOfNotNull(own?.let { it.presetId to it }) + BuiltInDisplayPresets.all.map { it.presetId to it } + listOfNotNull(received)
     }
+
+    /** The user's own items take their name and unit from the loaded definition, which may have to be read first: not on the main thread. */
+    private fun ownDisplayPreset(selectedId: String): DisplayPreset? =
+        if (selectedId == SelectedItems.ID) SelectedItems.display(settings.settings.value, productVocabulary::find) { vehicle?.gauge(it) } else null
 
     private val statusReporter by lazy {
         StatusReporter(api, { settings.settings.value }, SystemClock, BuildConfig.VERSION_NAME)
@@ -484,7 +519,10 @@ class AppGraph(context: Context) {
                 spool.purgeAcked(st.ackedRetentionDays * 86_400_000L, st.maxAckedBytes)
             },
             definitionSync = { vehicle?.syncServerDefinition() ?: false },
-            capabilitySync = { capabilitySync.runOnce() })
+            capabilitySync = { capabilitySync.runOnce() },
+            onTelemetry = { batches, result ->
+                UploadBacklogLog.line(batches, result, spool.stats(), SystemClock.nowMs())?.let { android.util.Log.i(SYNC_LOG, it) }
+            })
     }
 
     /**
@@ -557,13 +595,14 @@ class AppGraph(context: Context) {
 
     /**
      * Profile of the next run. S6 daily: only the product presets (BuiltInProfiles.PRODUCT) are
-     * offered; a stored ID outside them (e.g. the AppSettings default "standard") starts
-     * vehicle_first (2 items, 2 Hz, the #63 first-check conditions). Other builds: unchanged.
+     * and the user's own items ([SelectedItems]) are offered; a stored ID outside them (e.g. the
+     * AppSettings default "standard") starts vehicle_monitor. Other builds: unchanged.
      */
     fun activeProfile(s: AppSettings = settings.settings.value): MeasurementProfile =
         if (vehicle != null) {
-            BuiltInProfiles.PRODUCT.firstOrNull { it.profileId == s.activeMeasurementProfileId }
-                ?: BuiltInProfiles.byId(BuiltInProfiles.VEHICLE_FIRST)!!
+            SelectedItems.profile(s)?.takeIf { it.profileId == s.activeMeasurementProfileId }
+                ?: BuiltInProfiles.PRODUCT.firstOrNull { it.profileId == s.activeMeasurementProfileId }
+                ?: BuiltInProfiles.byId(BuiltInProfiles.VEHICLE_MONITOR)!!
         } else {
             BuiltInProfiles.byId(s.activeMeasurementProfileId) ?: BuiltInProfiles.byId(BuiltInProfiles.STANDARD)!!
         }

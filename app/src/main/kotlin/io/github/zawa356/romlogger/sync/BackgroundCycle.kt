@@ -45,6 +45,8 @@ class BackgroundCycle(
      */
     private val displayPoll: () -> Any? = { },
     private val displayScheduler: RemotePollScheduler = RemotePollScheduler(slowMs = remoteIntervalMs),
+    /** Told after the telemetry part of every cycle: how many batches were tried and how it ended. */
+    private val onTelemetry: (Int, SyncCycleResult) -> Unit = { _, _ -> },
 ) : SyncRunner {
     override val status: StateFlow<SyncStatus> get() = telemetry.status
     override val lastBatchFull: Boolean get() = telemetry.lastBatchFull
@@ -57,7 +59,7 @@ class BackgroundCycle(
     override fun runOnce(): SyncCycleResult {
         val fast = runCatching(remoteFast).getOrDefault(false)
         if (fast) remoteStep(fast)
-        var result = telemetry.runOnce()
+        var result = sendTelemetry()
         val now = clock.nowMs()
         if (now - lastStatusMs >= statusIntervalMs) {
             lastStatusMs = now
@@ -85,6 +87,25 @@ class BackgroundCycle(
         return if (result == SyncCycleResult.NOTHING_TO_DO && retry) SyncCycleResult.BACKING_OFF else result
     }
 
+    /**
+     * One batch, or a few while a backlog waits: otherwise every full batch would wait for the 3-4 small
+     * requests below, which on a slow link kept uploads behind the recording (X10, 2026-12-23). Bounded,
+     * so a measurement change is delayed by a few seconds at most.
+     */
+    private fun sendTelemetry(): SyncCycleResult {
+        val started = clock.nowMs()
+        var result = telemetry.runOnce()
+        var batches = 1
+        while (result == SyncCycleResult.PROGRESS && telemetry.lastBatchFull && batches < MAX_BATCHES &&
+            clock.nowMs() - started < MORE_BATCHES_WITHIN_MS
+        ) {
+            result = telemetry.runOnce()
+            batches++
+        }
+        runCatching { onTelemetry(batches, result) }
+        return result
+    }
+
     private fun resultsPending() = runCatching(remoteResultsPending).getOrDefault(false)
 
     private fun remoteStep(fast: Boolean) {
@@ -95,5 +116,10 @@ class BackgroundCycle(
             remotePoll()
         }.getOrNull()
         remoteScheduler.onPolled(now, outcome)
+    }
+
+    private companion object {
+        const val MAX_BATCHES = 5
+        const val MORE_BATCHES_WITHIN_MS = 3_000L
     }
 }

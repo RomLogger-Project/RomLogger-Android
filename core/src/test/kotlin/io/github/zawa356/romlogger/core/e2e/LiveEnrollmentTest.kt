@@ -1,5 +1,6 @@
 package io.github.zawa356.romlogger.core.e2e
 
+import io.github.zawa356.romlogger.core.model.SyncState
 import io.github.zawa356.romlogger.core.config.AppSettings
 import io.github.zawa356.romlogger.core.enrollment.EnrollmentApplier
 import io.github.zawa356.romlogger.core.enrollment.EnrollmentController
@@ -121,7 +122,7 @@ class LiveEnrollmentTest {
         assertEquals(SyncPhase.IDLE, engine.status.value.phase, "status ${engine.status.value.phase}")
         val stats = fx.spool.stats()
         assertEquals(4L, stats.pendingRecords) // only the old-assignment run remains
-        assertTrue(stats.ackedRecords >= 10)
+        assertTrue(fx.spool.count(SyncState.ACKED) >= 10)
 
         // E10: after revocation the token is refused; nothing more is ACKed.
         sh("$revokeCmd $device >/dev/null")

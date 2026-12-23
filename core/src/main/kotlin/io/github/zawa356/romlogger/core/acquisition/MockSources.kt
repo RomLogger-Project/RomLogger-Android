@@ -109,7 +109,7 @@ abstract class MockSourceBase(
         this.startMs = null
         this.random = Random(seed)
         _state.value = SourceState(SourceStatus.RUNNING, "synthetic")
-        val periodMs = if (request.targetHz > 0) (1000.0 / request.targetHz).roundToLong() else 1000L
+        val periodMs = if (request.targetHz > 0) (1000.0 / request.targetHz).roundToLong() else MOCK_FASTEST_PERIOD_MS
         handle = ticker.schedule(periodMs) { now -> tick(now) }
     }
 
@@ -220,3 +220,6 @@ class MockImuSource(ticker: Ticker, seed: Long = 3L) : MockSourceBase(ChannelKin
         )
     }
 }
+
+/** A mock without a set rate behaves like a K-Line read of about ten addresses. */
+private const val MOCK_FASTEST_PERIOD_MS = 100L

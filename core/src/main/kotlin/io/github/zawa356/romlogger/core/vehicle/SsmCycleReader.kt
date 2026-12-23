@@ -1,0 +1,149 @@
+package io.github.zawa356.romlogger.core.vehicle
+
+import io.github.zawa356.romlogger.core.model.MissingValue
+import io.github.zawa356.romlogger.core.vehicle.ssm.SsmModule
+import io.github.zawa356.romlogger.core.vehicle.ssm.SsmProtocol
+
+/** Which consecutive addresses are worth a block read (0xA0) of their own. */
+internal object SsmBlockReads {
+    /** Bytes on the wire of a request and its answer besides the addresses, plus the pause between two requests (8 ms). */
+    private const val LIST_BYTES = 13 + 4
+    private const val BLOCK_BYTES = 17 + 4
+
+    private fun cost(blocks: List<List<SsmParameterAddress>>, single: List<SsmParameterAddress>): Int =
+        blocks.sumOf { b -> BLOCK_BYTES + b.sumOf { it.byteLength } } +
+            if (single.isEmpty()) 0 else LIST_BYTES + 4 * single.sumOf { it.byteLength }
+
+    /** Blocks and the items that stay in an address list, whichever takes the least time. */
+    fun split(items: List<SsmParameterAddress>): Pair<List<List<SsmParameterAddress>>, List<SsmParameterAddress>> {
+        val runs = ArrayList<MutableList<SsmParameterAddress>>()
+        for (p in items.filter { p -> p.addresses.zipWithNext().all { (a, b) -> b == a + 1 } }.sortedBy { it.addresses.first() }) {
+            val run = runs.lastOrNull()
+            if (run != null && run.last().addresses.last() + 1 == p.addresses.first() &&
+                run.sumOf { it.byteLength } + p.byteLength <= SsmProtocol.MAX_BLOCK_LENGTH) run += p
+            else runs += mutableListOf(p)
+        }
+        val candidates = ArrayList<List<List<SsmParameterAddress>>>()
+        val bySize = runs.sortedByDescending { r -> r.sumOf { it.byteLength } }
+        for (n in 0..bySize.size) candidates += bySize.take(n)
+        return candidates.map { blocks -> blocks to items.filter { p -> blocks.none { p in it } } }.minBy { (b, s) -> cost(b, s) }
+    }
+}
+
+/** What the fast ways of reading did on this ECU; kept across reconnects of one source. */
+class FastReadHealth {
+    private var continuousFailures = 0
+    private var goodInARow = 0
+    private var blockFailures = 0
+
+    val continuousAllowed: Boolean get() = continuousFailures < MAX_FAILURES
+    val blocksAllowed: Boolean get() = blockFailures < MAX_FAILURES
+
+    fun onContinuous(ok: Boolean) {
+        if (!ok) { continuousFailures++; goodInARow = 0 }
+        else if (++goodInARow >= FORGET_AFTER && continuousAllowed) continuousFailures = 0
+    }
+
+    fun onBlocks(ok: Boolean) { blockFailures = if (ok) 0 else blockFailures + 1 }
+
+    private companion object {
+        const val MAX_FAILURES = 3
+        const val FORGET_AFTER = 1_000
+    }
+}
+
+/**
+ * One reading cycle after another without a fixed rate. Plain: one request, one answer, slow items in
+ * turns ([SsmReadSchedule]). With [health] (the fast ways are switched on): the ECU sends all items
+ * continuously; there an address costs only 2 ms, less than stopping the ECU to read the slow ones
+ * apart. Consecutive addresses are read as blocks where that is quicker. Either way is given up after
+ * repeated failures.
+ *
+ * Items of the transmission control unit are read once per cycle with a request of their own, so there
+ * are no continuous answers meanwhile. When it stops answering they are given up ([TCU_MAX_FAILURES])
+ * and never count as a failure of the engine ECU.
+ *
+ * More than [SsmProtocol.ADDRESSES_PER_REQUEST] addresses never fit one request, so they are read singly, in several
+ * requests per cycle. An ECU that does not answer a long request is asked for fewer addresses at a time ([MIN_ADDRESSES] or more).
+ */
+class SsmCycleReader(
+    private val reader: SsmReader,
+    private val requested: List<SsmParameterAddress>,
+    private val slowIds: Set<String>,
+    private val health: FastReadHealth? = null,
+) {
+    private var parameters = requested
+    private val hasEngineItems = requested.any { it.module == SsmModule.ENGINE }
+    private var addressesPerRequest = SsmProtocol.ADDRESSES_PER_REQUEST
+    private var longRequestFailures = 0
+    private var tcuFailures = 0
+    private var givenUp: List<MissingValue> = emptyList()
+    private val oneContinuousRequest: Boolean get() =
+        parameters.all { it.module == SsmModule.ENGINE } && parameters.sumOf { it.byteLength } <= addressesPerRequest
+    private var plannedBlocks: Boolean? = null
+    private var all: SsmPollPlan? = null
+    private var plans: List<SsmPollPlan> = emptyList()
+    private var cycle = 0L
+
+    /** The latest cycle was a continuous answer. */
+    var continuous = false
+        private set
+
+    fun next(): SsmPollResult {
+        val before = givenUp
+        val r = read()
+        return if (before.isEmpty()) r else r.copy(missing = r.missing + before)
+    }
+
+    private fun read(): SsmPollResult {
+        continuous = health != null && oneContinuousRequest && health.continuousAllowed
+        if (continuous) {
+            val r = if (reader.continuousRead) reader.nextContinuous() else reader.startContinuous(parameters)
+            health!!.onContinuous(r.errors.isEmpty())
+            if (r.errors.isNotEmpty()) reader.stopContinuous()
+            return r
+        }
+        val blocks = health?.blocksAllowed == true
+        if (blocks != plannedBlocks) {
+            plannedBlocks = blocks
+            // Everything once, so that no gauge waits for its turn, then the turns.
+            all = reader.plan(parameters, blocks, addressesPerRequest)
+            plans = SsmReadSchedule(parameters, slowIds).turns.map { reader.plan(it, blocks, addressesPerRequest) }
+        }
+        val plan = if (cycle == 0L) all!! else plans[((cycle - 1) % plans.size).toInt()]
+        cycle++
+        val r = reader.poll(plan)
+        val missing = r.missing.associate { it.parameterId to it.reason }
+        fun SsmChunk.unanswered() = items.all { missing[it.parameterId] == SsmMissingReasons.NO_RESPONSE }
+        fun SsmChunk.failed() = unanswered() || items.all { missing[it.parameterId] == SsmMissingReasons.BAD_RESPONSE }
+        val (tcu, engine) = plan.chunks.partition { it.module == SsmModule.TRANSMISSION }
+        if (engine.any { it.block }) health?.onBlocks(engine.none { it.failed() })
+        splitLongRequests(plan.chunks.filter { it.addresses > MIN_ADDRESSES }, SsmChunk::unanswered)
+        if (tcu.isEmpty() || !hasEngineItems) return r
+        if (tcu.any { !it.failed() }) tcuFailures = 0
+        else if (++tcuFailures >= TCU_MAX_FAILURES) {
+            givenUp = requested.filter { it.module == SsmModule.TRANSMISSION }.map { MissingValue(it.parameterId, SsmMissingReasons.TCU_NO_RESPONSE) }
+            parameters = requested.filter { it.module == SsmModule.ENGINE }
+            plannedBlocks = null
+        }
+        // Whether reading works is decided by the engine ECU alone.
+        return if (engine.none { it.failed() }) r.copy(errors = emptyList()) else r
+    }
+
+    /** Shorter requests are answered or not needed, long ones failed twice in a row: halve them. */
+    private fun splitLongRequests(long: List<SsmChunk>, failed: SsmChunk.() -> Boolean) {
+        if (long.isEmpty()) return
+        if (long.any { !it.failed() }) { longRequestFailures = 0; return }
+        if (++longRequestFailures < LONG_MAX_FAILURES) return
+        longRequestFailures = 0
+        addressesPerRequest = maxOf(MIN_ADDRESSES, minOf(addressesPerRequest, long.maxOf { it.addresses }) / 2)
+        plannedBlocks = null
+    }
+
+    private companion object {
+        const val TCU_MAX_FAILURES = 3
+        const val LONG_MAX_FAILURES = 2
+        /** Up to here one request was answered on the owner's car (31 items, 2026-12-22). */
+        const val MIN_ADDRESSES = 32
+    }
+}

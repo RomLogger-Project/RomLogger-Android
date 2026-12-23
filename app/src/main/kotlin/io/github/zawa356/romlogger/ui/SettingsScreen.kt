@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.zawa356.romlogger.core.acquisition.LoggerState
 import io.github.zawa356.romlogger.core.config.AppSettings
+import io.github.zawa356.romlogger.core.config.SelectedItems
 import io.github.zawa356.romlogger.core.config.display.DisplayPreset
 import io.github.zawa356.romlogger.vehicle.VehicleUi
 
@@ -115,6 +116,7 @@ fun SettingsScreen(
     var message by remember { mutableStateOf<String?>(null) }
     var token by remember { mutableStateOf("") }
     var tokenMessage by remember { mutableStateOf<String?>(null) }
+    var pickingItems by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
     val logging = loggerState == LoggerState.LOGGING || loggerState == LoggerState.STARTING
     // No settings writes while an enrollment is switching the connection (would race with it).
@@ -144,10 +146,30 @@ fun SettingsScreen(
         Text("車両名: ${enrollment.vehicleDisplayName ?: "未登録"}", color = MeterColors.Text)
 
         SectionTitle("計測プリセット")
-        if (measurementProfileIds.isEmpty()) {
+        val offeredProfiles = measurementProfileIds.filter { it != SelectedItems.ID || settings.selectedEcuParameters.isNotEmpty() }
+        if (offeredProfiles.isEmpty()) {
             Text("選択可能なプロファイルなし", color = MeterColors.Dim)
         } else {
-            RadioList(measurementProfileIds, profileId, label = profileLabel) { profileId = it }
+            RadioList(offeredProfiles, profileId, label = { id ->
+                profileLabel(id) + (vehicle?.expectedHz?.get(id)?.let { String.format(java.util.Locale.ROOT, "（見込み 毎秒 約%.0f回）", it) } ?: "")
+            }) { profileId = it }
+        }
+        if (vehicle != null) {
+            OutlinedButton(onClick = { pickingItems = true }, enabled = vehicle.params.isNotEmpty() && !enrolling) { Text("項目を選ぶ") }
+            Text(if (vehicle.params.isEmpty()) "定義XMLを読み込むと、計測・表示する項目を自由に選べます。"
+                else "定義XMLにある項目から、計測する項目と画面に出す項目を自由に選べます。", color = MeterColors.Dim, fontSize = 13.sp)
+            if (pickingItems) {
+                ItemPickerDialog(vehicle.params, settings.selectedEcuParameters, settings.selectedDisplayParameters, vehicleCallbacks.expectedHzOf,
+                    onDismiss = { pickingItems = false },
+                    onSave = { measured, displayed ->
+                        pickingItems = false
+                        errors = emptyList()
+                        message = "選んだ項目を保存しました"
+                        onSaveSettings(settings.copy(selectedEcuParameters = measured, selectedDisplayParameters = displayed,
+                            activeMeasurementProfileId = SelectedItems.ID,
+                            activeDisplayPresetId = if (displayed.isEmpty()) settings.activeDisplayPresetId else SelectedItems.ID))
+                    })
+            }
         }
         SectionTitle("表示プリセット")
         RadioList(displayPresets.map { it.first }, presetId,

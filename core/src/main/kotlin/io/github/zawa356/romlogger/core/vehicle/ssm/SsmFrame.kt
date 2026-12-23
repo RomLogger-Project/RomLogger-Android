@@ -10,14 +10,16 @@ enum class SsmDirection { TESTER_TO_ECU, ECU_TO_TESTER }
 class SsmFrame private constructor(
     val direction: SsmDirection,
     private val dataBytes: ByteArray,
+    /** The control unit at the other end. */
+    val module: SsmModule = SsmModule.ENGINE,
 ) {
     init {
         require(dataBytes.isNotEmpty()) { "SSM frame without data" }
         require(dataBytes.size <= SsmProtocol.MAX_DATA_LENGTH) { "SSM data too long: ${dataBytes.size}" }
     }
 
-    val destination: Int get() = if (direction == SsmDirection.TESTER_TO_ECU) SsmProtocol.ADDR_ECU else SsmProtocol.ADDR_TESTER
-    val source: Int get() = if (direction == SsmDirection.TESTER_TO_ECU) SsmProtocol.ADDR_TESTER else SsmProtocol.ADDR_ECU
+    val destination: Int get() = if (direction == SsmDirection.TESTER_TO_ECU) module.address else SsmProtocol.ADDR_TESTER
+    val source: Int get() = if (direction == SsmDirection.TESTER_TO_ECU) SsmProtocol.ADDR_TESTER else module.address
 
     /** First data byte: request command or response code. */
     val command: Int get() = dataBytes[0].toInt() and 0xFF
@@ -37,9 +39,9 @@ class SsmFrame private constructor(
     }
 
     override fun equals(other: Any?): Boolean =
-        other is SsmFrame && other.direction == direction && other.dataBytes.contentEquals(dataBytes)
+        other is SsmFrame && other.direction == direction && other.module == module && other.dataBytes.contentEquals(dataBytes)
 
-    override fun hashCode(): Int = 31 * direction.hashCode() + dataBytes.contentHashCode()
+    override fun hashCode(): Int = 31 * (31 * direction.hashCode() + module.hashCode()) + dataBytes.contentHashCode()
 
     /** Only direction, command and size: payloads may contain ECU identifiers. */
     override fun toString(): String =
@@ -47,15 +49,15 @@ class SsmFrame private constructor(
 
     companion object {
         /** Tester -> ECU frame; refuses any command outside the read-only allowlist. */
-        internal fun request(data: ByteArray): SsmFrame {
+        internal fun request(data: ByteArray, module: SsmModule = SsmModule.ENGINE): SsmFrame {
             require(data.isNotEmpty() && (data[0].toInt() and 0xFF) in SsmProtocol.ALLOWED_REQUEST_COMMANDS) {
                 "SSM request command not in read-only allowlist"
             }
-            return SsmFrame(SsmDirection.TESTER_TO_ECU, data.copyOf())
+            return SsmFrame(SsmDirection.TESTER_TO_ECU, data.copyOf(), module)
         }
 
         /** ECU -> tester frame (used by test ECU emulators only). */
-        internal fun response(data: ByteArray): SsmFrame = SsmFrame(SsmDirection.ECU_TO_TESTER, data.copyOf())
+        internal fun response(data: ByteArray, module: SsmModule = SsmModule.ENGINE): SsmFrame = SsmFrame(SsmDirection.ECU_TO_TESTER, data.copyOf(), module)
 
         /**
          * Strictly parses exactly one frame occupying `bytes[offset, offset+length)`.
@@ -89,7 +91,7 @@ class SsmFrame private constructor(
                 }
                 return Decode.NeedMore
             }
-            val direction = directionOf(bytes[start + 1], bytes[start + 2])
+            val (direction, module) = directionOf(bytes[start + 1], bytes[start + 2])
                 ?: return Decode.Invalid(SsmError(SsmErrorKind.BAD_DIRECTION, "unknown address pair"))
             val dataLen = bytes[start + 3].toInt() and 0xFF
             if (dataLen == 0) return Decode.Invalid(SsmError(SsmErrorKind.LENGTH_MISMATCH, "zero data length"))
@@ -101,15 +103,16 @@ class SsmFrame private constructor(
                 return Decode.Invalid(SsmError(SsmErrorKind.CHECKSUM_MISMATCH, "checksum mismatch"))
             }
             val data = bytes.copyOfRange(start + 4, start + 4 + dataLen)
-            return Decode.Frame(SsmFrame(direction, data), total)
+            return Decode.Frame(SsmFrame(direction, data, module), total)
         }
 
-        private fun directionOf(dst: Byte, src: Byte): SsmDirection? {
+        private fun directionOf(dst: Byte, src: Byte): Pair<SsmDirection, SsmModule>? {
             val d = dst.toInt() and 0xFF
             val s = src.toInt() and 0xFF
-            return when {
-                d == SsmProtocol.ADDR_ECU && s == SsmProtocol.ADDR_TESTER -> SsmDirection.TESTER_TO_ECU
-                d == SsmProtocol.ADDR_TESTER && s == SsmProtocol.ADDR_ECU -> SsmDirection.ECU_TO_TESTER
+            val module = SsmModule.entries.firstOrNull { it.address == (if (s == SsmProtocol.ADDR_TESTER) d else s) } ?: return null
+            return when (SsmProtocol.ADDR_TESTER) {
+                s -> SsmDirection.TESTER_TO_ECU to module
+                d -> SsmDirection.ECU_TO_TESTER to module
                 else -> null
             }
         }

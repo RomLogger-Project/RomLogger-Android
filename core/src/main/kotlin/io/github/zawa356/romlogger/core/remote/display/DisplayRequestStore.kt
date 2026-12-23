@@ -7,7 +7,7 @@ import io.github.zawa356.romlogger.core.db.SqlRow
 enum class DisplayRequestState {
     /** Stored, not evaluated yet. */
     RECEIVED,
-    /** Valid, waiting until the vehicle certainly stands still. */
+    /** Only stored by versions up to rc.3, which waited for a standstill; shown on the next check. */
     HELD,
     /** Switch started; settled after a restart by looking at the stored selection. */
     APPLYING,

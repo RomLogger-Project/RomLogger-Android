@@ -4,7 +4,7 @@ package io.github.zawa356.romlogger.core.sync
 object SyncPacing {
     const val INTERVAL_MS = 2_000L
 
-    /** Shortest distance between the starts of two cycles while a backlog is sent (at most 2 batches/s). */
+    /** Shortest distance between the starts of two cycles while a backlog is sent. */
     const val MIN_CYCLE_MS = 500L
 
     /**

@@ -1,6 +1,7 @@
 package io.github.zawa356.romlogger.core.vehicle.openport
 
 import io.github.zawa356.romlogger.core.vehicle.FakeVehicleTransport
+import io.github.zawa356.romlogger.core.vehicle.LinkFault
 import io.github.zawa356.romlogger.core.vehicle.ManualClock
 import io.github.zawa356.romlogger.core.vehicle.SsmReader
 import io.github.zawa356.romlogger.core.vehicle.TestParams
@@ -227,6 +228,24 @@ class OpenPortTransportTest {
         val r = reader.init()
         val f = assertIs<SsmOutcome.Failed>(r)
         assertEquals(SsmErrorKind.TRANSPORT, f.error.kind)
+    }
+
+    @Test
+    fun aFailedSendKeepsItsReason() {
+        fun fault(breakIt: () -> Unit): Pair<LinkFault?, String> {
+            val reader = SsmReader(OpenPortSession(dev, clock).openSsmTransport(), clock)
+            breakIt()
+            val e = assertIs<SsmOutcome.Failed>(reader.init()).error
+            assertEquals(SsmErrorKind.TRANSPORT, e.kind)
+            return e.fault to e.detail
+        }
+        fault { dev.dropNextReplyFor.add("o") }.let { (f, detail) ->
+            assertEquals(LinkFault.NO_ADAPTER_REPLY, f)
+            assertTrue("no reply to TransmitSsm" in detail, detail)
+        }
+        assertEquals(LinkFault.ADAPTER_REFUSED, fault { dev.errorFor = "att3" to 9 }.first)
+        assertEquals(LinkFault.USB_WRITE, fault { dev.shortWriteNext = 3 }.first)
+        assertEquals(LinkFault.DISCONNECTED, fault { dev.unplug() }.first)
     }
 
     @Test

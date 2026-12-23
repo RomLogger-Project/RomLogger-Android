@@ -14,6 +14,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -21,6 +22,7 @@ import androidx.lifecycle.lifecycleScope
 import io.github.zawa356.romlogger.core.config.AcquisitionMode
 import io.github.zawa356.romlogger.core.config.AcquisitionModePolicy
 import io.github.zawa356.romlogger.core.config.AppSettings
+import io.github.zawa356.romlogger.core.config.SelectedItems
 import io.github.zawa356.romlogger.core.config.display.BuiltInDisplayPresets
 import io.github.zawa356.romlogger.core.config.profile.BuiltInProfiles
 import io.github.zawa356.romlogger.ui.MeterStateHolder
@@ -73,10 +75,16 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) maybeAutoPromptPermissions(launchedByUsbAttach = isUsbAttach(intent))
 
         val settingsFlow = graph.settings.settings
-        val presetFlow = settingsFlow
+        // The user's own items need the loaded definition: the meter stays empty until it has been read.
+        val firstPreset = if (settingsFlow.value.activeDisplayPresetId != SelectedItems.ID) graph.displayReceiver.displayed()
+            else io.github.zawa356.romlogger.core.config.display.DisplayPreset(1, SelectedItems.ID, 1, SelectedItems.NAME, emptyList())
+        val definitionShown = (graph.vehicle?.ui ?: MutableStateFlow<io.github.zawa356.romlogger.vehicle.VehicleUi?>(null))
+            .map { it?.definition?.fingerprintShort }.distinctUntilChanged()
+        val measuredShown = graph.session.snapshot.map { it.loggerState to it.profileRevisionId }.distinctUntilChanged()
+        val presetFlow = combine(settingsFlow, definitionShown, measuredShown) { _, _, _ -> graph.meterPreset() }
             // S12: a received preset (remote.<id>) comes from the local store; unknown IDs show Standard.
-            .map { graph.displayReceiver.displayed() }
-            .stateIn(lifecycleScope, SharingStarted.Eagerly, graph.displayReceiver.displayed())
+            .flowOn(Dispatchers.Default)
+            .stateIn(lifecycleScope, SharingStarted.Eagerly, firstPreset)
         val presetChoices = combine(settingsFlow, graph.displayReceiver.status) { s, st -> graph.displayPresetChoices(s.activeDisplayPresetId, st) }
             .stateIn(lifecycleScope, SharingStarted.Eagerly, BuiltInDisplayPresets.all.map { it.presetId to it })
         val usbFlow: StateFlow<String?> = combine(graph.usbAttach.state, graph.usbAutoStart.status, elapsedTick) { a, auto, now ->
@@ -160,7 +168,7 @@ class MainActivity : ComponentActivity() {
                 settingsFlow,
                 tokenConfigured,
                 // S6 daily: only the product presets are recordable with the vehicle path.
-                (if (graph.vehicle != null) BuiltInProfiles.PRODUCT_IDS else BuiltInProfiles.IDS).toList(),
+                (if (graph.vehicle != null) listOf(SelectedItems.ID) + BuiltInProfiles.PRODUCT_IDS else BuiltInProfiles.IDS).toList(),
                 RomLoggerCallbacks(
                     // A failed commit (StorageWriteException) keeps the previous values live; never crash the UI.
                     onSaveSettings = { s ->
@@ -209,15 +217,6 @@ class MainActivity : ComponentActivity() {
                         }
                         android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
                     },
-                    onApplyHeldDisplay = {
-                        lifecycleScope.launch(Dispatchers.IO) {
-                            val ok = runCatching { graph.displayReceiver.applyHeldByUser() }.getOrDefault(false)
-                            kotlinx.coroutines.withContext(Dispatchers.Main) {
-                                android.widget.Toast.makeText(this@MainActivity, if (ok) "表示を切り替えました" else "表示は切り替えていません（走行中、または条件が変わりました）", android.widget.Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    },
-                    onDismissHeldDisplay = { lifecycleScope.launch(Dispatchers.IO) { runCatching { graph.displayReceiver.dismissHeldByUser() } } },
                     onResumeAiChanges = {
                         lifecycleScope.launch(Dispatchers.IO) {
                             val ok = runCatching { graph.resumeAiChangesByOwner() }.isSuccess
@@ -248,6 +247,8 @@ class MainActivity : ComponentActivity() {
                         onCheckAdapter = { vehicleAction("checkAdapter") { v.checkAdapter() } },
                         onAcknowledgeSafety = { vehicleAction("setSafetyAcknowledged") { v.setSafetyAcknowledged(true) } },
                         onSetSourceMode = { m -> vehicleAction("setSourceMode") { v.setSourceMode(m) } },
+                        onSetFastReads = { on -> vehicleAction("setFastReads") { v.setFastReads(on) } },
+                        expectedHzOf = { ids -> runCatching { v.expectedHz(ids) }.getOrNull() },
                         onSetDebugMode = { on -> vehicleAction("setDebugMode") { v.setDebugMode(on) } },
                     )
                 } ?: io.github.zawa356.romlogger.ui.VehicleCallbacks(),
@@ -265,7 +266,8 @@ class MainActivity : ComponentActivity() {
             .onFailure { android.widget.Toast.makeText(this, "共有先を開けませんでした", android.widget.Toast.LENGTH_SHORT).show() }
     }
 
-    private fun profileName(id: String): String = BuiltInProfiles.byId(id)?.name ?: id
+    private fun profileName(id: String): String =
+        if (id == SelectedItems.ID) SelectedItems.NAME else BuiltInProfiles.byId(id)?.name ?: id
 
     /** Daily meter: "<in use>（記録中）" from the session's revision, else "次回 <resolved preset>". Off the main thread. */
     private fun dailyProfileName(): String {
@@ -273,7 +275,7 @@ class MainActivity : ComponentActivity() {
         val revId = snap.profileRevisionId
         if (snap.loggerState == io.github.zawa356.romlogger.core.acquisition.LoggerState.LOGGING && revId != null) {
             val rev = graph.spool.profileRevision(revId)
-            val name = rev?.profileId?.let { id -> BuiltInProfiles.byId(id)?.name ?: if (id.startsWith("remote.")) "遠隔計画" else id } ?: "不明"
+            val name = rev?.profileId?.let { id -> if (id.startsWith("remote.")) "遠隔計画" else profileName(id) } ?: "不明"
             return "$name（記録中）"
         }
         return "次回 " + graph.activeProfile().name

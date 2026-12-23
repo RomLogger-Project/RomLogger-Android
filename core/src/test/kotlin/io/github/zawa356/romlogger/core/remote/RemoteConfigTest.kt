@@ -1,6 +1,7 @@
 package io.github.zawa356.romlogger.core.remote
 
 import io.github.zawa356.romlogger.core.config.AppSettings
+import io.github.zawa356.romlogger.core.acquisition.AcquisitionRequest
 import io.github.zawa356.romlogger.core.config.profile.BuiltInProfiles
 import io.github.zawa356.romlogger.core.config.profile.MeasurementProfile
 import io.github.zawa356.romlogger.core.config.profile.ProfileRevisionFactory
@@ -142,6 +143,16 @@ class RemoteConfigTest {
         assertEquals(false, r.profile.imuEnabled)
     }
 
+    @Test fun planWithoutAnEcuRateReadsAsFastAsPossibleWhateverIsRunning() {
+        val rate = Regex(",\\s*\"rate_hz\":[0-9.]+")
+        val running = BuiltInProfiles.byId(BuiltInProfiles.VEHICLE_FIRST)!!
+        for (json in listOf(planJson(uuid()).replace(rate, ""), planJson(uuid()).replace(rate, ",\"rate_hz\":null"))) {
+            val r = assertIs<MeasurementPlanTranslator.Result.Ok>(
+                MeasurementPlanTranslator(StandardParameterCatalog, defaults = running).translate(MeasurementPlanJson.decode(json)))
+            assertEquals(AcquisitionRequest.FASTEST, r.profile.ecuTargetHz, json)
+        }
+    }
+
     private fun rejectCode(json: String): String {
         val plan = MeasurementPlanJson.decode(json)
         return assertIs<MeasurementPlanTranslator.Result.Rejected>(MeasurementPlanTranslator(StandardParameterCatalog).translate(plan)).code
@@ -167,8 +178,8 @@ class RemoteConfigTest {
     }
 
     @Test fun translatorKeepsKLineParameterLimit() {
-        // A catalog with 21 synthetic ECU parameters: the plan exceeds the 20-parameter guard.
-        val ids = (1..21).map { "ecu.syn$it" }
+        // A catalog with 65 synthetic ECU parameters: the plan exceeds the 64-parameter limit.
+        val ids = (1..65).map { "ecu.syn$it" }
         val catalog = object : io.github.zawa356.romlogger.core.definitions.ParameterCatalog {
             override fun find(parameterId: String) = if (parameterId in ids) io.github.zawa356.romlogger.core.model.ParameterDef(
                 parameterId, parameterId, "x", io.github.zawa356.romlogger.core.model.ChannelKind.ECU) else null

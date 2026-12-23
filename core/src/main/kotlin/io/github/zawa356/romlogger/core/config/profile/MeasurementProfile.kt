@@ -1,5 +1,6 @@
 package io.github.zawa356.romlogger.core.config.profile
 
+import io.github.zawa356.romlogger.core.acquisition.AcquisitionRequest
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -18,6 +19,7 @@ data class MeasurementProfile(
     val name: String,
     /** ECU parameter IDs in acquisition order (catalog vocabulary, see validator). */
     @SerialName("ecu_parameters") val ecuParameters: List<String>,
+    /** 0 = no fixed rate: as fast as the K-Line allows ([AcquisitionRequest.FASTEST]). */
     @SerialName("ecu_target_hz") val ecuTargetHz: Double,
     @SerialName("gnss_enabled") val gnssEnabled: Boolean,
     @SerialName("gnss_hz") val gnssHz: Double,

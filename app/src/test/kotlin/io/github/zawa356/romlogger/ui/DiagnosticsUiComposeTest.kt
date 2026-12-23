@@ -103,4 +103,18 @@ class DiagnosticsUiComposeTest {
         compose.onNodeWithText("記録開始").assertExists()
         assertEquals(emptyList<String>(), calls)
     }
+
+    /** The meter header has a fixed size, so everything it may cut is listed here. */
+    @Test fun detailsListEveryCautionOfTheMeter() {
+        val meter = MeterUiStateBuilder.build(
+            MeterUiStateBuilder.emptySnapshot().copy(dropCount = 12, writeFailure = "disk full"), null, null,
+            BuiltInDisplayPresets.resolve("standard"), "USB接続", emptyList(), 0, cautions = listOf("注意1", "注意2", "注意3"))
+        compose.setContent {
+            RomLoggerRoot(meter, AppSettings(), false, emptyList(), RomLoggerCallbacks({}, {}, {}, {}), diagnostics = MutableStateFlow(stopped))
+        }
+        compose.onNodeWithText("$DIAGNOSTICS_TITLE ›").performClick()
+        for (text in listOf("保存失敗: disk full", "注意1", "注意2", "注意3", "欠落 12", "USB接続", "表示: Standard")) {
+            compose.onNodeWithText(text).assertExists()
+        }
+    }
 }
