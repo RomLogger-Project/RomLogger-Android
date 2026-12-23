@@ -112,7 +112,7 @@ class LiveServerSensorContractTest {
 
         val offline = engine(spool)
         repeat(3) { offline.runOnce(); clock.advance(10 * 60_000) }
-        assertEquals(0, spool.stats().ackedRecords, "offline: nothing acknowledged")
+        assertEquals(0, spool.count(SyncState.ACKED), "offline: nothing acknowledged")
         driver.close()
 
         // Process restart, network back.

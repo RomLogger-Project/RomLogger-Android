@@ -120,12 +120,12 @@ class FakeSpool : Spool {
         return SpoolStats(
             pendingRecords = pending.size.toLong(),
             pendingBytes = pending.size * 100L,
-            ackedRecords = records.count { state[it.recordId] == SyncState.ACKED }.toLong(),
             quarantinedRecords = records.count { state[it.recordId] == SyncState.QUARANTINED }.toLong(),
-            localOnlyRecords = records.count { state[it.recordId] == SyncState.LOCAL_ONLY }.toLong(),
             oldestPendingAtMs = pending.minOfOrNull { it.capturedAtMs },
         )
     }
+
+    override fun count(state: SyncState): Long = records.count { this.state[it.recordId] == state }.toLong()
 
     override fun purgeAcked(olderThanMs: Long, maxBytes: Long?): Int = 0
 
@@ -134,5 +134,5 @@ class FakeSpool : Spool {
 
     fun allRecords(): List<StoredRecord> = records.toList()
     fun stateOf(id: String): SyncState? = state[id]
-    fun count(s: SyncState): Int = state.values.count { it == s }
+    fun countOf(s: SyncState): Int = state.values.count { it == s }
 }

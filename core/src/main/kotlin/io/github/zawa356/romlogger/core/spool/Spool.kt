@@ -4,6 +4,7 @@ import io.github.zawa356.romlogger.core.model.ProfileRevision
 import io.github.zawa356.romlogger.core.model.RunInfo
 import io.github.zawa356.romlogger.core.model.SegmentInfo
 import io.github.zawa356.romlogger.core.model.StoredRecord
+import io.github.zawa356.romlogger.core.model.SyncState
 
 /**
  * Durable local original store (wire v1 §5). Owned by T02; consumed by T03 sync,
@@ -76,7 +77,11 @@ interface Spool {
      */
     fun unregisteredProfileRevisionsWithPending(deviceId: String, vehicleId: String, registrationScope: String): List<ProfileRevision>
 
+    /** Read every few seconds while recording: its cost must not grow with the records already sent. */
     fun stats(): SpoolStats
+
+    /** Number of records in [state]; reads all of them for ACKED (tests and diagnosis, not for polling). */
+    fun count(state: SyncState): Long
 
     /** Delete ACKED records older than [olderThanMs]; returns count. Never touches PENDING. */
     fun purgeAcked(olderThanMs: Long, maxBytes: Long?): Int
@@ -88,9 +93,7 @@ interface Spool {
 data class SpoolStats(
     val pendingRecords: Long,
     val pendingBytes: Long,
-    val ackedRecords: Long,
     val quarantinedRecords: Long,
-    val localOnlyRecords: Long,
     val oldestPendingAtMs: Long?,
 )
 

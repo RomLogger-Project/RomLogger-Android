@@ -108,7 +108,7 @@ class ProductUiComposeTest {
             recentHz = 9.8,
         )
         return MeterUiStateBuilder.build(
-            snapshot, SpoolStats(12, 1000, 3, 2, 0, null), SyncStatus(SyncPhase.IDLE), BuiltInDisplayPresets.resolve("standard"),
+            snapshot, SpoolStats(12, 1000, 2, null), SyncStatus(SyncPhase.IDLE), BuiltInDisplayPresets.resolve("standard"),
             null, emptyList(), now,
             measurement = listOf(MeasurementChip("計測: 端末設定", false)),
             profileName = "Standard", runStartedAtMs = now - 65_000, vehicle = vehicle,

@@ -309,7 +309,7 @@ class OfflineDiagnosisScenarioTest {
         assertEquals(LoggerState.NOT_STARTED, p2.session.snapshot.value.loggerState, "the old run is not resumed")
         assertEquals(run1, p2.immutableRows(r1.run))
         assertEquals(pending1.size.toLong(), p2.spool.stats().pendingRecords)
-        assertEquals(ackedOnline.size.toLong(), p2.spool.stats().ackedRecords)
+        assertEquals(ackedOnline.size.toLong(), p2.spool.count(SyncState.ACKED))
         val r2 = start(p2)
         assertNotEquals(r1.run, r2.run)
         waitUntil("records of run 2") { p2.ecuRecords(r2.run).size >= 3 }
@@ -330,7 +330,7 @@ class OfflineDiagnosisScenarioTest {
         assertTrue(unacknowledged.all { id -> telemetry.sentRecordIds().count { it == id } >= 2 }, "really resent")
         assertTrue(everything.all { p2.state(it) == SyncState.ACKED })
         assertEquals(everything.associateWith { 1 }, ackCounts.toMap(), "each record is ACKed exactly once")
-        assertEquals(everything.size.toLong(), p2.spool.stats().ackedRecords)
+        assertEquals(everything.size.toLong(), p2.spool.count(SyncState.ACKED))
         assertEquals(0L, p2.spool.stats().pendingRecords)
         assertEquals(0L, p2.spool.stats().quarantinedRecords)
         assertEquals(run1, p2.immutableRows(r1.run), "resending does not alter the stored originals")
@@ -339,5 +339,5 @@ class OfflineDiagnosisScenarioTest {
     }
 
     /** One successful batch while the run is still recording. */
-    private fun AppProcess.drainOnce() = waitUntil("one ACKed batch") { engine.runOnce(); spool.stats().ackedRecords > 0 }
+    private fun AppProcess.drainOnce() = waitUntil("one ACKed batch") { engine.runOnce(); spool.count(SyncState.ACKED) > 0 }
 }

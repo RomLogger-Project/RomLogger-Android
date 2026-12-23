@@ -325,7 +325,7 @@ class DailySyntheticE2ETest {
         // Network down: everything stays local and unacknowledged.
         telemetry.faults.addAll(List(10) { FakeAgentServer.Fault.DisconnectBeforeCommit })
         engine().let { e -> repeat(3) { e.runOnce() } }
-        assertEquals(0, spool.stats().ackedRecords)
+        assertEquals(0, spool.count(SyncState.ACKED))
         telemetry.faults.clear()
 
         Thread.sleep(500)
