@@ -37,11 +37,16 @@ class DefinitionProductCatalog private constructor(
      * An item that stands in for a standard one on this ECU is not listed a second time.
      */
     override fun items(init: SsmInitResponse?): List<CatalogItem> {
-        val standIns = if (init == null) emptySet() else resolutions.mapNotNull { (pick(it, init) as? Pick.Use)?.parameter?.id }.toSet()
-        val others = extra.all.filter { it.source.id !in standIns }
+        val standIns = if (init == null) emptySet() else standIns(init).values.toSet()
+        val others = extra.all.filter { it.def.parameterId !in standIns }
         val statuses = if (init == null) null else extra.bind(others, init).statuses
         return resolutions.map { r -> item(r, init) } + others.map { extraItem(it, statuses?.getValue(it.source.id)?.support, init) }
     }
+
+    override fun standIns(init: SsmInitResponse): Map<String, String> = resolutions.mapNotNull { r ->
+        val id = (pick(r, init) as? Pick.Use)?.let { DefinitionItems.PREFIX + it.parameter.id }
+        if (id == null || extra.find(id) == null) null else r.standard.parameterId to id
+    }.toMap()
 
     private fun extraItem(i: DefinitionItems.Item, support: EcuParameterSupport?, init: SsmInitResponse?): CatalogItem {
         val problem = i.problem ?: when {

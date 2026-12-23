@@ -152,6 +152,10 @@ class ProductCatalogTest {
         assertEquals(0.5, a.decode(byteArrayOf(0x3F, 0, 0, 0)))
         assertTrue(item("5E5E5E5E01", 0x00).available)
         assertEquals(CatalogItemKind.ECU_SPECIFIC, item("5E5E5E5E01", 0x00).kind)
+        // The settings list the item read in its place too: it must not look unsupported there.
+        assertEquals(mapOf(id to "ecu.E1"), c.standIns(init("5E5E5E5E01", byteArrayOf(0x00))))
+        assertEquals(emptyMap(), c.standIns(init("5E5E5E5E01", byteArrayOf(0x01))))
+        assertEquals(emptyMap(), c.standIns(init("5E5E5E5E09", byteArrayOf(0x00))))
         // The standard item stays the choice while the ECU supports it, and before the first init.
         assertEquals(listOf(0x000010), addresses("5E5E5E5E01", 0x01)?.addresses)
         assertEquals(CatalogItemKind.STANDARD, item("5E5E5E5E01", 0x01).kind)
@@ -172,6 +176,16 @@ class ProductCatalogTest {
         assertEquals(UnsupportedReason.NOT_SUPPORTED_BY_ECU, item.unsupported)
         assertEquals(EcuParameterSupport.NOT_SUPPORTED, c.bind(listOf("ecu.coolant_temp"), clear).statuses.getValue("ecu.coolant_temp").support)
         assertTrue(c.items(init("5E5E5E5E01", byteArrayOf(0x01))).single { it.parameterId == "ecu.coolant_temp" }.available)
+    }
+
+    /** Newer items have their bit beyond the answer of an older ECU: it does not know them. */
+    @Test fun anItemBeyondTheCapabilityBytesOfTheEcuIsUnsupported() {
+        val c = catalog(wrap(p("A1", "Engine Speed", """<conversion units="rpm" expr="x"/>""") +
+            p("P155", "Common Rail Pressure", """<conversion units="MPa" expr="x"/>""", extra = """ecubyteindex="60" ecubit="0"""")))
+        fun item(caps: ByteArray) = c.items(init("5E5E5E5E01", caps)).single { it.parameterId == "ecu.P155" }
+        assertEquals(UnsupportedReason.NOT_SUPPORTED_BY_ECU, item(ByteArray(48) { -1 }).unsupported)
+        assertTrue(item(ByteArray(96) { -1 }).available)
+        assertTrue(item(ByteArray(0)).available, "no capability bytes at all: unknown")
     }
 
     @Test fun baseNameStripsMarkersAndWidthOnly() {

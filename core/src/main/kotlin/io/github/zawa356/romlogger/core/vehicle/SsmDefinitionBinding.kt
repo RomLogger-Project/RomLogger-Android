@@ -129,7 +129,8 @@ object SsmDefinitionBinder {
         if (init == null) return null
         if (idx < CAPABILITY_BYTE_INDEX_BASE) return null
         val unit = if (p.inEngineEcu) init else init.transmission ?: return null
-        return unit.capabilityBit(idx - CAPABILITY_BYTE_INDEX_BASE, bit)
+        // A bit beyond the answer belongs to newer ECUs: this one does not know the item (RomRaider judges the same).
+        return unit.capabilityBit(idx - CAPABILITY_BYTE_INDEX_BASE, bit) ?: if (unit.capabilities.isEmpty()) null else false
     }
 
     /** A calculated value needs everything it is calculated from: false when one is unsupported, null when one is unknown. */

@@ -892,7 +892,8 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     /** Which items the ECU connected last can deliver (item IDs only), so that the settings can list them while it is off. */
     private fun rememberDeliverable(cat: ProductCatalog, init: SsmInitResponse) {
         val ids = cat.items(init).filter { it.available }.map { it.parameterId }.toSet()
-        prefs.edit().putStringSet(deliverableKey(cat), ids).apply()
+        prefs.edit().putStringSet(deliverableKey(cat), ids)
+            .putStringSet(deliverableKey(cat) + "_instead", cat.standIns(init).map { (named, read) -> "$named=$read" }.toSet()).apply()
         // Only a run with an item of the transmission asks it; what it said stays known until it is asked again.
         if (init.transmission != null) prefs.edit().putStringSet(deliverableKey(cat) + "_tcu", ids).apply()
     }
@@ -920,8 +921,15 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         val acked = access.acknowledgement.isAcknowledged
         val deliverable = cat?.let { prefs.getStringSet(deliverableKey(it), null) }
         val deliverableTcu = cat?.let { prefs.getStringSet(deliverableKey(it) + "_tcu", null) }
-        val params = cat?.items().orEmpty().map { item ->
-            val onThisEcu = (if (item.transmission) deliverableTcu else deliverable)?.contains(item.parameterId)
+        val instead = cat?.let { prefs.getStringSet(deliverableKey(it) + "_instead", null) }.orEmpty()
+            .associate { it.substringBefore('=') to it.substringAfter('=') }
+        val all = cat?.items().orEmpty()
+        val names = all.associate { it.parameterId to it.name }
+        val params = all.map { item ->
+            val sameAs = instead.entries.firstOrNull { it.value == item.parameterId }?.key
+            val onThisEcu = if (sameAs != null) true else (if (item.transmission) deliverableTcu else deliverable)?.contains(item.parameterId)
+            val source = instead[item.parameterId]?.let { "この ECU では「${names[it]}」(${it.removePrefix("ecu.")}) を読みます" }
+                ?: sameAs?.let { "「${names[it]}」と同じ値です" }
             val support = runtimeSupport[item.parameterId]
                 ?: if (item.parameterId in verified) ParamSupportUi.VERIFIED
                 else if (onThisEcu == false) ParamSupportUi.NOT_SUPPORTED_BY_ECU
@@ -935,7 +943,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                 }
             VehicleParamUi(item.parameterId, item.name, item.unit, item.kind == CatalogItemKind.ECU_SPECIFIC, support,
                 // The catalog only knows the definition; what the connected ECU showed says more.
-                if (support == ParamSupportUi.VERIFIED) null else if (item.transmission) "変速機の項目は実車で確認していません"
+                source ?: if (support == ParamSupportUi.VERIFIED) null else if (item.transmission) "変速機の項目は実車で確認していません"
                 else if (onThisEcu != null || runtimeSupport[item.parameterId] != null) null else item.detail ?: item.unsupported?.let { reasonText(it) },
                 kindLabel = listOfNotNull("変速機".takeIf { item.transmission }, when (item.kind) {
                     CatalogItemKind.CALCULATED -> "計算"
