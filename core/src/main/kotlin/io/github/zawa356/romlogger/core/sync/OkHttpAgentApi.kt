@@ -15,10 +15,12 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okio.Buffer
 import okio.BufferedSink
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
+import java.util.zip.GZIPOutputStream
 
 /**
  * wire v1 HTTP client over OkHttp.
@@ -50,8 +52,44 @@ class OkHttpAgentApi(
             WireJson.batch.encodeToString(WireProfileRevisionRequest.serializer(), req),
             WireProfileRevisionResponse.serializer())
 
-    override fun postBatch(req: WireBatchRequest): ApiResult<WireBatchResponse> =
-        call("POST", listOf("telemetry", "batches"), encodeBatch(req), WireBatchResponse.serializer())
+    /** The Server announced gzip request bodies and nothing since then spoke against it. */
+    @Volatile private var gzipAnnounced = false
+    /** The Server could not read a gzip body: this connection stays uncompressed, whatever is announced. */
+    @Volatile private var gzipRefused = false
+
+    /**
+     * gzip (#62, wire v1 §4.6) only after a batch answer announced it (`Accept-Encoding: gzip`), so a
+     * Server that cannot read it does not get it. When an answer is about the encoding, not the
+     * records, nothing was stored: the same JSON goes out once more, uncompressed, and only that
+     * answer reaches the caller. Otherwise the caller would split or quarantine good records.
+     */
+    override fun postBatch(req: WireBatchRequest): ApiResult<WireBatchResponse> {
+        val json = encodeBatch(req).toByteArray(Charsets.UTF_8)
+        if (!gzipAnnounced || gzipRefused || json.size < GZIP_MIN_BYTES) return postBatchBody(json, gzip = false).result
+        val answer = postBatchBody(gzip(json), gzip = true)
+        val error = answer.result as? ApiResult.HttpError ?: return answer.result
+        when {
+            // An older Server or a relay answered, not one that knows gzip.
+            !answer.announced && error.httpStatus in GZIP_UNAWARE_REFUSALS -> gzipAnnounced = false
+            error.httpStatus == 415 || error.httpStatus == 400 && error.error?.error?.code == GZIP_UNREADABLE -> gzipRefused = true
+            else -> return error
+        }
+        return postBatchBody(json, gzip = false).result
+    }
+
+    private class BatchAnswer(val result: ApiResult<WireBatchResponse>, val announced: Boolean)
+
+    private fun postBatchBody(body: ByteArray, gzip: Boolean): BatchAnswer {
+        var announced = false
+        val result = exchange("POST", listOf("telemetry", "batches"), SentOnce(body.toRequestBody(JSON_MEDIA)), "application/json",
+            client, contentEncoding = if (gzip) "gzip" else null) { resp ->
+            announced = announcesGzip(resp.headers("Accept-Encoding"))
+            // An error without the announcement (e.g. a relay's 502) says nothing about the Server.
+            if (announced || resp.isSuccessful) gzipAnnounced = announced
+            handle(resp, WireBatchResponse.serializer())
+        }
+        return BatchAnswer(result, announced)
+    }
 
     override fun postStatus(req: WireStatusRequest): ApiResult<WireStatusResult> =
         call("POST", listOf("status"),
@@ -121,6 +159,7 @@ class OkHttpAgentApi(
         body: RequestBody?,
         accept: String,
         http: OkHttpClient,
+        contentEncoding: String? = null,
         handle: (Response) -> ApiResult<T>,
     ): ApiResult<T> {
         val base = when (val v = validateBaseUrl(baseUrlProvider())) {
@@ -139,6 +178,7 @@ class OkHttpAgentApi(
             .url(url)
             .header("Authorization", "Bearer $token")
             .header("Accept", accept)
+            .apply { contentEncoding?.let { header("Content-Encoding", it) } }
             .method(method, body)
             .build()
 
@@ -209,6 +249,21 @@ class OkHttpAgentApi(
         /** A definition is a few MiB: longer than any JSON call on a slow mobile link. */
         private const val DOWNLOAD_TIMEOUT_MIN = 5L
         private const val DOWNLOAD_CHUNK_BYTES = 64L * 1024
+        /** Below this a batch is one packet either way. */
+        internal const val GZIP_MIN_BYTES = 1024
+        private val GZIP_UNAWARE_REFUSALS = setOf(400, 413, 415, 422)
+        private const val GZIP_UNREADABLE = "INVALID_CONTENT_ENCODING"
+
+        private fun gzip(body: ByteArray): ByteArray =
+            ByteArrayOutputStream(body.size / 8).also { out -> GZIPOutputStream(out).use { it.write(body) } }.toByteArray()
+
+        /** `gzip` listed and not switched off with `q=0`. */
+        internal fun announcesGzip(acceptEncoding: List<String>): Boolean =
+            acceptEncoding.flatMap { it.split(',') }.any { item ->
+                val parts = item.split(';').map { it.trim().lowercase() }
+                parts[0] == "gzip" && parts.drop(1).none { it.startsWith("q=") && it.removePrefix("q=").toDoubleOrNull() == 0.0 }
+            }
+
         /** One-shot: OkHttp never transmits it a second time; the caller decides about resending. */
         private class SentOnce(private val body: RequestBody) : RequestBody() {
             override fun contentType() = body.contentType()
