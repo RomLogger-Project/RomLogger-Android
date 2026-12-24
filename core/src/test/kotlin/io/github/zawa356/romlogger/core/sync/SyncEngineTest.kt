@@ -4,6 +4,7 @@ import io.github.zawa356.romlogger.core.config.AppSettings
 import io.github.zawa356.romlogger.core.model.Provenance
 import io.github.zawa356.romlogger.core.model.RecordKind
 import io.github.zawa356.romlogger.core.model.SyncState
+import io.github.zawa356.romlogger.core.util.UuidGenerator
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -352,10 +353,63 @@ class SyncEngineTest {
         assertEquals(SyncState.ACKED, f.spool.stateOf(ev.recordId)) // events still progress
     }
 
+    @Test fun runConflictIsIsolatedWithoutStallingOtherRuns() {
+        // #36: a permanent 409 without record_id used to back off forever on the same run.
+        val foreign = f.newRun()
+        val bad = f.addEcu(foreign, 3)
+        f.server.foreignRuns += foreign.runId
+        val ok = f.newRun()
+        val good = f.addEcu(ok, 3)
+        val e = f.engine()
+        var backoffs = 0
+        repeat(20) { if (e.runOnce() == SyncCycleResult.BACKING_OFF) backoffs++ }
+        assertEquals(0, backoffs, "no backoff for a permanent conflict")
+        assertTrue(allAcked(good.map { it.recordId }))
+        assertTrue(bad.all { f.spool.stateOf(it.recordId) == SyncState.QUARANTINED }, "isolated, not deleted")
+        assertEquals(3, f.spool.records(foreign.runId, 100, -1).size)
+        val foreignPosts = f.server.requests.count { it.first.contains("telemetry/batches") && (it.second?.get("run_id") as? kotlinx.serialization.json.JsonPrimitive)?.content == foreign.runId }
+        assertEquals(1, foreignPosts, "no retry loop")
+        assertEquals(SyncCycleResult.NOTHING_TO_DO, e.runOnce())
+    }
+
+    @Test fun rejectionAfterScopeChangeQuarantinesNothing() {
+        // #59 P2 (S5): a 409/422 that arrives after the assignment changed says nothing about
+        // the records under the new scope: no quarantine, no bisection, data kept PENDING.
+        val run = f.newRun()
+        val recs = f.addEcu(run, 3)
+        f.server.foreignRuns += run.runId
+        val switching = object : AgentApi by f.api {
+            override fun postBatch(req: WireBatchRequest): ApiResult<WireBatchResponse> {
+                val r = f.api.postBatch(req)
+                f.settings = f.settings.copy(vehicleId = uuid()) // reassigned while the request was in flight
+                return r
+            }
+        }
+        val e = SyncEngine(f.spool, switching, { f.settings }, f.tokens, f.clock, UuidGenerator, f.config, kotlin.random.Random(7))
+        e.runOnce()
+        assertTrue(recs.all { f.spool.stateOf(it.recordId) == SyncState.PENDING }, "kept, not quarantined")
+    }
+
+    @Test fun segmentProfileConflictIsolatesOnlyTheConflictingRecords() {
+        val run = f.newRun()
+        val good = f.addEcu(run, 4)
+        // A second segment the Server already binds to another profile.
+        val seg2 = uuid()
+        f.spool.saveSegment(io.github.zawa356.romlogger.core.model.SegmentInfo(seg2, run.runId, f.profile.profileRevisionId, f.clock.now))
+        f.server.segments[seg2] = run.runId to uuid()
+        val bad = List(2) { f.ecu(run).copy(segmentId = seg2) }.also { f.spool.append(it) }
+        val e = f.engine()
+        f.drain(e)
+        assertTrue(allAcked(good.map { it.recordId }))
+        assertTrue(bad.all { f.spool.stateOf(it.recordId) == SyncState.QUARANTINED })
+        assertEquals(2, f.spool.count(SyncState.QUARANTINED))
+    }
+
     @Test fun otherConflictErrorsAndBacksOff() {
         val run = f.newRun()
         f.addEcu(run, 1)
-        f.server.batchFaults += FakeAgentServer.Fault.Status(409, errorCode = "SEGMENT_PROFILE_CONFLICT")
+        // An unknown 409 code stays on the conservative side: keep data, back off.
+        f.server.batchFaults += FakeAgentServer.Fault.Status(409, errorCode = "SOME_FUTURE_CONFLICT")
         val e = f.engine()
         assertEquals(SyncCycleResult.BACKING_OFF, e.runOnce())
         assertEquals(SyncPhase.ERROR, e.status.value.phase)
@@ -458,5 +512,20 @@ class SyncEngineTest {
         assertEquals(SyncState.QUARANTINED, f.spool.stateOf(bad.recordId))
         assertTrue(bad.recordId !in f.server.sentRecordIds())
         assertTrue(allAcked(ok.map { it.recordId }))
+    }
+
+    /** S13: a result may name a profile without any record to send (nothing was read after the switch). */
+    @Test fun registersTheProfileOfAnUnsentResultWithoutObservations() {
+        SyncTestFixture().use { fx ->
+            fx.newRun() // stores the profile, no observation
+            var asked: String? = null
+            val e = SyncEngine(fx.spool, AgentApiFactory { fx.api },
+                { ConnectionScopes.current(fx.settings, fx.tokens, requireTokenBinding = false) },
+                fx.clock, UuidGenerator, fx.config, requireTokenBinding = false,
+                requiredProfiles = { asked = it; listOf(fx.profile.profileRevisionId, uuid()) }) // the 2nd is unknown here
+            fx.drain(e)
+            assertTrue(fx.spool.isProfileRegistered(fx.profile.profileRevisionId, asked!!))
+            assertEquals(SyncCycleResult.NOTHING_TO_DO, e.runOnce(), "registered once")
+        }
     }
 }

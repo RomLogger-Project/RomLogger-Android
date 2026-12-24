@@ -47,6 +47,19 @@ class MainActivity : ComponentActivity() {
         refreshPermissions()
     }
 
+    /** S6: the owner picks a logger definition XML (SAF); only the vehicle feature reads it. */
+    private val definitionPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val vehicle = graph.vehicle
+        if (uri != null && vehicle != null) vehicleAction("importDefinition") { vehicle.importDefinition(uri) }
+    }
+
+    /** Vehicle feature actions run off the main thread (file/USB I/O); a failure never crashes the UI. */
+    private fun vehicleAction(name: String, block: () -> Unit) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            runCatching(block).onFailure { android.util.Log.w("RomLogger", "vehicle $name failed: ${it.javaClass.simpleName}") }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         graph.usbAutoStart // bind attach -> auto start before the first attach intent is handled
@@ -61,8 +74,11 @@ class MainActivity : ComponentActivity() {
 
         val settingsFlow = graph.settings.settings
         val presetFlow = settingsFlow
-            .map { BuiltInDisplayPresets.resolve(it.activeDisplayPresetId) }
-            .stateIn(lifecycleScope, SharingStarted.Eagerly, BuiltInDisplayPresets.resolve(settingsFlow.value.activeDisplayPresetId))
+            // S12: a received preset (remote.<id>) comes from the local store; unknown IDs show Standard.
+            .map { graph.displayReceiver.displayed() }
+            .stateIn(lifecycleScope, SharingStarted.Eagerly, graph.displayReceiver.displayed())
+        val presetChoices = combine(settingsFlow, graph.displayReceiver.status) { s, st -> graph.displayPresetChoices(s.activeDisplayPresetId, st) }
+            .stateIn(lifecycleScope, SharingStarted.Eagerly, BuiltInDisplayPresets.all.map { it.presetId to it })
         val usbFlow: StateFlow<String?> = combine(graph.usbAttach.state, graph.usbAutoStart.status, elapsedTick) { a, auto, now ->
             usbStatusText(a, auto, now)
         }.stateIn(lifecycleScope, SharingStarted.Eagerly, null)
@@ -73,11 +89,16 @@ class MainActivity : ComponentActivity() {
         val cautions: StateFlow<List<String>> = combine(permissions, settingsFlow) { p, s -> notesFor(p, s).map(RuntimeNote::text) }
             .stateIn(lifecycleScope, SharingStarted.Eagerly, emptyList())
         val gnssGate = graph.gnssUploadGate
+        // S13: changed by the sync cycle (Server instruction) or the button below.
+        val aiSuspended = io.github.zawa356.romlogger.ui.pollingStateFlow(lifecycleScope, 1_000) { graph.remoteFlags.aiChangesSuspended }
         val runtimeUi: StateFlow<RuntimeUi> = combine(
             permissions, graph.runtimePrefs.usbAutoStart, usbFlow,
             combine(gnssGate.enabled, gnssGate.committing, gnssGate.failed) { on, pending, failed -> Triple(on, pending, failed) },
-            settingsFlow,
-        ) { p, auto, usb, gnss, s ->
+            combine(settingsFlow, graph.runtimePrefs.remoteChangesAllowed, graph.displayReceiver.status, aiSuspended) { s, remote, display, suspended ->
+                Triple(s, remote, display to (suspended == true))
+            },
+        ) { p, auto, usb, gnss, (s, remotePermission, remoteState) ->
+            val (display, suspended) = remoteState
             RuntimeUi(
                 permissionNotes = notesFor(p, s),
                 canRequestPermissions = p != null && RuntimePermissionPolicy.permissionsToRequest(p).isNotEmpty(),
@@ -86,8 +107,15 @@ class MainActivity : ComponentActivity() {
                 gnssUpload = gnss.first,
                 gnssUploadPending = gnss.second,
                 gnssUploadFailed = gnss.third,
-                deviceSensorModeAvailable = graph.deviceSensorModeAllowed,
+                // S6 daily: GNSS/IMU are always measured with the vehicle path; the Lab switch does not apply.
+                deviceSensorModeAvailable = graph.deviceSensorModeAllowed && graph.vehicle == null,
                 deviceSensorMode = graph.effectiveAcquisitionMode(s) == AcquisitionMode.REAL_ECU_UNSUPPORTED,
+                remoteTestAvailable = io.github.zawa356.romlogger.sync.RemoteCommandPolicy.REMOTE_TEST_SESSION_ALLOWED ||
+                    io.github.zawa356.romlogger.variant.VariantPolicy.REMOTE_TEST_SESSION_ALLOWED,
+                remotePermissionAvailable = io.github.zawa356.romlogger.variant.VariantPolicy.REMOTE_PERSISTENT_PERMISSION_ALLOWED,
+                remotePermission = remotePermission,
+                remoteDisplay = display,
+                aiChangesSuspended = suspended,
             )
         }.stateIn(lifecycleScope, SharingStarted.Eagerly, RuntimeUi())
         val holder = MeterStateHolder(
@@ -98,24 +126,50 @@ class MainActivity : ComponentActivity() {
             syncStatus = graph.sync.status,
             usbAttach = usbFlow,
             cautions = cautions,
+            measurement = pollingStateFlowMeasurement(),
+            // S6 review P2: daily shows the revision actually in use while recording (remote plan or
+            // the resolved preset) and the next run's resolved preset otherwise; other builds unchanged.
+            profileName = if (graph.vehicle == null) settingsFlow.map { profileName(it.activeMeasurementProfileId) }
+                .stateIn(lifecycleScope, SharingStarted.Eagerly, profileName(settingsFlow.value.activeMeasurementProfileId))
+            else io.github.zawa356.romlogger.ui.pollingStateFlow(lifecycleScope, 1_000) { dailyProfileName() },
+            runStartedAtMs = io.github.zawa356.romlogger.ui.pollingStateFlow(lifecycleScope, 1_000) {
+                graph.session.snapshot.value.runId?.let { graph.spool.run(it)?.startedAtMs }
+            },
+            // S6: null in builds without the vehicle feature (standard/fieldTest): no vehicle UI at all.
+            vehicle = graph.vehicle?.ui ?: MutableStateFlow<io.github.zawa356.romlogger.vehicle.VehicleUi?>(null),
         )
         // Only "configured or not" reaches the UI, never the token itself.
         val tokenConfigured = MutableStateFlow(graph.tokenStore.getToken() != null)
+        // Issue #27: enrollment state for settings (never the code or token).
+        val enrollmentUi: StateFlow<io.github.zawa356.romlogger.ui.EnrollmentUi> =
+            combine(graph.enrollment.state, settingsFlow, tokenConfigured) { st, s, _ ->
+                io.github.zawa356.romlogger.ui.EnrollmentUi(st, s.vehicleDisplayName, graph.connectionScope() != null)
+            }.stateIn(lifecycleScope, SharingStarted.Eagerly, io.github.zawa356.romlogger.ui.EnrollmentUi())
+
+        // S8: read once a second, only while the details screen is shown; nothing is kept from an earlier view.
+        val diagnosticsFlow: StateFlow<io.github.zawa356.romlogger.ui.DiagnosticsUi?> = flow {
+            while (true) {
+                emit(runCatching { graph.diagnostics.read() }.getOrNull())
+                delay(1_000)
+            }
+        }.flowOn(Dispatchers.IO).stateIn(lifecycleScope, SharingStarted.WhileSubscribed(0, 0), null)
 
         setContent {
             RomLoggerRoot(
                 holder.uiState,
                 settingsFlow,
                 tokenConfigured,
-                BuiltInProfiles.IDS.toList(),
+                // S6 daily: only the product presets are recordable with the vehicle path.
+                (if (graph.vehicle != null) BuiltInProfiles.PRODUCT_IDS else BuiltInProfiles.IDS).toList(),
                 RomLoggerCallbacks(
+                    // A failed commit (StorageWriteException) keeps the previous values live; never crash the UI.
                     onSaveSettings = { s ->
-                        graph.saveSettings(s)
+                        runCatching { graph.saveSettings(s) }.onFailure { android.util.Log.w("RomLogger", "settings save failed: ${it.javaClass.simpleName}") }
                         tokenConfigured.value = graph.tokenStore.getToken() != null
                     },
                     // The token is bound to the server URL saved at this moment.
                     onSaveToken = { t ->
-                        graph.saveToken(t.ifBlank { null })
+                        runCatching { graph.saveToken(t.ifBlank { null }) }.onFailure { android.util.Log.w("RomLogger", "token save failed: ${it.javaClass.simpleName}") }
                         tokenConfigured.value = graph.tokenStore.getToken() != null
                     },
                     onStart = {
@@ -124,6 +178,13 @@ class MainActivity : ComponentActivity() {
                         graph.loggerControl.requestStart()
                     },
                     onStop = { graph.loggingStoppedByUser = true; graph.loggerControl.requestStop() },
+                    onEnroll = { url, code ->
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            graph.enrollment.submit(url, code)
+                            tokenConfigured.value = graph.tokenStore.getToken() != null
+                        }
+                    },
+                    onShareDiagnostics = ::shareDiagnostics,
                 ),
                 runtime = runtimeUi,
                 runtimeCallbacks = RuntimeCallbacks(
@@ -132,10 +193,93 @@ class MainActivity : ComponentActivity() {
                     onSetUsbAutoStart = { graph.runtimePrefs.setUsbAutoStart(it) },
                     onSetGnssUpload = { graph.setGnssUpload(it) },
                     onSetDeviceSensorMode = { graph.setDeviceSensorMode(it) },
+                    onSetRemotePermission = { on ->
+                        if (!graph.runtimePrefs.setRemoteChangesAllowed(on)) {
+                            val msg = if (on) "遠隔変更の許可を保存できなかったため、OFFのままです"
+                                else "OFFを保存できませんでした。今は止まっていますが、アプリの再起動後にONへ戻ることがあります"
+                            android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    },
+                    onRemoteTestSession = { on ->
+                        val msg = if (!on) { graph.remoteTestSession.end(); "遠隔計測変更の試験を終了しました" }
+                        else when (val r = graph.remoteTestSession.enableByOwner()) {
+                            is io.github.zawa356.romlogger.core.remote.RemoteTestSession.EnableResult.Enabled -> "遠隔計測変更の試験を開始しました（この記録のみ）"
+                            is io.github.zawa356.romlogger.core.remote.RemoteTestSession.EnableResult.Refused ->
+                                if (r.reason == "not_logging") "記録中のみ開始できます" else "このビルドでは利用できません"
+                        }
+                        android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
+                    },
+                    onApplyHeldDisplay = {
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            val ok = runCatching { graph.displayReceiver.applyHeldByUser() }.getOrDefault(false)
+                            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                                android.widget.Toast.makeText(this@MainActivity, if (ok) "表示を切り替えました" else "表示は切り替えていません（走行中、または条件が変わりました）", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    onDismissHeldDisplay = { lifecycleScope.launch(Dispatchers.IO) { runCatching { graph.displayReceiver.dismissHeldByUser() } } },
+                    onResumeAiChanges = {
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            val ok = runCatching { graph.resumeAiChangesByOwner() }.isSuccess
+                            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                                android.widget.Toast.makeText(this@MainActivity, if (ok) "遠隔変更の停止を解除しました" else "解除を保存できませんでした。停止したままです",
+                                    android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    onAcknowledgeUnknown = {
+                        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            val n = runCatching { graph.acknowledgeUnknownRemoteCommands() }.getOrDefault(0)
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                android.widget.Toast.makeText(this@MainActivity, "結果不明の遠隔指示 ${n}件を確認済みにしました", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
                 ),
+                enrollment = enrollmentUi,
+                vehicleCallbacks = graph.vehicle?.let { v ->
+                    io.github.zawa356.romlogger.ui.VehicleCallbacks(
+                        onPickDefinition = {
+                            runCatching { definitionPicker.launch(arrayOf("text/xml", "application/xml", "*/*")) }
+                                .onFailure { android.widget.Toast.makeText(this, "ファイル選択を開けませんでした", android.widget.Toast.LENGTH_SHORT).show() }
+                        },
+                        onLoadSyntheticDefinition = { vehicleAction("loadSyntheticDefinition") { v.loadSyntheticDefinition() } },
+                        onCheckAdapter = { vehicleAction("checkAdapter") { v.checkAdapter() } },
+                        onAcknowledgeSafety = { vehicleAction("setSafetyAcknowledged") { v.setSafetyAcknowledged(true) } },
+                        onSetSourceMode = { m -> vehicleAction("setSourceMode") { v.setSourceMode(m) } },
+                    )
+                } ?: io.github.zawa356.romlogger.ui.VehicleCallbacks(),
+                profileLabel = ::profileName,
+                diagnostics = diagnosticsFlow,
+                displayPresetChoices = presetChoices,
             )
         }
     }
+
+    /** S8: plain text only (no file, no URI grant); the user picks the target in the Android share sheet. */
+    private fun shareDiagnostics(text: String) {
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+        runCatching { startActivity(Intent.createChooser(send, "診断テキストを共有")) }
+            .onFailure { android.widget.Toast.makeText(this, "共有先を開けませんでした", android.widget.Toast.LENGTH_SHORT).show() }
+    }
+
+    private fun profileName(id: String): String = BuiltInProfiles.byId(id)?.name ?: id
+
+    /** Daily meter: "<in use>（記録中）" from the session's revision, else "次回 <resolved preset>". Off the main thread. */
+    private fun dailyProfileName(): String {
+        val snap = graph.session.snapshot.value
+        val revId = snap.profileRevisionId
+        if (snap.loggerState == io.github.zawa356.romlogger.core.acquisition.LoggerState.LOGGING && revId != null) {
+            val rev = graph.spool.profileRevision(revId)
+            val name = rev?.profileId?.let { id -> BuiltInProfiles.byId(id)?.name ?: if (id.startsWith("remote.")) "遠隔計画" else id } ?: "不明"
+            return "$name（記録中）"
+        }
+        return "次回 " + graph.activeProfile().name
+    }
+
+    /** S5: measurement chips (journal/spool reads) once per second, off the main thread. */
+    private fun pollingStateFlowMeasurement(): StateFlow<List<io.github.zawa356.romlogger.core.remote.MeasurementChip>?> =
+        io.github.zawa356.romlogger.ui.pollingStateFlow(lifecycleScope, 1_000) { graph.measurementChips() }
 
     /** Polls spool counters off the main thread; a failed read shows as unknown (null). */
     private fun spoolStatsFlow(): StateFlow<SpoolStats?> = flow {

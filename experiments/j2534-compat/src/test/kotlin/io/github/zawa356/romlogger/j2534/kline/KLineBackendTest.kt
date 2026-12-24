@@ -60,6 +60,8 @@ class VirtualKLineBackendTest {
     private val backend = VirtualKLineBackend(ecu, clock, clock)
     private val h = Harness(PassThruDevice(BackendFactory { backend }, clock)).also {
         assertEquals(S.STATUS_NOERROR, it.openConnect()); it.passAll()
+        // Like RomRaider and the product (rc.2): without P4_MIN=0 the 0xA8 reads get no answer.
+        assertEquals(S.STATUS_NOERROR, it.dev.passThruIoctl(it.ch, J2534Ioctl.SET_CONFIG, arrayOf(SConfig(J2534Config.P4_MIN, 0)), null))
     }
     private val readReq = SsmRequests.readAddresses(listOf(0x100, 0x101, 0x102)).toBytes()
 
@@ -188,6 +190,74 @@ class VirtualKLineBackendTest {
     }
 }
 
+/**
+ * Regression for the rc.1 vehicle check (X270 USBPcap 2026-12-22): with the adapter's default
+ * P4_MIN the short init is answered and the 16-byte address read is not. The synthetic line
+ * used to ignore transmit timing, so it could not show this. The ECU threshold in
+ * [VirtualKLineBackend.LineModel] is an assumption; the transmit times are the measured ones.
+ */
+class VirtualKLineTimingTest {
+    private val clock = VirtualClock()
+    private val ecu = VirtualSsmEcu()
+    private val readReq = SsmRequests.readAddresses(listOf(0x100, 0x101, 0x102)).toBytes()
+
+    private fun connected(backend: VirtualKLineBackend) =
+        Harness(PassThruDevice(BackendFactory { backend }, clock)).also { assertEquals(S.STATUS_NOERROR, it.openConnect()); it.passAll() }
+
+    private fun set(h: Harness, parameter: Int, value: Int) =
+        h.dev.passThruIoctl(h.ch, J2534Ioctl.SET_CONFIG, arrayOf(SConfig(parameter, value)), null)
+
+    @Test fun `without P4_MIN the init is answered and the address read is not`() {
+        val backend = VirtualKLineBackend(ecu, clock, clock)
+        val h = connected(backend)
+        assertEquals(16, readReq.size)
+
+        assertEquals(S.STATUS_NOERROR, h.write(SsmRequests.init().toBytes()))
+        assertEquals(0xFF.toByte(), h.read(500).second!!.data[4])
+        assertEquals(38, backend.lastTransmitMs) // 6 bytes at 4800 bps + 5 gaps of 5 ms
+
+        assertEquals(S.STATUS_NOERROR, h.write(readReq)) // the adapter still reports "sent"
+        assertEquals(109, backend.lastTransmitMs) // measured on the car: 109.5 ms
+        val (st, m) = h.read(500)
+        assertEquals(S.ERR_TIMEOUT, st)
+        assertEquals(null, m)
+        assertEquals(1, backend.requestsLostToSlowTransmit)
+        assertEquals(1, ecu.requests.size) // only the init reached the ECU as a request
+    }
+
+    @Test fun `P4_MIN 0 makes the same address read work`() {
+        val backend = VirtualKLineBackend(ecu, clock, clock)
+        val h = connected(backend)
+        assertEquals(S.STATUS_NOERROR, set(h, J2534Config.P4_MIN, 0))
+        assertEquals(S.STATUS_NOERROR, h.write(readReq))
+        assertEquals(34, backend.lastTransmitMs) // measured with P1_MAX=1, P3_MIN=1, P4_MIN=0: 34.1 ms
+        val (st, m) = h.read(500)
+        assertEquals(S.STATUS_NOERROR, st)
+        assertEquals(0xE8.toByte(), m!!.data[4])
+        assertEquals(0, backend.requestsLostToSlowTransmit)
+        assertFalse(J2534Config.P4_MIN in backend.unmodelledConfig)
+    }
+
+    @Test fun `a long request is fine once the bytes are sent without gaps`() {
+        // 20 items = 67 bytes: answered on the car (226 ms in all) although it takes far longer than 16 slow bytes.
+        val backend = VirtualKLineBackend(ecu, clock, clock)
+        val h = connected(backend)
+        set(h, J2534Config.P4_MIN, 0)
+        assertEquals(S.STATUS_NOERROR, h.write(SsmRequests.readAddresses(List(20) { 0x100 + it % 3 }).toBytes()))
+        assertEquals(S.STATUS_NOERROR, h.read(1000).first)
+    }
+
+    @Test fun `the ECU timing model can be switched off and other timing parameters stay unmodelled`() {
+        val backend = VirtualKLineBackend(ecu, clock, clock, lineModel = VirtualKLineBackend.LineModel(ecuMaxIdleInRequestMs = null))
+        val h = connected(backend)
+        assertEquals(S.STATUS_NOERROR, set(h, J2534Config.P3_MIN, 1))
+        assertEquals(1, backend.unmodelledConfig[J2534Config.P3_MIN])
+        assertEquals(S.STATUS_NOERROR, h.write(readReq))
+        assertEquals(109, backend.lastTransmitMs)
+        assertEquals(S.STATUS_NOERROR, h.read(500).first)
+    }
+}
+
 class OpenPortKLineBackendTest {
     private val clock = VirtualClock()
     private val ecu = VirtualSsmEcu()
@@ -197,7 +267,7 @@ class OpenPortKLineBackendTest {
     private val h = Harness(PassThruDevice(BackendFactory { backend }, clock))
     private val readReq = SsmRequests.readAddresses(listOf(0x100, 0x101, 0x102)).toBytes()
 
-    private val allowedLine = Regex("^(ati|atr 16 \\d+|ata \\d+|ato3 4608 4800 0 \\d+|atf3 1 0 1 \\d+|att3 \\d+ 0 \\d+ \\d+|atc3 \\d+)$")
+    private val allowedLine = Regex("^(ati|atr 16 \\d+|ata \\d+|ato3 512 4800 0 \\d+|ats3 (7 1|10 1|12 0|32 0|22 0)|atf3 1 0 1 \\d+|att3 \\d+ 0 \\d+ \\d+|atc3 \\d+)$")
 
     private fun roundTrip() {
         assertEquals(S.STATUS_NOERROR, h.openConnect())
@@ -233,6 +303,62 @@ class OpenPortKLineBackendTest {
         roundTrip()
     }
 
+    // ---- layout and events of the vehicle capture (X270 USBPcap 2026-12-22), synthetic bytes ----
+
+    @Test fun `vehicle capture layout - echo, time records and aro in the middle of the echo`() {
+        configure = { it.vehicleCaptureLayout = true }
+        roundTrip()
+    }
+
+    @Test fun `vehicle capture layout - a 62 byte answer split 32 + 30 is one message`() {
+        configure = { it.vehicleCaptureLayout = true }
+        assertEquals(S.STATUS_NOERROR, h.openConnect())
+        h.passAll()
+        // 19 addresses: a 64-byte request (echo 32 + 32, aro in between) and a 25-byte answer;
+        // 56 addresses: a 62-byte answer (32 + 30 on the car).
+        for ((count, answerSize) in listOf(19 to 25, 56 to 62)) {
+            assertEquals(S.STATUS_NOERROR, h.write(SsmRequests.readAddresses(List(count) { 0x100 + it % 3 }).toBytes()))
+            val (st, m) = h.read(1000)
+            assertEquals(S.STATUS_NOERROR, st)
+            assertEquals(answerSize, m!!.data.size)
+            assertEquals(0xE8.toByte(), m.data[4])
+            assertEquals(0, m.rxStatus) // the adapter's echo records are not delivered as ECU data
+            assertEquals(S.ERR_TIMEOUT, h.read(50).first) // and nothing else follows
+        }
+    }
+
+    @Test fun `adapter that drops off USB does not come back on the old connection, a new open works`() {
+        // Seen near engine start: the adapter disappears for ~0.3 s and returns as a new USB device.
+        assertEquals(S.STATUS_NOERROR, h.openConnect())
+        h.passAll()
+        assertEquals(S.STATUS_NOERROR, h.write(readReq))
+        assertEquals(S.STATUS_NOERROR, h.read(1000).first)
+
+        ios.last().unplug()
+        assertEquals(S.ERR_DEVICE_NOT_CONNECTED, h.write(readReq))
+        clock.advance(300) // the adapter is back on USB, but as a new device
+        assertEquals(S.ERR_DEVICE_NOT_CONNECTED, h.write(readReq)) // the old connection stays dead
+        assertEquals(S.ERR_DEVICE_NOT_CONNECTED, h.read(100).first)
+        val requestsBefore = ecu.requests.size
+
+        assertEquals(S.STATUS_NOERROR, h.dev.passThruClose(h.d))
+        assertEquals(1, ios.size)
+        assertEquals(1, ios[0].closed)
+
+        // Opening again takes a new USB connection (a new backend, as a real re-open would).
+        val backend2 = OpenPortKLineBackend(UsbBulkIoFactory { FakeOpenPortIo(clock, ecu).also { ios += it } }, clock)
+        val h2 = Harness(PassThruDevice(BackendFactory { backend2 }, clock))
+        assertEquals(S.STATUS_NOERROR, h2.openConnect())
+        h2.passAll()
+        assertEquals(S.STATUS_NOERROR, h2.write(readReq))
+        val (st, m) = h2.read(1000)
+        assertEquals(S.STATUS_NOERROR, st)
+        assertEquals(0xE8.toByte(), m!!.data[4])
+        assertEquals(2, ios.size)
+        assertEquals(requestsBefore + 1, ecu.requests.size) // nothing was sent while the link was gone
+        assertEquals(S.STATUS_NOERROR, h2.dev.passThruClose(h2.d))
+    }
+
     @Test fun `pin 16 above 3000 mV refuses the channel and surfaces the reason`() {
         configure = { it.batteryMillivolts = 12_400 }
         assertEquals(S.ERR_FAILED, h.openConnect())
@@ -259,11 +385,59 @@ class OpenPortKLineBackendTest {
         assertTrue(ios.flatMap { it.lines }.none { it.startsWith("ato") })
     }
 
-    @Test fun `timing config is refused honestly`() {
+    private fun setConfig(parameter: Int, value: Int) =
+        h.dev.passThruIoctl(h.ch, J2534Ioctl.SET_CONFIG, arrayOf(SConfig(parameter, value)), null)
+
+    @Test fun `timing config succeeds only for the values the product applied`() {
         assertEquals(S.STATUS_NOERROR, h.openConnect())
-        assertEquals(S.ERR_NOT_SUPPORTED, h.dev.passThruIoctl(h.ch, J2534Ioctl.SET_CONFIG, arrayOf(SConfig(J2534Config.P1_MAX, 2)), null))
-        assertEquals(S.STATUS_NOERROR, h.dev.passThruIoctl(h.ch, J2534Ioctl.SET_CONFIG, arrayOf(SConfig(J2534Config.LOOPBACK, 1)), null))
-        assertTrue(ios.flatMap { it.lines }.none { it.startsWith("ats") })
+        val lines = ios.flatMap { it.lines }
+        // The backend's table is what the product really wrote (and nothing else was configured).
+        assertEquals(listOf("ats3 7 1", "ats3 10 1", "ats3 12 0", "ats3 32 0", "ats3 22 0"), lines.filter { it.startsWith("ats") })
+        for ((parameter, nameAndValue) in OpenPortKLineBackend.PRODUCT_TIMING) {
+            assertTrue("ats3 $parameter ${nameAndValue.second}" in lines)
+            assertEquals(S.STATUS_NOERROR, setConfig(parameter, nameAndValue.second))
+        }
+        // RomRaider's whole list in one call (LOOPBACK is emulated by the device layer).
+        val romRaider = arrayOf(
+            SConfig(J2534Config.P1_MAX, 1), SConfig(J2534Config.P3_MIN, 1), SConfig(J2534Config.P4_MIN, 0),
+            SConfig(J2534Config.LOOPBACK, 1), SConfig(J2534Config.DATA_BITS, 0), SConfig(J2534Config.PARITY, 0),
+        )
+        assertEquals(S.STATUS_NOERROR, h.dev.passThruIoctl(h.ch, J2534Ioctl.SET_CONFIG, romRaider, null))
+
+        // Any other value cannot be applied, and is not stored as if it were.
+        assertEquals(S.ERR_INVALID_IOCTL_VALUE, setConfig(J2534Config.P1_MAX, 2))
+        assertEquals(S.ERR_INVALID_IOCTL_VALUE, setConfig(J2534Config.P4_MIN, 10))
+        assertTrue(backend.lastFailure!!.contains("P4_MIN=10 cannot be applied"), backend.lastFailure)
+        val got = arrayOf(SConfig(J2534Config.P4_MIN))
+        assertEquals(S.STATUS_NOERROR, h.dev.passThruIoctl(h.ch, J2534Ioctl.GET_CONFIG, got, null))
+        assertEquals(0, got[0].value)
+        // Timing parameters the product does not set stay unsupported.
+        assertEquals(S.ERR_NOT_SUPPORTED, setConfig(J2534Config.P3_MAX, 1))
+        // SET_CONFIG never made this backend write to the adapter.
+        assertEquals(lines, ios.flatMap { it.lines })
+    }
+
+    @Test fun `a timing setting the adapter refused is not reported as set`() {
+        configure = { it.refuseSetting[J2534Config.P1_MAX] = S.ERR_NOT_SUPPORTED }
+        assertEquals(S.STATUS_NOERROR, h.openConnect()) // optional setting: the product notes it and goes on
+        assertEquals(S.ERR_FAILED, setConfig(J2534Config.P1_MAX, 1))
+        assertTrue(backend.lastFailure!!.contains("REFUSED"), backend.lastFailure)
+        assertEquals(S.STATUS_NOERROR, setConfig(J2534Config.P4_MIN, 0))
+    }
+
+    @Test fun `without P4_MIN the channel does not open`() {
+        // The product does not read without P4_MIN; neither does this backend.
+        configure = { it.refuseSetting[J2534Config.P4_MIN] = S.ERR_NOT_SUPPORTED }
+        assertTrue(h.openConnect() != S.STATUS_NOERROR)
+        assertTrue(h.dev.passThruGetLastError().contains("open:ats3"), h.dev.passThruGetLastError())
+        assertTrue(ios.flatMap { it.lines }.none { it.startsWith("att") || it.startsWith("atf") })
+
+        ios.clear()
+        val silent = OpenPortKLineBackend(UsbBulkIoFactory { FakeOpenPortIo(clock, ecu).also { it.silentSetting += J2534Config.P4_MIN; ios += it } }, clock)
+        val h2 = Harness(PassThruDevice(BackendFactory { silent }, clock))
+        assertTrue(h2.openConnect() != S.STATUS_NOERROR)
+        assertTrue(ios.flatMap { it.lines }.none { it.startsWith("att") })
+        assertTrue(ecu.requests.isEmpty())
     }
 
     @Test fun `WAIT_P3_MIN_ONLY is refused and nothing is transmitted`() {

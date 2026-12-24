@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 zawa356
 package org.apache.log4j;
 
 import java.util.logging.Level;

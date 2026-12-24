@@ -1,5 +1,6 @@
 package io.github.zawa356.romlogger.sync
 
+import io.github.zawa356.romlogger.core.capability.CapabilitySyncResult
 import io.github.zawa356.romlogger.core.sync.SyncCycleResult
 import io.github.zawa356.romlogger.core.sync.SyncPhase
 import io.github.zawa356.romlogger.core.sync.SyncRunner
@@ -31,5 +32,83 @@ class BackgroundCycleTest {
         assertEquals(listOf(2, 1, 1, 1, 1), listOf(telemetryRuns, status, reconcile, poll, purge))
         now += 31_000; c.runOnce()
         assertEquals(listOf(3, 2, 1, 2, 1), listOf(telemetryRuns, status, reconcile, poll, purge))
+    }
+
+    @Test fun aBacklogIsReportedAndDoesNotPollTheServerMoreOften() {
+        var poll = 0; var display = 0
+        val tel = object : SyncRunner {
+            override val status: StateFlow<SyncStatus> = MutableStateFlow(SyncStatus(SyncPhase.IDLE))
+            override val lastBatchFull = true
+            override fun runOnce() = SyncCycleResult.PROGRESS
+        }
+        val c = BackgroundCycle(tel, clock, statusReport = {}, remoteReconcile = {}, remotePoll = { poll++ }, remoteFast = { true },
+            displayPoll = { display++ })
+        repeat(9) { c.runOnce(); now += 500 } // 4 s of back-to-back batches
+        assertEquals(true, c.lastBatchFull)
+        assertEquals(listOf(3, 3), listOf(poll, display)) // at 0, 2 and 4 s
+    }
+
+    @Test fun anUndeliveredCapabilitySnapshotKeepsTheOneTimeWorkerRetrying() {
+        var result = CapabilitySyncResult.RETRY_LATER
+        var throws = false
+        val c = BackgroundCycle(telemetry, clock, statusReport = {}, remoteReconcile = {}, remotePoll = {},
+            capabilitySync = { if (throws) error("db") else result })
+        assertEquals(SyncCycleResult.BACKING_OFF, c.runOnce())
+        for (r in CapabilitySyncResult.entries - CapabilitySyncResult.RETRY_LATER) {
+            result = r
+            assertEquals("$r", SyncCycleResult.NOTHING_TO_DO, c.runOnce())
+        }
+        throws = true
+        assertEquals(SyncCycleResult.NOTHING_TO_DO, c.runOnce())
+    }
+
+    @Test fun fastRemotePollsEveryTwoSecondsBeforeTelemetry() {
+        val order = mutableListOf<String>()
+        var fast = false
+        val tel = object : SyncRunner {
+            override val status: StateFlow<SyncStatus> = MutableStateFlow(SyncStatus(SyncPhase.IDLE))
+            override fun runOnce(): SyncCycleResult { order += "telemetry"; return SyncCycleResult.PROGRESS }
+        }
+        val c = BackgroundCycle(tel, clock, statusReport = {}, remoteReconcile = { Unit }, remotePoll = { order += "poll"; Unit },
+            remoteFast = { fast })
+        c.runOnce()
+        assertEquals(listOf("telemetry", "poll"), order)
+        order.clear(); now += 2_000; c.runOnce()
+        assertEquals(listOf("telemetry"), order) // slow: 30 s
+        order.clear(); fast = true; now += 100; c.runOnce()
+        assertEquals(listOf("poll", "telemetry"), order) // enabling polls at once, before telemetry
+        order.clear(); now += 2_000; c.runOnce()
+        assertEquals(listOf("poll", "telemetry"), order)
+    }
+
+    @Test fun displayPollRunsLastAndItsFailureDelaysNeitherMeasurementNorTelemetry() {
+        val order = mutableListOf<String>()
+        val tel = object : SyncRunner {
+            override val status: StateFlow<SyncStatus> = MutableStateFlow(SyncStatus(SyncPhase.IDLE))
+            override fun runOnce(): SyncCycleResult { order += "telemetry"; return SyncCycleResult.PROGRESS }
+        }
+        val c = BackgroundCycle(tel, clock, statusReport = {}, remoteReconcile = { Unit }, remotePoll = { order += "poll"; Unit },
+            remoteFast = { true }, displayPoll = { order += "display"; error("display down") })
+        c.runOnce()
+        assertEquals(listOf("poll", "telemetry", "display"), order)
+        order.clear()
+        repeat(3) { now += 2_000; c.runOnce() }
+        assertEquals(3, order.count { it == "poll" })
+        assertEquals(3, order.count { it == "telemetry" })
+        assertEquals(2, order.count { it == "display" }) // own backoff
+    }
+
+    /** S13: with remote changes off, unsent results are still retried soon, and only while there are any. */
+    @Test fun unsentResultsKeepTheCycleRetryingAndPollFast() {
+        var pending = true; var poll = 0
+        val c = BackgroundCycle(telemetry, clock, statusReport = {}, remoteReconcile = { Unit }, remotePoll = { poll++; Unit },
+            remoteResultsPending = { pending })
+        assertEquals(SyncCycleResult.BACKING_OFF, c.runOnce())
+        now += 2_000
+        assertEquals(SyncCycleResult.BACKING_OFF, c.runOnce())
+        assertEquals(2, poll)
+        pending = false; now += 2_000
+        assertEquals(SyncCycleResult.NOTHING_TO_DO, c.runOnce())
+        assertEquals(2, poll)
     }
 }

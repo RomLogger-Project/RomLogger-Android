@@ -16,6 +16,8 @@ data class LoggerDefinition(
     val version: String?,
     val protocols: List<DefinedProtocol>,
     val parameters: List<DefinedParameter>,
+    /** Entries skipped because they could not be read (the rest of the definition stays usable). */
+    val skippedParameters: Int = 0,
 ) {
     private val byKey = parameters.associateBy { it.protocolId to it.id }
 
@@ -68,6 +70,12 @@ data class DefinedParameter(
     /** Parameter IDs referenced via `<depends><ref parameter=.../>`. */
     val dependsOn: List<String>,
     val conversions: List<DefinedConversion>,
+    /**
+     * Optional `ecubyteindex` / `ecubit` attributes: which bit of the SSM init response says
+     * the ECU supports this parameter. Both null when the definition does not say.
+     */
+    val ecuByteIndex: Int? = null,
+    val ecuBit: Int? = null,
 ) {
     val units: List<String> get() = conversions.map { it.units }
     val primaryUnit: String get() = conversions.firstOrNull()?.units ?: ""

@@ -1,5 +1,7 @@
 package io.github.zawa356.romlogger.j2534.obd
 
+import io.github.zawa356.romlogger.j2534.measure.SupportEvidence
+
 /** A decoded mode 01 value. [raw] are the data bytes after `41 <pid>`. */
 class Obd2Value(val pid: Int, val name: String, val value: Double, val unit: String, val raw: ByteArray) {
     override fun toString(): String = "%s = %s %s".format(name, value, unit)
@@ -75,6 +77,20 @@ class Obd2Client @JvmOverloads constructor(
         }
         supportedCache = all
         return Obd2Result.Ok(all)
+    }
+
+    /** The bitmap set of the last successful [supportedPids], or null when none was read yet. */
+    val supportedPidsOrNull: Set<Int>? get() = supportedCache
+
+    /**
+     * What this session knows about the ECU supporting mode 01 [pid]: the bitmap bit when a
+     * bitmap was read ([SupportEvidence.ECU_DECLARED_SUPPORTED] / `ECU_DECLARED_UNSUPPORTED`),
+     * otherwise [SupportEvidence.NO_EVIDENCE]. Silence or a missing client decoder never
+     * counts as "unsupported" here.
+     */
+    fun supportEvidence(pid: Int): SupportEvidence {
+        val known = supportedCache ?: return SupportEvidence.NO_EVIDENCE
+        return if (pid in known) SupportEvidence.ECU_DECLARED_SUPPORTED else SupportEvidence.ECU_DECLARED_UNSUPPORTED
     }
 
     /** Reads one mode 01 PID from [Obd2Pids.ALL]. */

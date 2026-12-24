@@ -8,9 +8,12 @@ import io.github.zawa356.romlogger.core.config.display.WidgetDisplay
 import io.github.zawa356.romlogger.core.config.display.WidgetStateResolver
 import io.github.zawa356.romlogger.core.model.ChannelKind
 import io.github.zawa356.romlogger.core.model.Provenance
+import io.github.zawa356.romlogger.core.remote.MeasurementChip
 import io.github.zawa356.romlogger.core.spool.SpoolStats
 import io.github.zawa356.romlogger.core.sync.SyncPhase
 import io.github.zawa356.romlogger.core.sync.SyncStatus
+import io.github.zawa356.romlogger.core.config.display.Freshness
+import io.github.zawa356.romlogger.vehicle.VehicleUi
 
 data class SourceChip(val channel: ChannelKind, val status: SourceStatus, val detail: String?)
 
@@ -48,6 +51,14 @@ data class MeterUiState(
     val notes: List<String>,
     /** Runtime problems that reduce what is recorded (e.g. no location permission). */
     val cautions: List<String> = emptyList(),
+    /** S5: measurement configuration in effect, last remote request, missing/stale counts. */
+    val measurement: List<MeasurementChip> = emptyList(),
+    /** S6: name of the measurement profile selected on this device (null = unknown). */
+    val profileName: String? = null,
+    /** S6: time since the current run started while logging; null when not logging or unknown. */
+    val runElapsedMs: Long? = null,
+    /** S6: read-only vehicle (ECU) state; null in builds without the vehicle feature (sections hidden). */
+    val vehicle: VehicleUi? = null,
 )
 
 object MeterUiStateBuilder {
@@ -66,6 +77,10 @@ object MeterUiStateBuilder {
         notes: List<String>,
         nowMs: Long,
         cautions: List<String> = emptyList(),
+        measurement: List<MeasurementChip> = emptyList(),
+        profileName: String? = null,
+        runStartedAtMs: Long? = null,
+        vehicle: VehicleUi? = null,
     ): MeterUiState {
         val widgets = WidgetStateResolver.resolveAll(preset, snapshot.latest, nowMs)
         val anySynthetic = widgets.any { it.provenance == Provenance.SYNTHETIC } ||
@@ -98,6 +113,47 @@ object MeterUiStateBuilder {
             usbAttach = usbAttach,
             notes = notes,
             cautions = cautions,
+            measurement = measurement,
+            profileName = profileName,
+            runElapsedMs = runStartedAtMs?.takeIf { snapshot.loggerState == LoggerState.LOGGING && snapshot.runId != null }
+                ?.let { (nowMs - it).coerceAtLeast(0) },
+            vehicle = vehicle,
         )
     }
+}
+
+/** Channel of a standard parameter ID (`ecu.*`, `gnss.*`, `imu.*`); null for others. */
+internal fun channelOf(parameterId: String): ChannelKind? = when (parameterId.substringBefore('.')) {
+    "ecu" -> ChannelKind.ECU
+    "gnss" -> ChannelKind.GNSS
+    "imu" -> ChannelKind.IMU
+    else -> null
+}
+
+/**
+ * S6: why a widget has no value, shown next to "未取得" (never a zero). Null when the value is
+ * present, or when nothing is known yet besides "not received" (e.g. before the first sample).
+ * "欠測" = the source of that channel is not delivering (unsupported, no permission, error).
+ */
+internal fun missingReason(d: WidgetDisplay, sources: List<SourceChip>, loggerState: LoggerState): String? {
+    if (d.freshness != Freshness.NOT_RECEIVED) return null
+    val ch = channelOf(d.parameterId) ?: return null
+    val st = sources.firstOrNull { it.channel == ch }?.status ?: return null
+    return when (st) {
+        SourceStatus.UNSUPPORTED, SourceStatus.UNAVAILABLE, SourceStatus.PERMISSION_DENIED, SourceStatus.ERROR ->
+            "欠測: ${channelLabel(ch)}${sourceLabel(st)}"
+        SourceStatus.CONNECTING -> "${channelLabel(ch)}接続待ち"
+        SourceStatus.RUNNING -> if (loggerState == LoggerState.LOGGING) "この項目は未受信" else null
+        SourceStatus.IDLE -> null
+    }
+}
+
+/** "12:34" or "1:02:03" (run elapsed time). */
+internal fun elapsedText(ms: Long): String {
+    val t = ms.coerceAtLeast(0) / 1000
+    val h = t / 3600
+    val m = (t % 3600) / 60
+    val sec = t % 60
+    return if (h > 0) String.format(java.util.Locale.ROOT, "%d:%02d:%02d", h, m, sec)
+    else String.format(java.util.Locale.ROOT, "%02d:%02d", m, sec)
 }

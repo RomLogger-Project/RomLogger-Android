@@ -10,6 +10,9 @@ import io.github.zawa356.romlogger.core.model.MissingValue
 import io.github.zawa356.romlogger.core.model.Provenance
 import io.github.zawa356.romlogger.core.util.Clock
 import io.github.zawa356.romlogger.core.util.SystemClock
+import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortException
+import io.github.zawa356.romlogger.core.vehicle.ssm.SsmError
+import io.github.zawa356.romlogger.core.vehicle.ssm.SsmInitResponse
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmOutcome
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmTimeouts
 import kotlinx.coroutines.CancellationException
@@ -35,9 +38,17 @@ data class SsmEcuSourceConfig(
     val maxConsecutiveFailedCycles: Int = 5,
     val reconnectDelayMs: Long = 2_000,
     val maxTargetHz: Double = 20.0,
+    /**
+     * S6: optional growing back-off. Empty (default) = always [reconnectDelayMs]. Otherwise the
+     * n-th consecutive reconnect (1-based, reset once an ECU init succeeds again) waits
+     * `reconnectDelaysMs[min(n, size) - 1]`. How many reconnects are allowed is decided by the
+     * transport factory (it refuses with [VehicleSafetyRefusedException] when the budget is spent).
+     */
+    val reconnectDelaysMs: List<Long> = emptyList(),
 ) {
     init {
-        require(initAttempts >= 1 && maxConsecutiveFailedCycles >= 1 && reconnectDelayMs >= 0 && maxTargetHz > 0) {
+        require(initAttempts >= 1 && maxConsecutiveFailedCycles >= 1 && reconnectDelayMs >= 0 && maxTargetHz > 0 &&
+            reconnectDelaysMs.all { it >= 0 }) {
             "invalid SsmEcuSourceConfig"
         }
     }
@@ -63,20 +74,34 @@ class SsmEcuSource(
      * adapter (see adapter/VehicleAdapterRegistry), never for a USB transport.
      */
     override val provenance: Provenance = Provenance.MEASURED,
+    /**
+     * S6: ECU-specific items are known only after the ECU init (ROM ID selects their addresses,
+     * capability bits their support). When set, the addresses to poll are recomputed from this
+     * function's result after every successful init, for the requested IDs only; [catalog] is
+     * then just the pre-init view. Null (default) = [catalog] as is (unchanged behaviour).
+     */
+    private val rebindAfterInit: ((SsmInitResponse) -> Map<String, SsmParameterAddress>)? = null,
+    /** S10: wait before the next reconnect, decided by the owner of the reconnect budget; null = [config]. */
+    private val reconnectDelay: (() -> Long)? = null,
 ) : AcquisitionSource {
     override val channel: ChannelKind = ChannelKind.ECU
 
     private val _state = MutableStateFlow(SourceState(SourceStatus.IDLE))
     override val state: StateFlow<SourceState> = _state.asStateFlow()
 
+    /** How the last open link failed (kept after [stop] and across reconnects), for diagnosis. */
+    @Volatile var lastFailure: EcuLinkFailure? = null
+        private set
+
     private var job: Job? = null
 
     @Synchronized
     override fun start(request: AcquisitionRequest, sink: ObservationSink) {
         if (job?.isActive == true) return
-        val defined = request.parameterIds.distinct().mapNotNull { catalog[it] }
-        val undefined = request.parameterIds.distinct().filter { it !in catalog }
-        if (defined.isEmpty()) {
+        val requested = request.parameterIds.distinct()
+        val defined = requested.mapNotNull { catalog[it] }
+        val undefined = requested.filter { it !in catalog }
+        if (defined.isEmpty() && rebindAfterInit == null) {
             _state.value = SourceState(SourceStatus.ERROR, "none of the requested parameters has an SSM address definition")
             return
         }
@@ -88,7 +113,7 @@ class SsmEcuSource(
         val hz = request.targetHz.takeIf { it.isFinite() && it > 0 }?.coerceAtMost(config.maxTargetHz) ?: 1.0
         val periodMs = (1000.0 / hz).toLong().coerceAtLeast(1)
         _state.value = SourceState(SourceStatus.CONNECTING)
-        job = scope.launch { runLoop(defined, undefined, periodMs, sink) }
+        job = scope.launch { runLoop(requested, defined, undefined, periodMs, sink) }
     }
 
     @Synchronized
@@ -99,39 +124,93 @@ class SsmEcuSource(
     }
 
     private suspend fun CoroutineScope.runLoop(
-        defined: List<SsmParameterAddress>,
-        undefined: List<String>,
+        requested: List<String>,
+        initialDefined: List<SsmParameterAddress>,
+        initialUndefined: List<String>,
         periodMs: Long,
         sink: ObservationSink,
     ) {
-        val undefinedMissing = undefined.map { MissingValue(it, SsmMissingReasons.NOT_DEFINED) }
+        var defined = initialDefined
+        var undefinedMissing = initialUndefined.map { MissingValue(it, SsmMissingReasons.NOT_DEFINED) }
+        /** Consecutive reconnects since the link last read (for [SsmEcuSourceConfig.reconnectDelaysMs]). */
+        var reconnects = 0
+        /** The latest failure that was not a refusal: a spent reconnect budget must not hide it. */
+        var lastProblem: String? = null
+        suspend fun backoff() {
+            reconnects++
+            val d = config.reconnectDelaysMs
+            if (reconnectDelay != null) delay(reconnectDelay.invoke())
+            else delay(if (d.isEmpty()) config.reconnectDelayMs else d[minOf(reconnects, d.size) - 1])
+        }
         while (isActive) {
             _state.value = SourceState(SourceStatus.CONNECTING)
             val transport = try {
                 transportFactory.open()
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: VehicleSafetyRefusedException) {
+                // Closed live gate / vehicle voltage / unknown safety state: stop, never retry.
+                _state.value = SourceState(SourceStatus.ERROR,
+                    "vehicle link refused for safety: ${e.message}" + (lastProblem?.let { "; last: $it" } ?: ""))
+                return
             } catch (e: Exception) {
-                _state.value = SourceState(SourceStatus.UNAVAILABLE, "vehicle interface not available: ${e.javaClass.simpleName}")
-                delay(config.reconnectDelayMs)
+                // An OpenPortException names the adapter command only (no ECU data); others may hold device paths.
+                val why = e.javaClass.simpleName + if (e is OpenPortException) " (${e.message})" else ""
+                lastProblem = "vehicle interface not available: $why"
+                _state.value = SourceState(SourceStatus.UNAVAILABLE, lastProblem)
+                backoff()
                 continue
             }
+            if (!isActive) {
+                // S6 review P1-2: stopped while the (blocking) open was in progress: close at once.
+                try { transport.close() } catch (_: Exception) {}
+                return
+            }
+            var finalStop = false
             try {
                 val reader = SsmReader(transport, clock, config.timeouts, config.maxParameters)
-                val plan = reader.plan(defined)
-                var initError: String? = null
+                fun problem(phase: EcuLinkFailure.Phase, what: String, error: SsmError?): String {
+                    val facts = transport.linkFacts()
+                    lastFailure = EcuLinkFailure(phase, error?.kind, error?.partialBytes, facts)
+                    val why = error?.let { "${it.kind}: ${it.detail}" } ?: "unknown"
+                    return "$what ($why${facts?.let { "; ${it.summary()}" } ?: ""})".also { lastProblem = it }
+                }
+                var initError: SsmError? = null
+                var initResponse: SsmInitResponse? = null
                 for (attempt in 1..config.initAttempts) {
                     when (val r = reader.init()) {
-                        is SsmOutcome.Ok -> { initError = null; break }
-                        is SsmOutcome.Failed -> initError = "${r.error.kind}: ${r.error.detail}"
+                        is SsmOutcome.Ok -> { initError = null; initResponse = r.value; break }
+                        is SsmOutcome.Failed -> initError = r.error
                     }
                 }
                 if (initError != null) {
-                    _state.value = SourceState(SourceStatus.ERROR, "ECU init failed ($initError)")
-                    delay(config.reconnectDelayMs)
+                    _state.value = SourceState(SourceStatus.ERROR, problem(EcuLinkFailure.Phase.INIT, INIT_FAILED, initError))
                     continue
                 }
+                val rebind = rebindAfterInit
+                if (rebind != null && initResponse != null) {
+                    val map = try {
+                        rebind(initResponse)
+                    } catch (e: VehicleSafetyRefusedException) {
+                        // S6: the post-init binding is over a limit (e.g. K-Line capacity with the
+                        // ECU-specific items included): stop with the reason, never poll a clamped plan.
+                        _state.value = SourceState(SourceStatus.ERROR, "ECU plan refused after init: ${e.message}")
+                        finalStop = true
+                        return
+                    }
+                    defined = requested.mapNotNull { map[it] }
+                    undefinedMissing = requested.filter { it !in map }.map { MissingValue(it, SsmMissingReasons.NOT_DEFINED) }
+                    if (defined.isEmpty() || defined.size > config.maxParameters) {
+                        _state.value = SourceState(SourceStatus.ERROR,
+                            if (defined.isEmpty()) "none of the requested parameters is readable for this ECU"
+                            else "too many ECU parameters: ${defined.size} > ${config.maxParameters} (K-Line bandwidth guard)")
+                        finalStop = true
+                        return
+                    }
+                }
+                val plan = reader.plan(defined)
                 _state.value = SourceState(SourceStatus.RUNNING)
+                reconnects = 0
                 var failedCycles = 0
                 while (isActive) {
                     val t0 = clock.nowMs()
@@ -141,9 +220,8 @@ class SsmEcuSource(
                     if (result.allFailed) {
                         failedCycles++
                         if (failedCycles >= config.maxConsecutiveFailedCycles) {
-                            val last = result.errors.lastOrNull()
                             _state.value = SourceState(SourceStatus.ERROR,
-                                "ECU stopped responding (${last?.kind ?: "unknown"}); reconnecting")
+                                problem(EcuLinkFailure.Phase.POLL, STOPPED_RESPONDING, result.errors.lastOrNull()) + "; reconnecting")
                             break
                         }
                     } else {
@@ -152,15 +230,26 @@ class SsmEcuSource(
                     val elapsed = clock.nowMs() - t0
                     delay((periodMs - elapsed).coerceIn(1, periodMs))
                 }
-                if (isActive) delay(config.reconnectDelayMs)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.value = SourceState(SourceStatus.ERROR, "ECU polling failed: ${e.javaClass.simpleName}")
-                delay(config.reconnectDelayMs)
+                lastProblem = "$POLLING_FAILED: ${e.javaClass.simpleName}"
+                _state.value = SourceState(SourceStatus.ERROR, lastProblem)
             } finally {
+                // Close (adapter cleanup + USB) before backing off, never hold a failed link open.
                 try { transport.close() } catch (_: Exception) {}
+                if (isActive && !finalStop) backoff()
             }
         }
+    }
+
+    companion object {
+        private const val INIT_FAILED = "ECU init failed"
+        private const val STOPPED_RESPONDING = "ECU stopped responding"
+        private const val POLLING_FAILED = "ECU polling failed"
+
+        /** S10: true for an ERROR this source does not leave by itself (refusals); false while it will reconnect. */
+        fun isFinal(state: SourceState): Boolean = state.status == SourceStatus.ERROR &&
+            listOf(INIT_FAILED, STOPPED_RESPONDING, POLLING_FAILED).none { state.detail.orEmpty().startsWith(it) }
     }
 }

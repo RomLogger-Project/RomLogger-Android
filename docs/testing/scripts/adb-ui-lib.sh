@@ -1,0 +1,156 @@
+# shellcheck shell=bash
+# S4-A4: UI helpers for adb-lifecycle.sh (sourced). Same approach as adb-smoke.sh
+# (uiautomator dump + input tap, no instrumentation). adb-smoke.sh keeps its own copy so the
+# #39 fix there is not disturbed. Requires: OUT, PKG, ACT, RESULTS.
+
+record() { printf '%s\t%s\t%s\n' "$1" "$2" "${3:-}" | tee -a "$RESULTS"; }
+sh_adb() { adb shell "$@" 2>/dev/null | tr -d '\r'; }
+
+dump_ui() { # -> $OUT/ui-last.xml
+  adb shell uiautomator dump /sdcard/rl-ui.xml >/dev/null 2>&1 || return 1
+  adb pull /sdcard/rl-ui.xml "$OUT/ui-last.xml" >/dev/null 2>&1 || return 1
+  adb shell rm -f /sdcard/rl-ui.xml >/dev/null 2>&1
+}
+
+# find_node <mode> <text>: mode = exact|prefix|regex. Prints "x y" of the node center.
+find_node() {
+  python3 - "$OUT/ui-last.xml" "$1" "$2" <<'PY'
+import re, sys, xml.etree.ElementTree as ET
+path, mode, want = sys.argv[1:4]
+try:
+    root = ET.parse(path).getroot()
+except Exception:
+    sys.exit(1)
+for n in root.iter("node"):
+    for t in (n.get("text") or "", n.get("content-desc") or ""):
+        if not t:
+            continue
+        ok = (mode == "exact" and t == want) or (mode == "prefix" and t.startswith(want)) \
+             or (mode == "regex" and re.search(want, t))
+        if ok:
+            m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.get("bounds", ""))
+            if m:
+                x1, y1, x2, y2 = map(int, m.groups())
+                print((x1 + x2) // 2, (y1 + y2) // 2)
+                sys.exit(0)
+sys.exit(1)
+PY
+}
+
+# find_switch <label>: the checkable node on the same row as the label text.
+# Prints "x y checked" (checked = true|false).
+find_switch() {
+  python3 - "$OUT/ui-last.xml" "$1" <<'PY'
+import re, sys, xml.etree.ElementTree as ET
+path, label = sys.argv[1:3]
+try:
+    nodes = list(ET.parse(path).getroot().iter("node"))
+except Exception:
+    sys.exit(1)
+def box(n):
+    m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.get("bounds", ""))
+    return tuple(map(int, m.groups())) if m else None
+lab = next((box(n) for n in nodes if (n.get("text") or "") == label and box(n)), None)
+if not lab:
+    sys.exit(1)
+cy = (lab[1] + lab[3]) // 2
+for n in nodes:
+    b = box(n)
+    if n.get("checkable") == "true" and b and b[1] <= cy <= b[3] and b[0] >= lab[0]:
+        print((b[0] + b[2]) // 2, (b[1] + b[3]) // 2, n.get("checked"))
+        sys.exit(0)
+sys.exit(1)
+PY
+}
+
+wait_for() { # wait_for <mode> <text> <timeout_s>: prints center when found
+  local end=$((SECONDS + $3)) pos
+  while [ $SECONDS -lt $end ]; do
+    if dump_ui && pos=$(find_node "$1" "$2"); then echo "$pos"; return 0; fi
+    sleep 1
+  done
+  return 1
+}
+
+tap_text() { # tap_text <mode> <text> <timeout>
+  local pos
+  pos=$(wait_for "$1" "$2" "$3") || return 1
+  adb shell input tap $pos
+}
+
+screen_box() { # prints "w h" of the current window from the last dump
+  python3 - "$OUT/ui-last.xml" <<'PY'
+import re, sys, xml.etree.ElementTree as ET
+try:
+    n = next(ET.parse(sys.argv[1]).getroot().iter("node"))
+    x1, y1, x2, y2 = map(int, re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.get("bounds")).groups())
+    print(x2, y2)
+except Exception:
+    print(1280, 720)
+PY
+}
+
+swipe() { # swipe up|down (content direction: up = scroll towards the end)
+  local wh w h
+  dump_ui >/dev/null 2>&1; wh=$(screen_box); w=${wh% *}; h=${wh#* }
+  if [ "$1" = up ]; then adb shell input swipe $((w / 2)) $((h * 4 / 5)) $((w / 2)) $((h / 4)) 300
+  else adb shell input swipe $((w / 2)) $((h / 4)) $((w / 2)) $((h * 4 / 5)) 300; fi
+  sleep 1
+}
+
+# scroll_find <mode> <text> [max_swipes]: scroll the settings column until the text is on screen.
+scroll_find() {
+  local i pos
+  for i in $(seq 0 "${3:-10}"); do
+    if dump_ui && pos=$(find_node "$1" "$2"); then echo "$pos"; return 0; fi
+    swipe up
+  done
+  return 1
+}
+scroll_top() { local i; for i in 1 2 3 4 5 6 7 8; do swipe down; done; }
+
+screenshot() {
+  SHOT=$((SHOT + 1))
+  adb exec-out screencap -p > "$OUT/$(printf '%02d' $SHOT)-$1.png" 2>/dev/null || true
+}
+
+app_pid() { sh_adb pidof "$PKG"; }
+service_running() { sh_adb dumpsys activity services "$PKG" | grep -q "MeasurementService"; }
+crash_count() { adb logcat -d -b crash 2>/dev/null | tr -d '\r' | grep -c "Process: $PKG" || true; }
+
+# wait_meter <timeout_s>: 0 when the meter is shown; denies first-launch permission prompts
+# (same handling as adb-smoke.sh, #39).
+wait_meter() {
+  local end=$((SECONDS + $1)) pos
+  while [ $SECONDS -lt $end ]; do
+    if dump_ui; then
+      find_node exact "設定" >/dev/null && return 0
+      if pos=$(find_node regex "^Don.t allow$"); then
+        adb shell input tap $pos
+      elif grep -q 'package="com[.a-z]*android.permissioncontroller"' "$OUT/ui-last.xml"; then
+        adb shell input keyevent KEYCODE_BACK
+        sleep 1
+      fi
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+launch() { adb shell am start -W -n "$ACT" >/dev/null 2>&1; wait_meter "${1:-30}"; }
+
+# start_logging / stop_logging: from the meter (or settings top) through the settings screen.
+# S6: the settings 記録 section keeps 記録開始/記録停止/「状態: …」 so the same path drives the
+# baseline (pre-S6) and the candidate; the S6 meter start/stop button is covered by adb-smoke.sh.
+start_logging() {
+  tap_text exact "設定" 10 || return 1
+  tap_text exact "記録開始" 10 || return 1
+  wait_for exact "状態: 記録中" 20 >/dev/null || return 1
+  tap_text prefix "← メーター" 10 >/dev/null || adb shell input keyevent KEYCODE_BACK
+}
+stop_logging() {
+  tap_text exact "設定" 10 || return 1
+  tap_text exact "記録停止" 10 || return 1
+  wait_for exact "状態: 停止" 20 >/dev/null || return 1
+  tap_text prefix "← メーター" 10 >/dev/null || adb shell input keyevent KEYCODE_BACK
+}

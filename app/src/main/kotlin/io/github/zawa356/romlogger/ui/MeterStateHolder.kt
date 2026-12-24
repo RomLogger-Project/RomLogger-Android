@@ -2,6 +2,7 @@ package io.github.zawa356.romlogger.ui
 
 import io.github.zawa356.romlogger.core.acquisition.SessionSnapshot
 import io.github.zawa356.romlogger.core.config.display.DisplayPreset
+import io.github.zawa356.romlogger.core.remote.MeasurementChip
 import io.github.zawa356.romlogger.core.spool.SpoolStats
 import io.github.zawa356.romlogger.core.sync.SyncStatus
 import kotlinx.coroutines.CoroutineDispatcher
@@ -11,10 +12,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 
 /**
  * Samples the input flows at a fixed period (default 100 ms = at most 10 recompositions
@@ -37,17 +40,28 @@ class MeterStateHolder(
     private val usbAttach: StateFlow<String?> = MutableStateFlow(null),
     private val notes: StateFlow<List<String>> = MutableStateFlow(emptyList()),
     private val cautions: StateFlow<List<String>> = MutableStateFlow(emptyList()),
+    private val measurement: StateFlow<List<MeasurementChip>?> = MutableStateFlow(emptyList()),
+    /** S6: selected measurement profile name. */
+    private val profileName: StateFlow<String?> = MutableStateFlow(null),
+    /** S6: start time (epoch ms) of the current run, null when unknown. */
+    private val runStartedAtMs: StateFlow<Long?> = MutableStateFlow(null),
+    /** S6: vehicle feature state; stays null in builds without it. */
+    private val vehicle: StateFlow<io.github.zawa356.romlogger.vehicle.VehicleUi?> = MutableStateFlow(null),
     private val clock: () -> Long = System::currentTimeMillis,
     periodMs: Long = DEFAULT_PERIOD_MS,
 ) {
     private fun current(): MeterUiState = MeterUiStateBuilder.build(
         snapshot.value, spoolStats.value, syncStatus.value, preset.value, usbAttach.value, notes.value, clock(),
-        cautions.value,
+        cautions.value, measurement.value ?: emptyList(),
+        profileName = profileName.value, runStartedAtMs = runStartedAtMs.value, vehicle = vehicle.value,
     )
 
-    val uiState: StateFlow<MeterUiState> = flow {
+    val uiState: StateFlow<MeterUiState> = channelFlow {
+        // The polled inputs run only while something collects them; reading `.value` alone would leave
+        // them at their initial value for ever. Collected here, so they run exactly while the meter is shown.
+        for (input in listOf(spoolStats, measurement, profileName, runStartedAtMs)) launch { input.collect { } }
         while (true) {
-            emit(current())
+            send(current())
             delay(periodMs)
         }
     }.distinctUntilChanged()

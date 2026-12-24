@@ -1,0 +1,52 @@
+{
+  "status": "offered",
+  "display": {
+    "display_request_id": "00000000-0000-4000-8000-000000000002",
+    "device_id": "00000000-0000-4000-8000-00000000d001",
+    "vehicle_id": "00000000-0000-4000-8000-00000000c001",
+    "source": "custom",
+    "after_plan_revision_id": null,
+    "issued_at": "2026-12-22T00:00:00+00:00",
+    "expires_at": "2026-12-22T01:00:00+00:00",
+    "content_hash": "65525dff19e67657842bbd4010135f37dae8e89d9720fb2afa3f015a91087339",
+    "preset": {
+      "schemaVersion": 1,
+      "presetId": "custom",
+      "version": 1,
+      "name": "過給圧の確認",
+      "widgets": [
+        {
+          "parameterId": "ecu.boost",
+          "label": "BOOST",
+          "unit": "kPa",
+          "style": "DIGITAL",
+          "min": -100,
+          "max": 150,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "ecu.engine_speed",
+          "label": "RPM",
+          "unit": "rpm",
+          "style": "DIGITAL",
+          "min": 0,
+          "max": 8000,
+          "decimals": 0,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "gnss.speed",
+          "label": "GNSS速度",
+          "unit": "km/h",
+          "style": "DIGITAL",
+          "min": 0,
+          "max": 260,
+          "decimals": 0,
+          "staleAfterMs": 3000,
+          "scale": 3.6
+        }
+      ]
+    }
+  }
+}

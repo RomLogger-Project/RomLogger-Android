@@ -1,5 +1,7 @@
 package io.github.zawa356.romlogger.sync
 
+import io.github.zawa356.romlogger.core.capability.CapabilitySyncResult
+import io.github.zawa356.romlogger.core.remote.RemotePollScheduler
 import io.github.zawa356.romlogger.core.sync.SyncCycleResult
 import io.github.zawa356.romlogger.core.sync.SyncRunner
 import io.github.zawa356.romlogger.core.sync.SyncStatus
@@ -15,39 +17,68 @@ class BackgroundCycle(
     private val telemetry: SyncRunner,
     private val clock: Clock,
     private val statusReport: () -> Unit,
-    private val remoteReconcile: () -> Unit,
-    private val remotePoll: () -> Unit,
+    private val remoteReconcile: () -> Any?,
+    private val remotePoll: () -> Any?,
     /** Deletes only ACKED records past retention / over the byte cap (never PENDING). */
     private val purgeAcked: () -> Unit = {},
     private val purgeIntervalMs: Long = 3_600_000,
     private val statusIntervalMs: Long = 10_000,
-    private val remoteIntervalMs: Long = 30_000,
+    private val remoteIntervalMs: Long = RemotePollScheduler.DEFAULT_SLOW_MS,
+    /**
+     * S5 addendum: true while recording with remote measurement changes enabled. Then claim is
+     * polled every 2 s (SyncPacing of the service loop) and BEFORE telemetry, so an upload
+     * backlog cannot delay an approved plan; failures back off (RemotePollScheduler).
+     */
+    private val remoteFast: () -> Boolean = { false },
+    /** S13: unsent remote results exist; they are polled at the fast pace (with the same back-off). */
+    private val remoteResultsPending: () -> Boolean = { false },
+    private val remoteScheduler: RemotePollScheduler = RemotePollScheduler(slowMs = remoteIntervalMs),
+    /** S11: sends the capability snapshot when it changed; owns its backoff. Last, so it delays nothing else of the cycle. */
+    private val capabilitySync: () -> CapabilitySyncResult = { CapabilitySyncResult.NOTHING },
+    /**
+     * S12: display delivery, same cadence as the measurement claim but its own backoff and always
+     * last, so it can delay neither a measurement change nor telemetry.
+     */
+    private val displayPoll: () -> Any? = { },
+    private val displayScheduler: RemotePollScheduler = RemotePollScheduler(slowMs = remoteIntervalMs),
 ) : SyncRunner {
     override val status: StateFlow<SyncStatus> get() = telemetry.status
+    override val lastBatchFull: Boolean get() = telemetry.lastBatchFull
 
     private var lastStatusMs = Long.MIN_VALUE / 2
-    private var lastRemoteMs = Long.MIN_VALUE / 2
     private var lastPurgeMs = Long.MIN_VALUE / 2
     private var reconciled = false
 
     override fun runOnce(): SyncCycleResult {
+        val fast = runCatching(remoteFast).getOrDefault(false)
+        if (fast) remoteStep(fast)
         val result = telemetry.runOnce()
         val now = clock.nowMs()
         if (now - lastStatusMs >= statusIntervalMs) {
             lastStatusMs = now
             runCatching { statusReport() }
         }
-        if (now - lastRemoteMs >= remoteIntervalMs) {
-            lastRemoteMs = now
-            runCatching {
-                if (!reconciled) { remoteReconcile(); reconciled = true }
-                remotePoll()
-            }
-        }
+        if (!fast) remoteStep(fast)
+        val displayNow = clock.nowMs()
+        if (displayScheduler.due(displayNow, fast)) displayScheduler.onPolled(displayNow, runCatching(displayPoll).getOrNull())
         if (now - lastPurgeMs >= purgeIntervalMs) {
             lastPurgeMs = now
             runCatching { purgeAcked() }
         }
-        return result
+        val capability = runCatching(capabilitySync).getOrDefault(CapabilitySyncResult.NOTHING)
+        val retry = capability == CapabilitySyncResult.RETRY_LATER || resultsPending()
+        return if (result == SyncCycleResult.NOTHING_TO_DO && retry) SyncCycleResult.BACKING_OFF else result
+    }
+
+    private fun resultsPending() = runCatching(remoteResultsPending).getOrDefault(false)
+
+    private fun remoteStep(fast: Boolean) {
+        val now = clock.nowMs()
+        if (!remoteScheduler.due(now, fast || resultsPending())) return
+        val outcome = runCatching {
+            if (!reconciled) { remoteReconcile(); reconciled = true }
+            remotePoll()
+        }.getOrNull()
+        remoteScheduler.onPolled(now, outcome)
     }
 }

@@ -39,6 +39,7 @@ class RemoteCommandProcessorTest {
         mockPlanEnabled: Boolean = false,
         planValid: Boolean = true,
         suspendHandler: ((RemoteFlags) -> CommandHandler)? = null,
+        remoteEnabled: Boolean = true,
     ): Node {
         val d = JdbcSqlDriver(dbFile.absolutePath).also { drivers += it }
         val journal = CommandJournal(d, clock)
@@ -55,7 +56,8 @@ class RemoteCommandProcessorTest {
         )
         val gate = DefaultLocalSafetyGate({ paused }, { loggingStopped }, { flags.aiChangesSuspended })
         val p = RemoteCommandProcessor(server, journal, { settings }, clock, UuidGenerator, handlers, gate,
-            { LocalRemoteState(currentRunId = uuid0, observedProfileRevisionId = profile) })
+            { LocalRemoteState(currentRunId = uuid0, observedProfileRevisionId = profile) },
+            enabled = { remoteEnabled })
         return Node(journal, flags, p)
     }
 
@@ -215,6 +217,30 @@ class RemoteCommandProcessorTest {
         assertTrue(server.reconciles.last().localExecutionRecords.isEmpty())
         assertEquals(PollOutcome.Duplicate(l.commandId, CommandState.UNKNOWN), out)
         assertEquals(0, applyCount)
+    }
+
+    /**
+     * S8-C (#66): after a process restart the owner session is gone, so remote traffic is off. The
+     * interrupted command must still stop looking like work in progress on the device, without sending.
+     */
+    @Test fun restartWithRemoteTrafficOffMarksTheInterruptedCommandUnknownAndSendsOnlyThatResult() {
+        val crashing = start(suspendHandler = { _ ->
+            object : CommandHandler {
+                override fun apply(lease: WireCommandLease): HandlerResult = throw Crash()
+                override fun verify(lease: WireCommandLease) = HandlerResult.Ok
+            }
+        })
+        val l = lease()
+        server.queue.addLast(l)
+        runCatching { crashing.p.pollOnce() }.also { assertIs<Crash>(it.exceptionOrNull()) }
+        val before = server.claims.size to server.reconciles.size
+        val after = start(remoteEnabled = false)
+        assertIs<PollOutcome.NotConfigured>(after.p.pollOnce())
+        assertEquals(CommandState.UNKNOWN, after.journal.get(l.commandId)!!.state)
+        // S13: the result of the earlier command is still delivered, nothing new is asked for.
+        assertEquals(before, server.claims.size to server.reconciles.size)
+        assertEquals(0, applyCount)
+        assertEquals("unknown", server.statesFor(l.commandId).last())
     }
 
     private class Crash : Error()

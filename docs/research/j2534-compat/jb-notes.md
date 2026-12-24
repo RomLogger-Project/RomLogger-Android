@@ -41,7 +41,7 @@
 - `VirtualCanBackend` は `TransmitPolicyProvider` として既定で `Obd2ReadOnlyPolicy` を提示する（CAN/ISO15765 とも）。任意フレームを送る合成試験だけ `Options(permissiveTransmitTestOnly = true)`。
 - ISO9141 の受信は規格上 P1_MAX のバイト間隔で区切るが、本実装は SSM フレーム構造で区切る（バイトの到着単位が仮想/USB で任意のため）。チェックサム不正・ゴミは捨てて数えるだけ。そのため製品 `SsmReader` では BAD_RESPONSE（checksum）になるケースが、J2534 経路では NO_RESPONSE になる（既知の差）。
 - 未知フィルタ種別は ERR_FAILED、ISO15765 以外の FLOW_CONTROL は ERR_NOT_SUPPORTED、PASS/BLOCK に渡された flowControl は無視。
-- OpenPort backend はタイミング設定（P1/P3/P4 等）を ERR_NOT_SUPPORTED で拒否する。製品 transport は `ats` を送らず、値を保存だけすると成功の偽装になるため。`SsmOverJ2534` はこれを notes に記録して継続する。RomRaider のように SET_CONFIG 失敗で中断するクライアントはこの経路で止まる（J-C への申し送り）。
+- OpenPort backend はタイミング設定（P1/P3/P4 等）を ERR_NOT_SUPPORTED で拒否する。製品 transport は `ats` を送らず、値を保存だけすると成功の偽装になるため。`SsmOverJ2534` はこれを notes に記録して継続する。RomRaider のように SET_CONFIG 失敗で中断するクライアントはこの経路で止まる（J-C への申し送り）。**2026-12-22 改訂: 製品 transport が `ats3` を送るようになったため（PR #83）、製品の値と一致しアダプターが受理した P1_MAX / P3_MIN / P4_MIN は成功にする。`compat-matrix.md` §6.4。**
 - OpenPort backend の Disconnect はセッションごと閉じる（`atc3`→`ata`→USB close）。製品セッションがチャネル単独解放を公開していないため。再 Connect は新しいセッションで identify からやり直す。
 - ~~`SsmOverJ2534` は交換ごとの CLEAR_RX_BUFFER が失敗しても継続し、状態ごとに1回 notes に記録する（古い応答はデコーダと期待長で弾く）。~~ **2026-12-21 PR #52 レビュー P1-2 で変更**: `parseRead` が見るのは opcode・方向・長さだけなので、同じ幅で別アドレスの要求に対する遅れた応答は内容で見分けられない。これを前提に fail closed にした。
   - 同期不確実（`syncUncertain`）にする事象: CLEAR_RX_BUFFER 失敗、無応答（タイムアウト・書込み/受信失敗）、検証失敗（想定外 opcode・長さ不一致）、応答の後の余分なフレーム／バイト。

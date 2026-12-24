@@ -7,6 +7,7 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
 import io.github.zawa356.romlogger.core.config.BoundToken
+import io.github.zawa356.romlogger.core.config.StorageWriteException
 import io.github.zawa356.romlogger.core.config.TokenStore
 import java.security.GeneralSecurityException
 import java.security.KeyStore
@@ -65,13 +66,12 @@ class AndroidKeystoreCipher(private val alias: String = DEFAULT_ALIAS) : SecretC
  * entry (e.g. key invalidated after a device reset) is removed and treated as absent,
  * so the user has to re-provision the token.
  */
-class KeystoreTokenStore(
-    context: Context,
-    private val cipher: SecretCipher = AndroidKeystoreCipher(),
-    prefsName: String = PREFS_NAME,
+class KeystoreTokenStore internal constructor(
+    private val prefs: SharedPreferences,
+    private val cipher: SecretCipher,
 ) : TokenStore {
-    private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+    constructor(context: Context, cipher: SecretCipher = AndroidKeystoreCipher(), prefsName: String = PREFS_NAME) :
+        this(context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE), cipher)
 
     @Synchronized
     override fun getToken(): String? {
@@ -93,24 +93,24 @@ class KeystoreTokenStore(
     @Synchronized
     override fun setToken(token: String?) {
         if (token.isNullOrEmpty()) {
-            clear()
+            clearOrThrow()
             return
         }
         val sealed = cipher.encrypt(token.toByteArray(Charsets.UTF_8))
         // A new token is unbound until setTokenOrigin()/setTokenFor() names its server.
-        prefs.edit().putString(K_IV, b64e(sealed.iv)).putString(K_CT, b64e(sealed.ciphertext)).remove(K_ORIGIN).commit()
+        commitOrClear(prefs.edit().putString(K_IV, b64e(sealed.iv)).putString(K_CT, b64e(sealed.ciphertext)).remove(K_ORIGIN))
     }
 
     /** Stores the token and the server origin it belongs to in one commit. */
     @Synchronized
     override fun setTokenFor(token: String?, origin: String?) {
         if (token.isNullOrEmpty() || origin.isNullOrEmpty()) {
-            clear()
+            clearOrThrow()
             return
         }
         val sealed = cipher.encrypt(token.toByteArray(Charsets.UTF_8))
-        prefs.edit().putString(K_IV, b64e(sealed.iv)).putString(K_CT, b64e(sealed.ciphertext))
-            .putString(K_ORIGIN, origin).commit()
+        commitOrClear(prefs.edit().putString(K_IV, b64e(sealed.iv)).putString(K_CT, b64e(sealed.ciphertext))
+            .putString(K_ORIGIN, origin))
     }
 
     /**
@@ -132,11 +132,25 @@ class KeystoreTokenStore(
     @Synchronized
     override fun setTokenOrigin(origin: String?) {
         if (!prefs.contains(K_CT)) return
-        prefs.edit().apply { if (origin == null) remove(K_ORIGIN) else putString(K_ORIGIN, origin) }.commit()
+        commitOrClear(prefs.edit().apply { if (origin == null) remove(K_ORIGIN) else putString(K_ORIGIN, origin) })
     }
 
-    private fun clear() {
-        prefs.edit().remove(K_IV).remove(K_CT).remove(K_ORIGIN).commit()
+    /** Best effort (read paths): returns whether the removal reached disk. */
+    private fun clear(): Boolean = prefs.edit().remove(K_IV).remove(K_CT).remove(K_ORIGIN).commit()
+
+    private fun clearOrThrow() {
+        if (!clear()) throw StorageWriteException("token clear commit failed")
+    }
+
+    /**
+     * SharedPreferences.commit() updates the in-memory map even when the disk write fails.
+     * On failure the in-memory entry is removed as well, so this process never sends with a
+     * token that will not survive a restart, and the caller is told.
+     */
+    private fun commitOrClear(editor: SharedPreferences.Editor) {
+        if (editor.commit()) return
+        clear()
+        throw StorageWriteException("token commit failed")
     }
 
     companion object {

@@ -6,49 +6,50 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 
 /**
- * Feature flags for Server-driven configuration changes (S2-D).
+ * Feature flags for Server-driven configuration changes (S2-D, S4-A3).
  *
- * Both are OFF in production: RomRaiderServer main (acbdbf6) delivers only
- * `suspend_ai_changes`, wire v1 carries no plan payload, and there is no display preset
- * contract at all. With a flag OFF the corresponding handler is disabled, so the
- * processor rejects the action as `unsupported_action` before any other step.
+ * OFF in production and there is NO persistent setting or remote command that can
+ * turn it on: the app wires [PRODUCTION] (a code constant). RomRaiderServer main b2c46fc
+ * delivers `apply_measurement_plan` only to devices an administrator marked `simulated`
+ * behind two Server flags (measurement_plan_v1.md §4); that label is not a technical proof
+ * that the device is not in a real vehicle, so the Agent never relies on it. Only isolated
+ * synthetic tests construct flags with [applyMeasurementPlan] = true (see
+ * docs/progress/S4-A3-server-e2e.md). Display presets have their own
+ * delivery and receiver ([io.github.zawa356.romlogger.core.remote.display.RemoteDisplayPresetReceiver]).
  *
- * Resume conditions are listed in docs/progress/S2-D.md.
+ * With the flag OFF its handler is disabled, so the processor rejects the action
+ * as `unsupported_action` before any other step.
  */
 data class RemoteConfigFlags(
     /** `apply_measurement_plan` handled by [ApplyMeasurementPlanHandler]. */
     val applyMeasurementPlan: Boolean = false,
-    /** [RemoteDisplayPresetReceiver] accepts presets (no wire action exists yet). */
-    val applyDisplayPreset: Boolean = false,
 ) {
     companion object {
+        /** Real vehicle / production: remote plan flag fixed OFF. */
         val PRODUCTION = RemoteConfigFlags()
     }
 }
 
 /**
- * DRAFT payload shape, NOT a production contract.
- *
- * Mirrors the optional `measurement_plan` object of an `apply_measurement_plan` lease in
- * the unmerged RomRaiderServer PR #84 (head 861884d, docs/interfaces/measurement_plan_v1.md
- * §4). Server main has no such field. Production code must not decode leases with this
- * until the contract is merged into Server main and [WireCommandLease] carries it.
+ * `measurement_plan` object of an `apply_measurement_plan` lease, wire v1.2 (RomRaiderServer
+ * main b2c46fc: docs/interfaces/measurement_plan_v1.md §4, product_v1/measurement/delivery.py
+ * `lease_plan`): the immutable, human-approved plan content plus the Server's `content_hash`.
  *
  * Unknown keys are rejected: a field this Agent does not understand could change the
  * meaning of the plan, so the plan is refused rather than partially applied.
  */
 @Serializable
-data class DraftMeasurementPlan(
+data class MeasurementPlan(
     val schema: String,
     @SerialName("plan_revision_id") val planRevisionId: String,
     @SerialName("content_hash") val contentHash: String,
     val purpose: String = "",
     @SerialName("capability_snapshot_id") val capabilitySnapshotId: String? = null,
-    val parameters: List<DraftPlanParameter>,
+    val parameters: List<MeasurementPlanParameter>,
 )
 
 @Serializable
-data class DraftPlanParameter(
+data class MeasurementPlanParameter(
     @SerialName("parameter_id") val parameterId: String,
     val name: String? = null,
     val unit: String? = null,
@@ -57,7 +58,8 @@ data class DraftPlanParameter(
     @SerialName("rate_hz") val rateHz: Double? = null,
 )
 
-object DraftMeasurementPlanJson {
+object MeasurementPlanJson {
+    /** Matches the Server admin/plan body limit (64 KiB) and the plan hard maximum (200). */
     const val MAX_JSON_CHARS = 64 * 1024
     const val MAX_PARAMETERS = 200
 
@@ -67,10 +69,10 @@ object DraftMeasurementPlanJson {
     }
 
     /** Throws [IllegalArgumentException] on malformed, oversized or unknown-key input. */
-    fun decode(text: String): DraftMeasurementPlan {
+    fun decode(text: String): MeasurementPlan {
         require(text.length <= MAX_JSON_CHARS) { "plan JSON larger than $MAX_JSON_CHARS chars" }
         val plan = try {
-            json.decodeFromString(DraftMeasurementPlan.serializer(), text)
+            json.decodeFromString(MeasurementPlan.serializer(), text)
         } catch (e: SerializationException) {
             throw IllegalArgumentException("malformed plan JSON: ${e.message?.take(200)}", e)
         }
@@ -78,7 +80,7 @@ object DraftMeasurementPlanJson {
         return plan
     }
 
-    fun encode(plan: DraftMeasurementPlan): String = json.encodeToString(DraftMeasurementPlan.serializer(), plan)
+    fun encode(plan: MeasurementPlan): String = json.encodeToString(MeasurementPlan.serializer(), plan)
 }
 
 /** Outcome of a local remote-configuration step. [code] is stable (used in reports). */
@@ -87,8 +89,6 @@ sealed class RemoteApplyResult {
     data class MeasurementSwitched(val profileRevisionId: String) : RemoteApplyResult()
     /** Content identical to the active revision: nothing changed, no new segment. */
     data class MeasurementUnchanged(val profileRevisionId: String) : RemoteApplyResult()
-    /** Display preset replaced; measurement profile untouched. */
-    data class DisplayApplied(val presetId: String, val version: Int) : RemoteApplyResult()
     data class Rejected(val code: String, val detail: String = "") : RemoteApplyResult()
     data class Failed(val code: String) : RemoteApplyResult()
 }

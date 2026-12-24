@@ -17,3 +17,5 @@
 
 ## Sprint 2以降
 Sprint 1残課題・P0/P1を確認後、実機でSDK/USB/センサー/CarPlay共存、停車時OpenPort通信、テスト用Server接続、電源断・再送・遠隔変更・更新を確認する。正式署名とGitHub Releases公開は別途承認。スプリント数は実機結果により決定し、P2/P3で完成を遅らせない。
+
+現況（2026-12-21）: Sprint 2・3 は main 統合済み。Sprint 4-A（実機操作なしの先行開発、[S4 台帳](progress/S4.md)）は統合 Draft PR でレビュー中。Sprint 4-B（BP5/X10 の実車受入、[手順](testing/s4-field-acceptance.md)）はオーナーの指示待ち。

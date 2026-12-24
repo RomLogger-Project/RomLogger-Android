@@ -98,7 +98,8 @@ class SessionManager(
 
     private sealed class Item {
         class Obs(val o: RawObservation) : Item()
-        class Ev(val type: String, val provenance: Provenance, val atMs: Long, val data: JsonObject) : Item()
+        class Ev(val type: String, val provenance: Provenance, val atMs: Long, val data: JsonObject,
+            val kind: RecordKind = RecordKind.EVENT) : Item()
         class Ctl(val action: () -> Unit) : Item() { val done = CompletableFuture<Unit>() }
     }
 
@@ -134,12 +135,16 @@ class SessionManager(
     /** GNSS/IMU -> (segment ID, derived single-sensor revision ID) of the current segment set. */
     private val sensorSegments = HashMap<ChannelKind, Pair<String, String>>()
     private var nextSeq = 0L
+    private var segmentStartedAtMs: Long? = null
     private var failed = false
     private val buffer = ArrayList<StoredRecord>()
     private var bufferSinceNanos = 0L
     private val lastMissingEventMs = HashMap<ChannelKind, Long>()
     private val suppressedMissing = HashMap<ChannelKind, Long>()
     private var lastHzRefreshNanos = 0L
+
+    /** "run|revision" keys with at least one ECU value persisted in the current segment (written by the writer thread after append). */
+    private val persistedEcu = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private val writer = Thread({ writerLoop() }, "romlogger-session-writer").apply { isDaemon = true; start() }
 
@@ -161,6 +166,7 @@ class SessionManager(
             val now = clock.nowMs()
             val settings = settingsProvider()
             val newRun = ids.newId()
+            persistedEcu.clear()
             spool.saveRun(RunInfo(newRun, now, null, settings.deviceId, settings.vehicleId))
             runId = newRun
             segmentId = null
@@ -179,7 +185,8 @@ class SessionManager(
         }
         if (ok && !failed) {
             _snapshot.update {
-                it.copy(loggerState = LoggerState.LOGGING, runId = runId, segmentId = segmentId, profileRevisionId = revisionId)
+                it.copy(loggerState = LoggerState.LOGGING, runId = runId, segmentId = segmentId, profileRevisionId = revisionId,
+                    sensorProfileRevisionIds = sensorRevisionIds(), segmentStartedAtMs = segmentStartedAtMs)
             }
             startSources(sources)
         }
@@ -199,10 +206,20 @@ class SessionManager(
             flushBuffer()
         }
         if (ok && !failed) {
-            _snapshot.update { it.copy(segmentId = segmentId, profileRevisionId = revisionId) }
+            _snapshot.update {
+                it.copy(segmentId = segmentId, profileRevisionId = revisionId,
+                    sensorProfileRevisionIds = sensorRevisionIds(), segmentStartedAtMs = segmentStartedAtMs)
+            }
             startSources(sources)
         }
     }
+
+    override fun switchProfile(revision: ProfileRevision, sources: List<SourceBinding>, expectedRunId: String?) =
+        synchronized(controlLock) {
+            // Same (reentrant) lock as start/stop: the run cannot change between check and switch.
+            if (expectedRunId != null && _snapshot.value.runId != expectedRunId) return@synchronized
+            switchProfile(revision, sources)
+        }
 
     override fun stop() = synchronized(controlLock) {
         val st = _snapshot.value.loggerState
@@ -223,13 +240,31 @@ class SessionManager(
             runId = null; segmentId = null; revisionId = null; sensorSegments.clear()
         }
         // After a write failure the ERROR state (and writeFailure) stays visible until the next start().
-        _snapshot.update { it.copy(loggerState = if (failed) LoggerState.ERROR else LoggerState.STOPPED, recentHz = null) }
+        _snapshot.update {
+            it.copy(loggerState = if (failed) LoggerState.ERROR else LoggerState.STOPPED, recentHz = null,
+                sensorProfileRevisionIds = emptyMap(), segmentStartedAtMs = null)
+        }
     }
 
     /** Blocks until everything queued so far is persisted (diagnostics/tests). */
     fun flush() {
         submit { emitPendingDrops(); flushBuffer() }
     }
+
+    override fun ecuValuePersisted(runId: String, profileRevisionId: String): Boolean =
+        "$runId|$profileRevisionId" in persistedEcu
+
+    override fun activeRequests(): Map<ChannelKind, AcquisitionRequest> =
+        synchronized(sourcesLock) { bindings.associate { it.source.channel to it.request } }
+
+    override fun recordEvent(expectedRunId: String, kind: RecordKind, type: String, data: JsonObject): Unit =
+        synchronized(controlLock) {
+            // Same lock as start/stop: the event cannot land in another run.
+            val s = _snapshot.value
+            if (s.loggerState == LoggerState.LOGGING && s.runId == expectedRunId) {
+                queue.offer(Item.Ev(type, sessionProvenance, clock.nowMs(), data, kind))
+            }
+        }
 
     /** Stops logging and the writer thread. */
     override fun close() {
@@ -391,7 +426,7 @@ class SessionManager(
             }
             is Item.Ev -> {
                 if (runId == null || failed) return
-                addRecord(eventRecord(RecordKind.EVENT, item.type, item.provenance, item.atMs, item.data))
+                addRecord(eventRecord(item.kind, item.type, item.provenance, item.atMs, item.data))
             }
             is Item.Ctl -> {
                 try {
@@ -414,6 +449,9 @@ class SessionManager(
         spool.saveSegment(SegmentInfo(seg, run, revision.profileRevisionId, now))
         segmentId = seg
         revisionId = revision.profileRevisionId
+        segmentStartedAtMs = now
+        // S13: a revision may come back (fallback); only values of its new segment count from here.
+        persistedEcu -= "$run|${revision.profileRevisionId}"
         bufferEvent(EventTypes.SEGMENT_START, sessionProvenance, now) {
             put("segment_id", seg)
             put("profile_revision_id", revision.profileRevisionId)
@@ -446,6 +484,9 @@ class SessionManager(
             }
         }
     }
+
+    /** Writer-thread state copied into the snapshot after start/switch (read after submit returns). */
+    private fun sensorRevisionIds(): Map<ChannelKind, String> = sensorSegments.mapValues { it.value.second }
 
     private fun missingEvent(channel: ChannelKind, prov: Provenance, atMs: Long, missing: List<MissingValue>) {
         val last = lastMissingEventMs[channel]
@@ -504,6 +545,12 @@ class SessionManager(
             spool.append(batch)
         } catch (e: Exception) {
             onWriteFailure(e, batch)
+            return
+        }
+        for (r in batch) {
+            if (r.kind == RecordKind.OBSERVATION && r.channel == ChannelKind.ECU && r.profileRevisionId != null &&
+                r.values.any { it.value != null }
+            ) persistedEcu += r.runId + "|" + r.profileRevisionId
         }
     }
 

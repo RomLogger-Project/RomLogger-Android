@@ -1,0 +1,43 @@
+{
+  "status": "offered",
+  "display": {
+    "display_request_id": "00000000-0000-4000-8000-000000000003",
+    "device_id": "00000000-0000-4000-8000-00000000d001",
+    "vehicle_id": "00000000-0000-4000-8000-00000000c001",
+    "source": "custom",
+    "after_plan_revision_id": "00000000-0000-4000-8000-00000000a001",
+    "issued_at": "2026-12-22T00:00:00+00:00",
+    "expires_at": "2026-12-22T01:00:00+00:00",
+    "content_hash": "50355509e270a9cc22ccdf7e4cac0a58c7ddad679bdcc229eaef221f1d6ee691",
+    "preset": {
+      "schemaVersion": 1,
+      "presetId": "custom",
+      "version": 2,
+      "name": "計測変更後の表示",
+      "widgets": [
+        {
+          "parameterId": "ecu.knock_correction",
+          "label": "ノック補正",
+          "unit": "deg",
+          "style": "DIGITAL",
+          "min": -12,
+          "max": 6,
+          "warnLow": -0.1,
+          "decimals": 2,
+          "staleAfterMs": 2000
+        },
+        {
+          "parameterId": "ecu.iam",
+          "label": "IAM",
+          "unit": "",
+          "style": "DIGITAL",
+          "min": 0,
+          "max": 1,
+          "warnLow": 0.99,
+          "decimals": 3,
+          "staleAfterMs": 5000
+        }
+      ]
+    }
+  }
+}

@@ -18,7 +18,7 @@
 | 権限 | `uses-permission` なし（INTERNET なし）。`usb.host` は `required=false` |
 | ランチャー | なし。adb から明示 component で起動する（`exported=true` はそのため） |
 | 製品との関係 | `:app` は harness も `:j2534-compat` も参照しない。製品コード（`:core`/`:app`）は変更していない。harness は `:core` の `UsbBulkIo`・記述子・Clock などを変更せずに使う |
-| USB 実装 | 製品の `AndroidUsbBulkIo`（`:app`）は使わず、同等のものを harness 内に書いた（`usb/HarnessUsb.kt`）。違いは `claimInterface(force=false)`：製品など他アプリが interface を使っていれば奪わずに失敗する |
+| USB 実装 | 製品の `AndroidUsbBulkIo`（`:app`）は使わず、同等のものを harness 内に書いた（`usb/HarnessUsb.kt`）。`claimInterface(force=true)`（製品と同じ）。Beam Pro などカーネルの cdc_acm が OpenPort に付く端末（`/dev/ttyACM0`）では非強制 claim が必ず失敗するため。強制 claim は他アプリから interface を奪うので、**製品アプリが同じデバイスを使用中のときは adapter モードを実行しない**（先に製品アプリを停止する）。open 失敗時は段階（openDevice / claimInterface など）と理由を report の `open_failure` に残す |
 | Gradle | `settings.gradle.kts` で `:app` と同じ「Android SDK がある場合」だけ include。SDK のないクラウドコンテナでは構成に入らない |
 | CI ガード | `j2534-experiment.yml` の harness job が、attach filter なし・INTERNET なし・res なし・applicationId・`:app` 非参照を毎回確認する |
 
@@ -32,18 +32,20 @@
 | --- | --- | --- | --- |
 | `synthetic` | `SyntheticSuite` を実行。K-Line: PassThruDevice + VirtualKLineBackend + VirtualSsmEcu を SsmOverJ2534 で（SSM init、アドレス読取、無応答/未対応アドレス/長さ不正/ゴミ・分割/切断）、生 PassThru 呼出しで allowlist 拒否（SSM 0xB8/0xB0）。CAN: PassThruDevice + VirtualCanBackend（harness 内で読取専用 OBD-II ポリシーを付与）+ VirtualObd2Ecu を Obd2Client で（mode 01、mode 09 VIN 複数フレーム、未対応PID、mode 04・UDS 0x27 の拒否）。device: プログラム電圧・周期送信の拒否 | USB・アダプター・車両は一切使わない | `PASS` / `FAIL`（case 行ごとに PASS/FAIL と ms） |
 | `enumerate` | `UsbManager.deviceList` から 0403:CC4D を探し、interface/endpoint、bulk pipe の選択結果、`hasPermission` を出す | `requestPermission`・`openDevice`・転送はしない。シリアル番号・製造者名・製品名・デバイスパスは読まない（`"serial":"not_read"`）。他の USB 機器は件数だけ | `FOUND` / `NO_DEVICE` |
-| `adapter` | **このアプリに USB 権限がすでにある場合だけ**: 自前 UsbBulkIo で開き、PassThruDevice + OpenPortKLineBackend で PassThruOpen（`ati`/`atr 16`/`ata`）→ READ_VBATT → PassThruReadVersion → PassThruConnect ISO9141 4800 NO_CHECKSUM（製品の pin16 ≤ 3000 mV ガードを通ったときだけ `ato3`/`atf3`）→ PassThruDisconnect（`atc3`/`ata`）→ PassThruClose。close の ACK（`atc3=ACKED ata=ACKED`）を報告 | **WriteMsgs は呼ばない**（`att` なし＝車両向けフレームなし）。権限がなければ要求せずに終了。interface を強制 claim しない | `PASS` / `STOPPED` / `STOPPED_GUARD` / `BLOCKED_NO_PERMISSION` / `NO_DEVICE` |
+| `adapter` | **このアプリに USB 権限がすでにある場合だけ**: 自前 UsbBulkIo で開き、PassThruDevice + OpenPortKLineBackend で PassThruOpen（`ati`/`atr 16`/`ata`）→ READ_VBATT → PassThruReadVersion → PassThruConnect ISO9141 4800 NO_CHECKSUM（製品の pin16 ≤ 3000 mV ガードを通ったときだけ `ato3`/`atf3`）→ PassThruDisconnect（`atc3`/`ata`）→ PassThruClose。close の ACK（`atc3=ACKED ata=ACKED`）を報告 | **WriteMsgs は呼ばない**（`att` なし＝車両向けフレームなし）。権限がなければ要求せずに終了。interface は強制 claim する（cdc_acm 対策。製品アプリ使用中は実行しない） | `PASS` / `STOPPED` / `STOPPED_GUARD` / `BLOCKED_NO_PERMISSION` / `NO_DEVICE` |
 | `grant` | 権限ダイアログを出す（`requestPermission`）。**所有者が端末の前にいるときだけ使う** | 自動では使わない。今夜は実行しない | `GRANTED` / `DENIED` / `ALREADY_GRANTED` / `NO_DEVICE` |
 
 `adapter` の多重防御 `S3CommandGuardIo`: USB に書く前に毎回**書込みバッファ全体**を見て、製品
 `OpenPortSession` が S3 で検証済みの手順で書くバイト列と完全に一致するものだけを書く（2026-12-21 PR #52 レビュー P1-1 で強化。
 以前は最初の CR LF までしか見ず、後ろに付いたバイトもそのまま転送していた）:
 - resync は `\r\n\r\n`（4 バイト）ちょうど
-- 通常コマンドは許可行 1 本＋CR LF で、後ろに何もない: `ati`、`atr 16 n`、`ata n`、`ato3 4608 4800 0 n`（製品のフラグ
-  NO_CHECKSUM|K_LINE_ONLY=4608 のみ）、`atc3 n`
+- 通常コマンドは許可行 1 本＋CR LF で、後ろに何もない: `ati`、`atr 16 n`、`ata n`、`ato3 512 4800 0 n`（製品のフラグ
+  NO_CHECKSUM=512 のみ）、`atc3 n`
+- K-Line 設定は製品が送る 5 本ちょうど（番号なし）: `ats3 7 1`、`ats3 10 1`、`ats3 12 0`、`ats3 32 0`、`ats3 22 0`
+  （2026-12-22、PR #83 で製品が送るようになったため追加。別の項目・値は拒否。この変更後の実機確認は NOT RUN）
 - `atf3 1 0 1 n` は行＋CR LF＋製品の pass-all payload（mask `00`、pattern `00` の 2 バイト）ちょうど
 - 番号 n は製品の範囲 256..65535（先頭ゼロ不可）、全体 32 バイト以下。行内の CR/LF・非 ASCII は拒否
-それ以外（`att`/`ats`、2 本目のコマンドの追記、filter payload の長さ・値違いなど）は **1 バイトも転送せず**、
+それ以外（`att`、上記以外の `ats`、2 本目のコマンドの追記、filter payload の長さ・値違いなど）は **1 バイトも転送せず**、
 書込みは -1 で失敗扱いになり、製品 transport が切断として止めて閉じる（`STOPPED_GUARD`、
 `refused_by_guard` に長さと先頭の印字可能部分を記録）。JSON の `sent` は送ったコマンド列（番号なし）。
 正常時は `["resync","ati","atr 16","ata","atr 16","ato3","atf3","atc3","ata"]`（JVM 試験で確認）。
@@ -109,8 +111,9 @@ adb -s "$ANDROID_SERIAL" shell am force-stop io.github.zawa356.romlogger.j2534la
 - `adapter` は WriteMsgs を呼ばない。K-Line フレーム（`att`）は harness からは一切出ない（ガードでも遮断）。
 - CAN・ISO-TP・OBD-II は仮想バスのみ（Mock）。OpenPort の CAN は Android では未配線。
 - `adapter` の PASS は「識別・電圧読取・チャネル開閉・解放」の確認であり、ECU ロギングの合格ではない。
-- 製品と同じ OpenPort を同時に開かない。製品が interface を握っていれば harness は奪わずに失敗する
-  （`claimInterface(force=false)`）。
+- 製品と同じ OpenPort を同時に開かない。harness は `claimInterface(force=true)` で取る（カーネル cdc_acm が
+  付く端末では非強制 claim が必ず失敗するため）ので、製品が使用中でも奪ってしまう。adapter 実行前に製品アプリを
+  停止し、終わったら harness を force-stop して製品アプリを起動し直す。
 
 ## 5. `adapter` に必要な所有者の操作（今夜は BLOCKED）
 

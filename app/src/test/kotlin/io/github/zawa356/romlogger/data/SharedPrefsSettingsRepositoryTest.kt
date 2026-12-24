@@ -24,6 +24,7 @@ class SharedPrefsSettingsRepositoryTest {
                 serverBaseUrl = "https://example.invalid:8443",
                 deviceId = "00000000-0000-4000-8000-000000000001",
                 vehicleId = "00000000-0000-4000-8000-000000000002",
+                vehicleDisplayName = "合成車両",
                 ackedRetentionDays = 3,
                 maxAckedBytes = 1234L,
                 minFreeBytesWarning = 99L,

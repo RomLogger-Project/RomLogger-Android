@@ -1,5 +1,7 @@
 package io.github.zawa356.romlogger.core.sync
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
@@ -120,6 +122,18 @@ const val API_PREFIX = "/api/agent/v1"
     @SerialName("vehicle_id") val vehicleId: String,
     @SerialName("current_plan_revision_id") val currentPlanRevisionId: String?,
     @SerialName("client_state_revision") val clientStateRevision: String,
+    /**
+     * Wire v1.3 (RomRaiderServer M3 #146, PR #147): the plan this device actually applied and is
+     * running, separate from [currentPlanRevisionId] (approved scope). Absent key (legacy) and
+     * explicit null (no plan applied) MEAN DIFFERENT THINGS to the Server, so the key is written
+     * only when [includeAppliedPlan] is true — then always, null included — by
+     * [OkHttpAgentApi.encodeClaim]. Pre-v1.3 Servers reject the key (extra=forbid).
+     */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("applied_plan_revision_id") val appliedPlanRevisionId: String? = null,
+    /** Not on the wire: whether to send `applied_plan_revision_id` (including an explicit null). */
+    @kotlinx.serialization.Transient val includeAppliedPlan: Boolean = false,
 )
 
 @Serializable data class WireCommandLease(
@@ -132,6 +146,12 @@ const val API_PREFIX = "/api/agent/v1"
     @SerialName("expires_at") val expiresAt: String,
     @SerialName("expected_profile_revision_id") val expectedProfileRevisionId: String? = null,
     @SerialName("lease_until") val leaseUntil: String? = null,
+    /**
+     * wire v1.2 (RomRaiderServer main b2c46fc, measurement_plan_v1.md §4): optional, present only
+     * on `apply_measurement_plan` leases. Kept as raw JSON; [io.github.zawa356.romlogger.core.remote.MeasurementPlanJson]
+     * decodes it strictly (unknown keys rejected) only when the apply handler is enabled.
+     */
+    @SerialName("measurement_plan") val measurementPlan: JsonObject? = null,
 )
 
 @Serializable data class WireClaimResponse(
@@ -149,6 +169,14 @@ const val API_PREFIX = "/api/agent/v1"
     @SerialName("observed_profile_revision_id") val observedProfileRevisionId: String?,
     @SerialName("result_reason") val resultReason: String?,
     @SerialName("reported_at") val reportedAt: String,
+    /**
+     * S5 candidate for RomRaiderServer #145: every profile revision carrying the applied plan's
+     * observations (primary ECU + derived GNSS/IMU). Omitted unless set; sent only when the
+     * Server contract is declared.
+     */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("observed_profile_revision_ids") val observedProfileRevisionIds: List<String>? = null,
 )
 
 @Serializable data class WireReconcileRequest(
@@ -167,6 +195,38 @@ const val API_PREFIX = "/api/agent/v1"
     val status: String,
     @SerialName("server_expected_plan_revision_id") val serverExpectedPlanRevisionId: String? = null,
     val reason: String? = null,
+    /**
+     * S5 candidate for RomRaiderServer #144: commands an administrator closed on the Server
+     * (e.g. an `unknown` apply resolved as failed/cancelled). Ignored unless the contract is
+     * declared; never causes a re-execution.
+     */
+    @SerialName("resolved_commands") val resolvedCommands: List<WireResolvedCommand> = emptyList(),
+)
+
+@Serializable data class WireResolvedCommand(
+    @SerialName("command_id") val commandId: String,
+    val state: String,
+    val reason: String? = null,
 )
 
 @Serializable data class WireStatusResult(val status: String)
+
+/** IF-004 (RomRaiderServer main 035fa7a, `CapabilitySnapshot`): what the device can measure. */
+@Serializable data class WireCapabilitySnapshotRequest(
+    @SerialName("protocol_version") val protocolVersion: Int = PROTOCOL_VERSION,
+    @SerialName("device_id") val deviceId: String,
+    @SerialName("vehicle_id") val vehicleId: String,
+    @SerialName("logger_version") val loggerVersion: String,
+    @SerialName("definition_fingerprint") val definitionFingerprint: String,
+    @SerialName("ecu_identity") val ecuIdentity: String? = null,
+    @SerialName("observed_at") val observedAt: String,
+    val parameters: List<WireCapabilityParameter>,
+)
+
+@Serializable data class WireCapabilityParameter(
+    @SerialName("parameter_id") val parameterId: String,
+    val name: String,
+    val unit: String,
+    val availability: String,
+    val evidence: String? = null,
+)

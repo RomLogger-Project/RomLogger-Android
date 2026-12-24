@@ -97,8 +97,10 @@ class SsmOverJ2534 @JvmOverloads constructor(
 
     data class Options(
         val loopback: Boolean = true,
-        val p1MaxHalfMs: Int = 2,
-        val p3MinHalfMs: Int = 0,
+        // Defaults are the values RomRaider and the product transport set (P1_MAX=1, P3_MIN=1,
+        // P4_MIN=0); the OpenPort backend accepts exactly these and no others.
+        val p1MaxHalfMs: Int = 1,
+        val p3MinHalfMs: Int = 1,
         val p4MinHalfMs: Int = 0,
         val responseMs: Int = 500,
         val perByteMs: Int = 3,

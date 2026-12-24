@@ -82,7 +82,7 @@ class Obd2ClientTest {
 
     @Test
     fun pidWithoutClientDecoderIsUnsupported() {
-        assertIs<Obd2Result.Unsupported>(client().readPid(0x0B))
+        assertIs<Obd2Result.Unsupported>(client().readPid(0x1C)) // 0x1C (OBD standard) has no decoder here
         assertTrue(ecu.requests.isEmpty())
     }
 

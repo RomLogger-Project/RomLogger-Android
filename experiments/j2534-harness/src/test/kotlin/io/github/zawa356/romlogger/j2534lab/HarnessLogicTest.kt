@@ -92,6 +92,7 @@ private class FakeAdapterIo(private val clock: StepClock, private val mv: Int?, 
         when {
             t[0] == "ati" -> reply("ari main code version : 1.15.4340")
             t[0] == "atr" -> if (mv != null) reply("arr 16 $mv$seq") else reply("are 19$seq")
+            t[0].startsWith("ats") -> reply("aro") // the product sends its K-line settings without a number
             t[0] == "ata" || t[0].startsWith("ato") || t[0].startsWith("atc") -> reply("aro$seq")
             t[0].startsWith("atf") -> reply("arf3 0$seq")
         }
@@ -135,11 +136,29 @@ class AdapterProbeTest {
         assertTrue(r.closeConfirmed, r.closeAcks)
         assertEquals("atc3=ACKED ata=ACKED", r.closeAcks)
         val all = ios.flatMap { it.lines }
-        assertTrue(all.none { it.startsWith("att") || it.startsWith("ats") }, all.toString())
+        assertTrue(all.none { it.startsWith("att") }, all.toString())
+        assertEquals(listOf("ats3 7 1", "ats3 10 1", "ats3 12 0", "ats3 32 0", "ats3 22 0"), all.filter { it.startsWith("ats") })
         assertTrue(all.all { it == "<resync>" || S3CommandGuardIo.ALLOWED.matches(it) }, all.toString())
-        assertEquals(listOf("resync", "ati", "atr 16", "ata", "atr 16", "ato3", "atf3", "atc3", "ata"), r.sentCommands)
+        assertEquals(listOf("resync", "ati", "atr 16", "ata", "atr 16", "ato3", "ats3", "ats3", "ats3", "ats3", "ats3", "atf3", "atc3", "ata"), r.sentCommands)
         assertTrue(ios.all { it.closed == 1 })
         assertTrue(r.toJson().contains("\"write_msgs_called\":false"))
+    }
+
+    @Test
+    fun openFailureReasonIsKeptInTheReport() {
+        val r = AdapterProbe(true, UsbBulkIoFactory { throw java.io.IOException("claimInterface failed (forced)") }, clock).run()
+        assertEquals("STOPPED", r.result)
+        assertFalse(r.channelOpened)
+        assertEquals("IOException: claimInterface failed (forced)", r.openFailure)
+        assertTrue(r.toJson().contains("\"open_failure\":\"IOException: claimInterface failed (forced)\""), r.toJson())
+        assertTrue(r.sentCommands.isEmpty())
+    }
+
+    @Test
+    fun successfulRunHasNoOpenFailure() {
+        val r = probe(130)
+        assertEquals(null, r.openFailure)
+        assertTrue(r.toJson().contains("\"open_failure\":null"), r.toJson())
     }
 
     @Test
@@ -202,7 +221,8 @@ class S3CommandGuardWholeWriteTest {
         assertAllowed(a("ati\r\n"), "ati")
         assertAllowed(a("atr 16 256\r\n"), "atr 16")
         assertAllowed(a("ata 65535\r\n"), "ata")
-        assertAllowed(a("ato3 4608 4800 0 258\r\n"), "ato3")
+        assertAllowed(a("ato3 512 4800 0 258\r\n"), "ato3")
+        for (s in listOf("7 1", "10 1", "12 0", "32 0", "22 0")) assertAllowed(a("ats3 $s\r\n"), "ats3")
         assertAllowed(a("atf3 1 0 1 259\r\n") + byteArrayOf(0, 0), "atf3")
         assertAllowed(a("atc3 260\r\n"), "atc3")
     }
@@ -243,8 +263,13 @@ class S3CommandGuardWholeWriteTest {
         assertRefused(a("\r\n\r\n\r\n"))
         assertRefused(a("ata 255\r\n"))            // below product FIRST_SEQ
         assertRefused(a("ata 0300\r\n"))           // product never zero-pads
-        assertRefused(a("ato3 512 4800 0 300\r\n")) // flags differ from product
-        assertRefused(a("ato3 4608 10400 0 300\r\n"))
+        assertRefused(a("ato3 4608 4800 0 300\r\n")) // flags differ from product
+        assertRefused(a("ato3 512 10400 0 300\r\n"))
+        assertRefused(a("ats3 12 10\r\n"))          // a K-line setting with another value
+        assertRefused(a("ats3 7 2\r\n"))
+        assertRefused(a("ats3 3 1\r\n"))            // LOOPBACK: the product does not send it
+        assertRefused(a("ats3 12 0 300\r\n"))       // the product sends settings without a number
+        assertRefused(a("ats3 12 0\r\n") + byteArrayOf(0))
         assertRefused(a("att3 7 0 20000 300\r\n") + ByteArray(7))
         assertRefused(ByteArray(0))
     }
@@ -265,7 +290,7 @@ class S3CommandGuardWholeWriteTest {
         session.openSsmTransport()
         session.close()
         assertTrue(guard.refused.isEmpty(), guard.refused.toString())
-        assertEquals(listOf("resync", "ati", "atr 16", "ata", "atr 16", "ato3", "atf3", "atc3", "ata"), guard.sent)
+        assertEquals(listOf("resync", "ati", "atr 16", "ata", "atr 16", "ato3", "ats3", "ats3", "ats3", "ats3", "ats3", "atf3", "atc3", "ata"), guard.sent)
         assertEquals(true, session.closeReport?.confirmed)
     }
 }

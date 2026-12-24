@@ -1,13 +1,19 @@
 package io.github.zawa356.romlogger.core.sync
 
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.KSerializer
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okio.BufferedSink
 import java.io.IOException
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -53,7 +59,7 @@ class OkHttpAgentApi(
 
     override fun claim(req: WireClaimRequest): ApiResult<WireClaimResponse> =
         call("POST", listOf("commands", "claim"),
-            WireJson.keepNulls.encodeToString(WireClaimRequest.serializer(), req),
+            encodeClaim(req),
             WireClaimResponse.serializer())
 
     override fun report(req: WireReportRequest): ApiResult<WireStatusResult> =
@@ -65,6 +71,21 @@ class OkHttpAgentApi(
         call("POST", listOf("reconcile"),
             WireJson.keepNulls.encodeToString(WireReconcileRequest.serializer(), req),
             WireReconcileResponse.serializer())
+
+    override fun putCapabilitySnapshot(snapshotId: String, req: WireCapabilitySnapshotRequest): ApiResult<WireStatusResult> =
+        call("PUT", listOf("capability-snapshots", snapshotId),
+            WireJson.batch.encodeToString(WireCapabilitySnapshotRequest.serializer(), req),
+            WireStatusResult.serializer())
+
+    override fun claimDisplay(req: WireDisplayClaimRequest): ApiResult<WireDisplayClaimResponse> =
+        call("POST", listOf("display", "claim"),
+            WireJson.keepNulls.encodeToString(WireDisplayClaimRequest.serializer(), req),
+            WireDisplayClaimResponse.serializer())
+
+    override fun reportDisplay(req: WireDisplayReportRequest): ApiResult<WireStatusResult> =
+        call("POST", listOf("display", req.displayRequestId, "reports"),
+            WireJson.keepNulls.encodeToString(WireDisplayReportRequest.serializer(), req),
+            WireStatusResult.serializer())
 
     private fun <T> call(
         method: String,
@@ -88,7 +109,7 @@ class OkHttpAgentApi(
             .url(url)
             .header("Authorization", "Bearer $token")
             .header("Accept", "application/json")
-            .method(method, json.toRequestBody(JSON_MEDIA))
+            .method(method, SentOnce(json.toRequestBody(JSON_MEDIA)))
             .build()
 
         return try {
@@ -134,6 +155,16 @@ class OkHttpAgentApi(
 
     companion object {
         /**
+         * Claim JSON. `applied_plan_revision_id` is present only when [WireClaimRequest.includeAppliedPlan]
+         * (wire v1.3), then as a UUID or an explicit null; otherwise the key is absent (legacy).
+         */
+        fun encodeClaim(req: WireClaimRequest): String {
+            val base = WireJson.keepNulls.encodeToJsonElement(WireClaimRequest.serializer(), req).jsonObject
+            if (!req.includeAppliedPlan) return JsonObject(base - "applied_plan_revision_id").toString()
+            return JsonObject(base + ("applied_plan_revision_id" to (req.appliedPlanRevisionId?.let { JsonPrimitive(it) } ?: JsonNull))).toString()
+        }
+
+        /**
          * Factory for scope-pinned clients: URL and token always come from the same
          * [ConnectionScope], so one server's token is never sent to another server.
          */
@@ -141,6 +172,14 @@ class OkHttpAgentApi(
             AgentApiFactory { scope -> OkHttpAgentApi({ scope.baseUrl }, { scope.token }, client) }
 
         const val DEFAULT_MAX_RESPONSE_BYTES: Long = 256L * 1024
+        /** One-shot: OkHttp never transmits it a second time; the caller decides about resending. */
+        private class SentOnce(private val body: RequestBody) : RequestBody() {
+            override fun contentType() = body.contentType()
+            override fun contentLength() = body.contentLength()
+            override fun writeTo(sink: BufferedSink) = body.writeTo(sink)
+            override fun isOneShot() = true
+        }
+
         private val JSON_MEDIA = "application/json".toMediaType()
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
@@ -150,7 +189,11 @@ class OkHttpAgentApi(
             .callTimeout(60, TimeUnit.SECONDS)
             .followRedirects(false)
             .followSslRedirects(false)
-            .retryOnConnectionFailure(false)
+            // Lets a call go on to the host's next address when one cannot be connected. Without it, one
+            // dropped connection to a host with a reachable and an unreachable address (e.g. IPv4 + dead
+            // IPv6) makes every later call try only the unreachable one. [SentOnce] keeps it from
+            // repeating a request that may already have reached the Server.
+            .retryOnConnectionFailure(true)
             .build()
 
         fun encodeBatch(req: WireBatchRequest): String =

@@ -399,4 +399,34 @@ class GnssUploadToggleTest {
         assertFalse(server.records.containsKey(recs[5].recordId), "stale bisect copy of an ACKED record was resent")
         recs.drop(1).filter { it != recs[5] }.forEach { assertEquals(SyncState.ACKED, state(it)) }
     }
+    /** Issue #31(2): an OFF requested but not yet committed must not hold back IMU/ECU behind GNSS-only batches. */
+    @Test fun requestedOffNotYetCommittedDoesNotStallOtherChannels() {
+        val g = gate()
+        val others = listOf(ecu(), imu(), ecu(), imu())
+        val newerGnss = List(6) { gnss() } // newest-first batch of 4 is GNSS only
+        sqlite.append(others + newerGnss)
+        g.request(false) // commit still queued (e.g. waiting behind the commit executor)
+        val first = engine(sqlite, g, cfg = SyncConfig(jitterRatio = 0.0, maxRecords = 4))
+        // One drain only: before the fix it stopped with NOTHING_TO_DO on the GNSS-only batch.
+        drain(first)
+        others.forEach { assertEquals(SyncState.ACKED, state(it), "${it.channel} held back by GNSS-only batch") }
+        assertTrue(serverGnssObservationIds().isEmpty())
+        newerGnss.forEach { assertEquals(SyncState.LOCAL_ONLY, state(it)) }
+        // The queued commit later persists the same OFF (idempotent, nothing more to withhold).
+        assertEquals(0, g.commit(false).withheld)
+    }
+
+    @Test fun applyRequestedOffDoesNothingOnceOnIsRequested() {
+        val g = gate()
+        val pending = gnss()
+        sqlite.append(listOf(pending))
+        g.request(false)
+        g.request(true) // OFF -> ON before either commit ran
+        assertFalse(g.applyRequestedOff())
+        assertEquals(SyncState.PENDING, state(pending))
+        g.request(false)
+        assertTrue(g.applyRequestedOff())
+        assertFalse(g.applyRequestedOff(), "second call: spool already OFF")
+        assertEquals(SyncState.LOCAL_ONLY, state(pending))
+    }
 }
