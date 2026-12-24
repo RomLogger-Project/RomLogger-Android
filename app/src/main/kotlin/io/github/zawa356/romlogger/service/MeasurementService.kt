@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -24,6 +25,7 @@ import io.github.zawa356.romlogger.vehicle.VehicleStartRefused
 import io.github.zawa356.romlogger.sync.SyncCoordinator
 import io.github.zawa356.romlogger.core.sync.SyncPacing
 import io.github.zawa356.romlogger.sync.SyncScheduler
+import io.github.zawa356.romlogger.usb.UsbAttachState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,6 +44,8 @@ import kotlinx.coroutines.launch
  * - ACTION_STOP: session.stop() (flush + logging_stop), then leave foreground and stopSelf.
  * - null intent (START_STICKY restart after process death): the in-memory session of the
  *   new process starts a NEW run; the previous run is never resumed.
+ * - When no run is left and the owner allows it, the service stays in the foreground and only waits for a
+ *   request to start a recording ([waiting]); nothing is read from the vehicle meanwhile.
  * - While running, a low-latency sync loop calls graph.sync.runOnce() every
  *   [SyncPacing.INTERVAL_MS] (without the pause while a backlog is being sent) through [SyncCoordinator.shared] (single-flight with WorkManager).
  */
@@ -51,23 +55,35 @@ class MeasurementService : Service() {
     /** S10: a start that arrived while the previous run was still stopping (main thread only). */
     private var startAfterStop = false
 
+    /** In the foreground without a run, asking the Server for a request to start one (written on the main thread). */
+    @Volatile private var waiting = false
+
     private val graph get() = (application as RomLoggerApplication).graph
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        live = this
         // Keep the USB detach watch alive while measuring without UI (sticky restart,
         // activity closed): a detach of the adapter can then still end an attach-started run.
         try { graph.usbAutoStart } catch (e: RuntimeException) {
             Log.w(TAG, "usb auto-start not bound: ${e.javaClass.simpleName}")
+        }
+        scope.launch {
+            while (isActive) {
+                // Watches a request being carried out: value stored, expired, stopped by the user.
+                runCatching { graph.recordingReceiver.let { if (it.working) it.tick() } }
+                delay(1_000)
+            }
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // Always promote first: we may have been started via startForegroundService (also for
         // STOP when the app was in the background) and must call startForeground within 5 s.
-        if (!promoteToForeground()) {
+        if (!promoteToForeground(asWaiting = waiting || intent?.action == ACTION_WAIT && !graph.runSequencer.runActive)) {
+            waiting = false
             stopSelf()
             return START_NOT_STICKY
         }
@@ -78,7 +94,11 @@ class MeasurementService : Service() {
                 startAfterStop = false
                 stopMeasurement()
             }
-            else -> startMeasurement(restarted = intent == null)
+            ACTION_WAIT -> if (!graph.runSequencer.runActive) waitOrLeave()
+            ACTION_END_WAIT -> if (!graph.runSequencer.runActive) leaveForegroundAndStop()
+            // Restarted by the system: what it did before, never a recording nobody asked for.
+            else -> if (intent == null && graph.runtimePrefs.serviceWaiting) waitOrLeave()
+            else startMeasurement(restarted = intent == null)
         }
         return START_STICKY
     }
@@ -88,7 +108,13 @@ class MeasurementService : Service() {
      * (one worker, one generation per run). A stop during the start cancels it before it binds or
      * opens anything; the queued stop then ends what the start began (session + vehicle link).
      */
-    private fun startMeasurement(restarted: Boolean) {
+    private fun startMeasurement(restarted: Boolean, requested: Boolean = false) {
+        if (waiting) {
+            waiting = false
+            syncJob?.cancel()
+            showNotification()
+        }
+        graph.runtimePrefs.serviceWaiting = false
         if (restarted) Log.i(TAG, "sticky restart: starting a new run")
         val seq = graph.runSequencer
         val callbacks = object : io.github.zawa356.romlogger.core.acquisition.RunSequencer.Callbacks {
@@ -97,6 +123,7 @@ class MeasurementService : Service() {
                 // S6: the daily vehicle path opens the ECU on an automatic start only when allowed.
                 g.runStartTrigger = when {
                     restarted -> RunStartTrigger.PROCESS_RESTART
+                    requested -> RunStartTrigger.REMOTE_REQUEST
                     g.runtimePrefs.usbStartedRun -> RunStartTrigger.USB_ATTACH
                     else -> RunStartTrigger.MANUAL
                 }
@@ -126,6 +153,7 @@ class MeasurementService : Service() {
                         runCatching { graph.vehicle?.onStartRefused(m) }
                     }
                 }
+                runCatching { graph.recordingReceiver.onStartFailed(if (error is VehicleStartRefused) "vehicle_not_ready" else "start_failed") }
                 runCatching { graph.vehicle?.onRunEnded(attempt.generation) }
                 leaveForegroundLater(attempt.generation)
             }
@@ -134,6 +162,7 @@ class MeasurementService : Service() {
             val m = "アダプター確認または定義ファイルの読込中のため開始できませんでした。終わってから開始し直してください"
             notifyStartRefused(m)
             runCatching { graph.vehicle?.onStartRefused(m) }
+            runCatching { graph.recordingReceiver.onStartFailed("maintenance_running") }
             runCatching { graph.vehicle?.onRunEnded(attempt.generation) }
             leaveForegroundLater(attempt.generation)
         }) {
@@ -145,6 +174,19 @@ class MeasurementService : Service() {
         }
     }
 
+    private fun start(requested: Boolean): Boolean {
+        scope.launch(Dispatchers.Main) {
+            when {
+                requested && !waiting -> Unit // the receiver looks again
+                requested -> { if (graph.usbReady()) graph.usbAutoStart.onRemoteStart(); startMeasurement(restarted = false, requested = true) }
+                waiting -> startMeasurement(restarted = false)
+                // It ended in the meantime.
+                else -> runCatching { ContextCompat.startForegroundService(applicationContext, startIntent(applicationContext)) }
+            }
+        }
+        return true
+    }
+
     /** S8 (#66): skipped when a newer start was accepted meanwhile; that run keeps the service. */
     private fun leaveForegroundLater(generation: Long) {
         scope.launch(Dispatchers.Main) {
@@ -154,7 +196,7 @@ class MeasurementService : Service() {
                 seq.currentGeneration != generation -> Unit
                 // S10: a start that arrived while this run was stopping.
                 startAfterStop -> { startAfterStop = false; startMeasurement(restarted = false) }
-                else -> leaveForegroundAndStop()
+                else -> waitOrLeave()
             }
         }
     }
@@ -185,6 +227,10 @@ class MeasurementService : Service() {
         syncJob?.cancel()
         syncJob = scope.launch {
             while (isActive) {
+                if (waiting && !keepWaiting()) {
+                    scope.launch(Dispatchers.Main) { if (waiting) leaveForegroundAndStop() }
+                    return@launch
+                }
                 val startedNanos = System.nanoTime()
                 var pause = SyncPacing.INTERVAL_MS
                 try {
@@ -198,6 +244,7 @@ class MeasurementService : Service() {
                     Log.w(TAG, "sync not wired; stopping sync loop")
                     return@launch
                 }
+                if (waiting && pause == SyncPacing.INTERVAL_MS && !graph.recordingReceiver.working) pause = WAITING_INTERVAL_MS
                 delay(pause)
             }
         }
@@ -209,7 +256,7 @@ class MeasurementService : Service() {
             // Nothing starting or recording (or a stop already queued, which releases the service itself).
             if (graph.runSequencer.currentPhase == io.github.zawa356.romlogger.core.acquisition.RunSequencer.Phase.IDLE) {
                 requestSyncAfterStop()
-                leaveForegroundAndStop()
+                waitOrLeave()
             }
         }
     }
@@ -239,12 +286,44 @@ class MeasurementService : Service() {
         }
     }
 
+    /** Main thread, no run: wait for a request to start one when that is possible, else end the service. */
+    private fun waitOrLeave() {
+        if (!runCatching { graph.waitsForRecordingRequests() }.getOrDefault(false)) return leaveForegroundAndStop()
+        if (!waiting) adapterSeenAtMs = SystemClock.elapsedRealtime()
+        waiting = true
+        graph.runtimePrefs.serviceWaiting = true
+        showNotification()
+        startSyncLoop()
+    }
+
+    private var adapterSeenAtMs = 0L
+
+    /** Without an adapter for long the drive is over; opening the app or plugging it in waits again. */
+    private fun keepWaiting(): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (graph.usbAttach.state.value != UsbAttachState.NONE) adapterSeenAtMs = now
+        return now - adapterSeenAtMs < WAIT_WITHOUT_ADAPTER_MS && graph.waitsForRecordingRequests()
+    }
+
+    private fun showNotification() {
+        try {
+            getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, buildNotification(waiting))
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "notification not updated: ${e.javaClass.simpleName}")
+        }
+    }
+
     private fun leaveForegroundAndStop() {
+        waiting = false
+        graph.runtimePrefs.serviceWaiting = false
+        syncJob?.cancel()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
+        waiting = false
+        if (live === this) live = null
         scope.cancel()
         // Destroyed without an explicit stop (e.g. system / task removal): close the run on the
         // sequencer worker (after any start in progress); a later restart begins a new run anyway.
@@ -252,9 +331,9 @@ class MeasurementService : Service() {
         super.onDestroy()
     }
 
-    private fun promoteToForeground(): Boolean {
+    private fun promoteToForeground(asWaiting: Boolean): Boolean {
         ensureChannel(this)
-        val notification = buildNotification()
+        val notification = buildNotification(asWaiting)
         val types = foregroundTypes(this)
         return try {
             try {
@@ -296,22 +375,22 @@ class MeasurementService : Service() {
         }
     }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(asWaiting: Boolean): Notification {
         val open = PendingIntent.getActivity(this, 0,
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val stop = PendingIntent.getService(this, 1, userStopIntent(this),
+        val stop = PendingIntent.getService(this, 1, if (asWaiting) endWaitIntent(this) else userStopIntent(this),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle("RomLogger 計測中")
-            .setContentText("記録と送信をバックグラウンドで継続しています")
+            .setContentTitle(if (asWaiting) "RomLogger 待機中" else "RomLogger 計測中")
+            .setContentText(if (asWaiting) "記録は停止しています。AIからの記録開始を待っています" else "記録と送信をバックグラウンドで継続しています")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(open)
-            .addAction(0, "停止", stop)
+            .addAction(0, if (asWaiting) "待機を終了" else "停止", stop)
             .build()
     }
 
@@ -321,6 +400,28 @@ class MeasurementService : Service() {
         const val ACTION_STOP = "io.github.zawa356.romlogger.action.STOP_MEASUREMENT"
         /** Stop pressed by the user in the notification. */
         const val ACTION_USER_STOP = "io.github.zawa356.romlogger.action.USER_STOP_MEASUREMENT"
+        /** Wait for a request to start a recording; ignored during a run. */
+        const val ACTION_WAIT = "io.github.zawa356.romlogger.action.WAIT_FOR_REQUEST"
+        const val ACTION_END_WAIT = "io.github.zawa356.romlogger.action.END_WAIT"
+        /** Pause between two cycles while waiting. */
+        const val WAITING_INTERVAL_MS = 10_000L
+        const val WAIT_WITHOUT_ADAPTER_MS = 30 * 60_000L
+
+        @Volatile private var live: MeasurementService? = null
+
+        /** The service is up, recording or waiting. */
+        val running: Boolean get() = live != null
+
+        /** Starts a run in the waiting service. False when it does not wait: start it with [startIntent]. */
+        fun startWhileWaiting(): Boolean = live?.takeIf { it.waiting }?.start(requested = false) ?: false
+
+        /** Same for a request passed on by the Server. */
+        fun startByRequest(): Boolean = live?.takeIf { it.waiting }?.start(requested = true) ?: false
+
+        fun waitIntent(context: Context): Intent = Intent(context, MeasurementService::class.java).setAction(ACTION_WAIT)
+
+        internal fun endWaitIntent(context: Context): Intent = waitIntent(context).setAction(ACTION_END_WAIT)
+
         const val CHANNEL_ID = "measurement"
         const val NOTIFICATION_ID = 1001
         const val REFUSED_NOTIFICATION_ID = 1002

@@ -30,6 +30,8 @@ class SsmParameterAddress(
     val decode: (ByteArray) -> Double?,
     /** The control unit that has these addresses. */
     val module: SsmModule,
+    /** Index of the lowest mantissa byte of a four-byte float; null for everything that is not one. */
+    val lowByte: Int? = null,
 ) {
     constructor(parameterId: String, addresses: List<Int>, byteLength: Int, decode: (ByteArray) -> Double?) :
         this(parameterId, addresses, byteLength, decode, SsmModule.ENGINE)
@@ -39,6 +41,17 @@ class SsmParameterAddress(
         require(byteLength in 1..8) { "byteLength out of range" }
         require(addresses.size == byteLength) { "addresses.size must equal byteLength" }
         require(addresses.all { it in 0..SsmProtocol.MAX_ADDRESS }) { "address out of 24-bit range" }
+        require(lowByte == null || byteLength == 4 && lowByte in 0..3) { "lowByte of something that is no float" }
+    }
+
+    /**
+     * A float read without its lowest byte, which counts as 0: at most 0.0031 % off, one address less.
+     * Null for other items, where every byte matters.
+     */
+    fun withoutLowByte(): SsmParameterAddress? = lowByte?.let { low ->
+        SsmParameterAddress(parameterId, addresses.filterIndexed { i, _ -> i != low }, 3, { b ->
+            decode(ByteArray(4) { i -> if (i == low) 0 else b[if (i < low) i else i - 1] })
+        }, module)
     }
 
     override fun toString(): String = "SsmParameterAddress($parameterId, bytes=$byteLength)"

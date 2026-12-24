@@ -76,6 +76,7 @@ class RemoteDisplayPresetReceiverTest {
     /** A display the user made on the device. */
     private var own: DisplayPreset? = null
     private var state = LoggerState.LOGGING
+    private var waiting = false
     private val api = FakeApi()
     private var r = receiver()
 
@@ -91,7 +92,7 @@ class RemoteDisplayPresetReceiverTest {
                 if (saveWorks) { selected = it; selections++ }
                 if (dieAfterSave) throw Death()
                 saveWorks
-            }, ownPreset = { id -> own.takeIf { it?.presetId == id } }))
+            }, ownPreset = { id -> own.takeIf { it?.presetId == id } }, waiting = { waiting }))
 
     private fun snapshot() = SessionSnapshot(state, "run-1", null, null, listOfNotNull(speed?.let {
         val p = StandardParameters.VEHICLE_SPEED
@@ -126,6 +127,17 @@ class RemoteDisplayPresetReceiverTest {
         override fun claim(req: WireClaimRequest) = error("not allowed")
         override fun report(req: WireReportRequest) = error("not allowed")
         override fun reconcile(req: WireReconcileRequest) = error("not allowed")
+    }
+
+    /** 1.3: the display is independent of the recording. */
+    @Test fun aDisplayIsAlsoShownWhileNothingIsRecorded() {
+        state = LoggerState.STOPPED
+        api.offer = offer("offer_custom")
+        r.pollOnce()
+        assertEquals(0, api.claims)
+        waiting = true
+        r.pollOnce()
+        assertEquals("applied", states().single().first)
     }
 
     private fun seconds(n: Int) = repeat(n) { now += 1000; r.tick() }

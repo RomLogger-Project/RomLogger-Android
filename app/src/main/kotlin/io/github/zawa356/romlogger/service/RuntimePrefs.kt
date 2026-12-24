@@ -1,6 +1,7 @@
 package io.github.zawa356.romlogger.service
 
 import android.content.Context
+import io.github.zawa356.romlogger.core.acquisition.StoredUserStop
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -81,6 +82,27 @@ class RuntimePrefs(
         get() = prefs.getBoolean(KEY_USB_STARTED_RUN, false)
         set(value) { prefs.edit().putBoolean(KEY_USB_STARTED_RUN, value).apply() }
 
+    /** The last user stop (see UserStop); durable, because the process may end while nothing is recorded. */
+    fun loadUserStop(): StoredUserStop? = runCatching {
+        if (!prefs.contains(KEY_USER_STOP_AT)) null
+        else StoredUserStop(prefs.getLong(KEY_USER_STOP_AT, 0), prefs.getLong(KEY_USER_STOP_SLEPT, 0),
+            prefs.getInt(KEY_USER_STOP_BOOT, -1).takeIf { it >= 0 })
+    }.getOrNull()
+
+    fun saveUserStop(stop: StoredUserStop?) {
+        commitWithRetry {
+            prefs.edit().apply {
+                if (stop == null) { remove(KEY_USER_STOP_AT); remove(KEY_USER_STOP_SLEPT); remove(KEY_USER_STOP_BOOT) }
+                else { putLong(KEY_USER_STOP_AT, stop.atElapsedMs); putLong(KEY_USER_STOP_SLEPT, stop.sleptMs); putInt(KEY_USER_STOP_BOOT, stop.boot ?: -1) }
+            }.commit()
+        }
+    }
+
+    /** The service waits for a start and records nothing: a restart by the system must not begin a recording. */
+    var serviceWaiting: Boolean
+        get() = runCatching { prefs.getBoolean(KEY_SERVICE_WAITING, false) }.getOrDefault(false)
+        set(value) { if (serviceWaiting != value) commitWithRetry { prefs.edit().putBoolean(KEY_SERVICE_WAITING, value).commit() } }
+
     companion object {
         /** Attempts for a durable write before it is reported as failed (Issue #31). */
         const val COMMIT_ATTEMPTS = 3
@@ -99,6 +121,10 @@ class RuntimePrefs(
         private const val KEY_USB_STARTED_RUN = "usb_started_run"
         private const val KEY_GNSS_UPLOAD = "gnss_upload_enabled"
         private const val KEY_REMOTE_CHANGES_ALLOWED = "remote_measurement_changes_allowed"
+        private const val KEY_USER_STOP_AT = "user_stop_elapsed_ms"
+        private const val KEY_USER_STOP_SLEPT = "user_stop_slept_ms"
+        private const val KEY_USER_STOP_BOOT = "user_stop_boot"
+        private const val KEY_SERVICE_WAITING = "service_waiting"
         /** User decision (S3 instructions §1): GNSS upload is ON by default. */
         const val DEFAULT_GNSS_UPLOAD = true
         /** Provisional default (user decision pending): attach = intent to log. */

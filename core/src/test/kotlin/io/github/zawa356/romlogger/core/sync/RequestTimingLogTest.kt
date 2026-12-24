@@ -28,6 +28,16 @@ class RequestTimingLogTest {
         assertTrue(Regex("POST batches 200 connect bytes=5 sent=\\d+ms answered=\\d+ms end=\\d+ms").matches(lines.single()), lines.single())
     }
 
+    @Test fun aCompressedBatchNamesItsOriginalSize() {
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(MockResponse().setBody("{}"))
+            client.newCall(Request.Builder().url(server.url("/api/v1/telemetry/batches")).header("Content-Encoding", "gzip")
+                .tag(UncompressedSize::class.java, UncompressedSize(4000)).post("12345".toRequestBody()).build()).execute().close()
+        }
+        assertTrue(Regex("POST batches 200 connect bytes=5 gzip raw=4000 sent=\\d+ms answered=\\d+ms end=\\d+ms").matches(lines.single()), lines.single())
+    }
+
     @Test fun aFailureNamesOnlyItsType() {
         val server = MockWebServer().also { it.start() }
         val url = server.url("/x/status")

@@ -66,7 +66,7 @@ class OkHttpAgentApi(
     override fun postBatch(req: WireBatchRequest): ApiResult<WireBatchResponse> {
         val json = encodeBatch(req).toByteArray(Charsets.UTF_8)
         if (!gzipAnnounced || gzipRefused || json.size < GZIP_MIN_BYTES) return postBatchBody(json, gzip = false).result
-        val answer = postBatchBody(gzip(json), gzip = true)
+        val answer = postBatchBody(gzip(json), gzip = true, rawBytes = json.size)
         val error = answer.result as? ApiResult.HttpError ?: return answer.result
         when {
             // An older Server or a relay answered, not one that knows gzip.
@@ -79,10 +79,10 @@ class OkHttpAgentApi(
 
     private class BatchAnswer(val result: ApiResult<WireBatchResponse>, val announced: Boolean)
 
-    private fun postBatchBody(body: ByteArray, gzip: Boolean): BatchAnswer {
+    private fun postBatchBody(body: ByteArray, gzip: Boolean, rawBytes: Int = body.size): BatchAnswer {
         var announced = false
         val result = exchange("POST", listOf("telemetry", "batches"), SentOnce(body.toRequestBody(JSON_MEDIA)), "application/json",
-            client, contentEncoding = if (gzip) "gzip" else null) { resp ->
+            client, contentEncoding = if (gzip) "gzip" else null, rawBytes = rawBytes) { resp ->
             announced = announcesGzip(resp.headers("Accept-Encoding"))
             if (resp.code < 500) gzipAnnounced = announced // a 5xx says nothing about gzip (§4.6)
             handle(resp, WireBatchResponse.serializer())
@@ -92,7 +92,7 @@ class OkHttpAgentApi(
 
     override fun postStatus(req: WireStatusRequest): ApiResult<WireStatusResult> =
         call("POST", listOf("status"),
-            WireJson.keepNulls.encodeToString(WireStatusRequest.serializer(), req),
+            encodeStatus(req),
             WireStatusResult.serializer())
 
     override fun claim(req: WireClaimRequest): ApiResult<WireClaimResponse> =
@@ -123,6 +123,16 @@ class OkHttpAgentApi(
     override fun reportDisplay(req: WireDisplayReportRequest): ApiResult<WireStatusResult> =
         call("POST", listOf("display", req.displayRequestId, "reports"),
             WireJson.keepNulls.encodeToString(WireDisplayReportRequest.serializer(), req),
+            WireStatusResult.serializer())
+
+    override fun claimRecording(req: WireRecordingClaimRequest): ApiResult<WireRecordingClaimResponse> =
+        call("POST", listOf("recording", "claim"),
+            WireJson.keepNulls.encodeToString(WireRecordingClaimRequest.serializer(), req),
+            WireRecordingClaimResponse.serializer())
+
+    override fun reportRecording(req: WireRecordingReportRequest): ApiResult<WireStatusResult> =
+        call("POST", listOf("recording", req.recordingRequestId, "reports"),
+            WireJson.keepNulls.encodeToString(WireRecordingReportRequest.serializer(), req),
             WireStatusResult.serializer())
 
     override fun checkDefinition(req: WireDefinitionCheckRequest): ApiResult<WireDefinitionCheckResponse> =
@@ -159,6 +169,7 @@ class OkHttpAgentApi(
         accept: String,
         http: OkHttpClient,
         contentEncoding: String? = null,
+        rawBytes: Int = 0,
         handle: (Response) -> ApiResult<T>,
     ): ApiResult<T> {
         val base = when (val v = validateBaseUrl(baseUrlProvider())) {
@@ -177,7 +188,12 @@ class OkHttpAgentApi(
             .url(url)
             .header("Authorization", "Bearer $token")
             .header("Accept", accept)
-            .apply { contentEncoding?.let { header("Content-Encoding", it) } }
+            .apply {
+                contentEncoding?.let {
+                    header("Content-Encoding", it)
+                    tag(UncompressedSize::class.java, UncompressedSize(rawBytes))
+                }
+            }
             .method(method, body)
             .build()
 
@@ -227,6 +243,12 @@ class OkHttpAgentApi(
     }
 
     companion object {
+        /** `logger_state_reason` is left out when there is none: Servers before recording start v1 refuse unknown keys. */
+        fun encodeStatus(req: WireStatusRequest): String {
+            val all = WireJson.keepNulls.encodeToJsonElement(WireStatusRequest.serializer(), req).jsonObject
+            return (if (req.loggerStateReason == null) JsonObject(all - "logger_state_reason") else all).toString()
+        }
+
         /**
          * Claim JSON. `applied_plan_revision_id` is present only when [WireClaimRequest.includeAppliedPlan]
          * (wire v1.3), then as a UUID or an explicit null; otherwise the key is absent (legacy).

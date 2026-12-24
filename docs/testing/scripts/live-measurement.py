@@ -8,6 +8,8 @@ snapshot: what can be requested is only what the device itself has reported.
   measure.sh list    <vehicle_id>
   measure.sh request <vehicle_id> <purpose> <parameter_id>:<rate_hz> ...
   measure.sh status  <vehicle_id> <plan_revision_id>
+  measure.sh start-recording  <vehicle_id>
+  measure.sh recording-status <vehicle_id> <recording_request_id>
 """
 import json
 import sys
@@ -27,6 +29,12 @@ elif action == "request":
     out = request_measurement_change(who, vehicle, purpose, parameters)
 elif action == "status":
     out = service.get_plan_status(who, vehicle, rest[0])
+elif action == "start-recording":
+    from product_v1.recording.service import request_recording_start
+    out = request_recording_start(who, vehicle)
+elif action == "recording-status":
+    from product_v1.recording.service import get_recording_status
+    out = get_recording_status(who, vehicle, rest[0])
 else:
     sys.exit(__doc__)
 print(json.dumps(out, default=str))

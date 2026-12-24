@@ -103,4 +103,6 @@ class LiveScopedAgentApi(
         call(req.deviceId, req.vehicleId) { it.putCapabilitySnapshot(snapshotId, req) }
     override fun claimDisplay(req: WireDisplayClaimRequest) = call(req.deviceId, req.vehicleId) { it.claimDisplay(req) }
     override fun reportDisplay(req: WireDisplayReportRequest) = call(req.deviceId, req.vehicleId) { it.reportDisplay(req) }
+    override fun claimRecording(req: WireRecordingClaimRequest) = call(req.deviceId, req.vehicleId) { it.claimRecording(req) }
+    override fun reportRecording(req: WireRecordingReportRequest) = call(req.deviceId, req.vehicleId) { it.reportRecording(req) }
 }

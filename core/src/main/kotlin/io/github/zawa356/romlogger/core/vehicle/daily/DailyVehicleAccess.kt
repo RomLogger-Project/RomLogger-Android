@@ -68,6 +68,8 @@ enum class RunStartTrigger {
     MANUAL,
     /** USB attach auto-start (needs the user's auto-start switch). */
     USB_ATTACH,
+    /** The owner asked for it through the Server; the permission for remote changes was checked before. */
+    REMOTE_REQUEST,
     /** Service restarted by the system after process death (treated like an automatic start). */
     PROCESS_RESTART,
 }
@@ -135,7 +137,7 @@ class DailyRunAuthorization internal constructor(
     @get:Synchronized val consecutiveReconnects: Int get() = consecutive
     @get:Synchronized val totalReconnects: Int get() = total
 
-    /** S10: started without the owner's tap (allowed by the auto-start switch): may stand by for the ECU. */
+    /** S10: started without the owner's tap (allowed by the auto-start switch or asked for remotely): may stand by for the ECU. */
     val automatic: Boolean get() = trigger != RunStartTrigger.MANUAL
 
     /** S10: the quick reconnects are used up and the run is waiting for the ECU at the slow pace. */
@@ -274,7 +276,7 @@ class DailyVehicleAccess(
     /** User-facing (Japanese) refusal reason for [trigger], or null when a run may open the vehicle. */
     fun refusal(trigger: RunStartTrigger, usbAutoStartEnabled: Boolean): String? = when {
         !acknowledgement.isAcknowledged -> "車両読取の安全確認（初回のみ）が済んでいません"
-        trigger != RunStartTrigger.MANUAL && !usbAutoStartEnabled ->
+        trigger != RunStartTrigger.MANUAL && trigger != RunStartTrigger.REMOTE_REQUEST && !usbAutoStartEnabled ->
             "自動開始では車両を読み取りません（USB 自動開始が OFF）。画面の開始ボタンから開始してください"
         else -> null
     }

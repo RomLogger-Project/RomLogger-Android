@@ -45,6 +45,13 @@ class BackgroundCycle(
      */
     private val displayPoll: () -> Any? = { },
     private val displayScheduler: RemotePollScheduler = RemotePollScheduler(slowMs = remoteIntervalMs),
+    /**
+     * Asks for a request to start a recording: first while nothing is recorded, last otherwise (then it only
+     * confirms that the recording runs). [recordingUrgent]: one is being worked on or its result is not sent yet.
+     */
+    private val recordingPoll: () -> Any? = { },
+    private val recordingUrgent: () -> Boolean = { false },
+    private val recordingScheduler: RemotePollScheduler = RemotePollScheduler(slowMs = RECORDING_POLL_MS),
     /** Told after the telemetry part of every cycle: how many batches were tried and how it ended. */
     private val onTelemetry: (Int, SyncCycleResult) -> Unit = { _, _ -> },
 ) : SyncRunner {
@@ -58,7 +65,7 @@ class BackgroundCycle(
 
     override fun runOnce(): SyncCycleResult {
         val fast = runCatching(remoteFast).getOrDefault(false)
-        if (fast) remoteStep(fast)
+        if (fast) remoteStep(fast) else recordingStep()
         var result = sendTelemetry()
         val now = clock.nowMs()
         if (now - lastStatusMs >= statusIntervalMs) {
@@ -76,6 +83,7 @@ class BackgroundCycle(
         if (!fast) remoteStep(fast)
         val displayNow = clock.nowMs()
         if (displayScheduler.due(displayNow, fast)) displayScheduler.onPolled(displayNow, runCatching(displayPoll).getOrNull())
+        if (fast) recordingStep()
         if (now - lastPurgeMs >= purgeIntervalMs) {
             lastPurgeMs = now
             runCatching { purgeAcked() }
@@ -118,8 +126,16 @@ class BackgroundCycle(
         remoteScheduler.onPolled(now, outcome)
     }
 
-    private companion object {
-        const val MAX_BATCHES = 5
-        const val MORE_BATCHES_WITHIN_MS = 3_000L
+    private fun recordingStep() {
+        val now = clock.nowMs()
+        if (!recordingScheduler.due(now, runCatching(recordingUrgent).getOrDefault(false))) return
+        recordingScheduler.onPolled(now, runCatching(recordingPoll).getOrNull())
+    }
+
+    companion object {
+        /** A request is valid for 30 s at least (recording start v1). */
+        const val RECORDING_POLL_MS = 10_000L
+        private const val MAX_BATCHES = 5
+        private const val MORE_BATCHES_WITHIN_MS = 3_000L
     }
 }

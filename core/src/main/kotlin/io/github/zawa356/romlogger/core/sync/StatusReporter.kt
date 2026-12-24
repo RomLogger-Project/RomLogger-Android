@@ -18,7 +18,11 @@ class StatusReporter(
     private val settings: () -> AppSettings,
     private val clock: Clock,
     private val agentVersion: String,
+    /** Why nothing is recorded / the ECU is not read ([LoggerStateReason]); null = say nothing (also for an older Server). */
+    private val stateReason: (SessionSnapshot) -> String? = { null },
 ) {
+    @Volatile private var reasonRefused = false
+
     /** Null when device/vehicle are not provisioned (no report possible). */
     fun build(snapshot: SessionSnapshot, stats: SpoolStats): WireStatusRequest? {
         val s = settings()
@@ -46,6 +50,7 @@ class StatusReporter(
             profileRevisionId = snapshot.profileRevisionId?.takeIf { isUuid(it) },
             ecuState = snapshot.sources[ChannelKind.ECU]?.status?.name?.lowercase(),
             linkErrorCount = null,
+            loggerStateReason = if (reasonRefused) null else stateReason(snapshot),
         )
     }
 
@@ -53,7 +58,12 @@ class StatusReporter(
     fun report(snapshot: SessionSnapshot, stats: SpoolStats): ApiResult<WireStatusResult> {
         val req = build(snapshot, stats) ?: return ApiResult.NotConfigured("device or vehicle not provisioned")
         return try {
-            api.postStatus(req)
+            val r = api.postStatus(req)
+            if (req.loggerStateReason != null && r is ApiResult.HttpError && r.httpStatus == 422) {
+                // A Server that does not know the key drops the whole status: without it until the next restart.
+                reasonRefused = true
+                api.postStatus(req.copy(loggerStateReason = null))
+            } else r
         } catch (e: Exception) {
             ApiResult.NetworkError("status report failed: ${e.javaClass.simpleName}")
         }

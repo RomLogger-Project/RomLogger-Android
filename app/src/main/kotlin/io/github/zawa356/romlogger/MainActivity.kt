@@ -202,7 +202,9 @@ class MainActivity : ComponentActivity() {
                     onSetGnssUpload = { graph.setGnssUpload(it) },
                     onSetDeviceSensorMode = { graph.setDeviceSensorMode(it) },
                     onSetRemotePermission = { on ->
-                        if (!graph.runtimePrefs.setRemoteChangesAllowed(on)) {
+                        val stored = graph.runtimePrefs.setRemoteChangesAllowed(on)
+                        if (on) waitForRecordingRequests()
+                        if (!stored) {
                             val msg = if (on) "遠隔変更の許可を保存できなかったため、OFFのままです"
                                 else "OFFを保存できませんでした。今は止まっていますが、アプリの再起動後にONへ戻ることがあります"
                             android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show()
@@ -331,6 +333,25 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    /** Nothing recorded and requests to start allowed: the service waits for them (it ignores this during a run). */
+    private fun waitForRecordingRequests() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            if (io.github.zawa356.romlogger.service.MeasurementService.running || graph.runSequencer.runActive ||
+                !graph.waitsForRecordingRequests()) return@launch
+            runCatching {
+                androidx.core.content.ContextCompat.startForegroundService(this@MainActivity,
+                    io.github.zawa356.romlogger.service.MeasurementService.waitIntent(this@MainActivity))
+            }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // After onCreate has handled an attach intent; a run it started is not started twice.
+        graph.usbAutoStart.onAppShown(graph.usbAttach.state.value)
+        waitForRecordingRequests()
     }
 
     override fun onNewIntent(intent: Intent) {

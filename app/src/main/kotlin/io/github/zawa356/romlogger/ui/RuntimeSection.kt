@@ -116,10 +116,10 @@ fun UsbAutoStartSection(ui: RuntimeUi, callbacks: RuntimeCallbacks, showStatus: 
             Switch(checked = ui.usbAutoStart, onCheckedChange = callbacks.onSetUsbAutoStart)
         }
         Text(
-            "アダプター接続とUSB許可で記録を開始し、自動開始した記録はアダプターが外れて" +
+            "アダプターを接続したとき、または接続したままアプリを開いたときに記録を開始し、自動開始した記録はアダプターが外れて" +
                 "${UsbAutoStartController.DEFAULT_DETACH_GRACE_MS / 1000}秒以内に戻らなければ停止します。" +
                 "手動で開始した記録は止めません。自動開始した記録は、エンジン始動前など ECU が応答しない間も最長約30分待って読み取りを始めます。" +
-                "停止ボタンで止めたときは、アダプターが${UsbAutoStartController.DEFAULT_DETACH_GRACE_MS / 1000}秒以上外れてから再び接続されるまで自動開始しません。",
+                "停止ボタンで止めたときは、アダプターが${UsbAutoStartController.DEFAULT_DETACH_GRACE_MS / 1000}秒以上外れるか、本体が同じ時間以上スリープする（エンジン停止など）まで自動開始しません。",
             color = MeterColors.Dim, fontSize = 13.sp,
         )
         if (showStatus) UsbStatusLine(ui)
@@ -164,8 +164,10 @@ fun RemotePermissionSection(ui: RuntimeUi, callbacks: RuntimeCallbacks) {
         Text(
             "ONにすると、記録中だけServerから計測計画（読み取り項目と周期だけ）を受け取り、記録を続けたまま切り替えます。" +
                 "設定は次の記録やアプリの再起動後も続き、OFFにすると新しい変更を受け取りません。" +
-                "Serverから記録を開始・再開することや、この設定をONにすることはできません。" +
-                "記録を停止すると変更も止まります。ECUを読み取れていない間は切り替えません。" +
+                "AIに頼んだ記録開始も受け取ります。停止した後でも、停止より後に頼んだものなら記録を始めます。" +
+                "そのため、記録していない間も通知を出してServerへ10秒ごとに確認します（アダプターがない状態が30分続くと終わります）。" +
+                "Serverからこの設定をONにすることはできません。" +
+                "ECUを読み取れていない間は計測を切り替えません。" +
                 "切替の直後にECUを正常に読み取れなかった場合は、安全を確認できるときだけ元の計測に1回戻し、" +
                 "戻せないときはその記録のECU読取を停止します（位置と加速度の記録は続きます）。" +
                 "メーターの表示項目の変更も受け取り、走行中でもすぐに切り替えます。計測には影響しません。" +

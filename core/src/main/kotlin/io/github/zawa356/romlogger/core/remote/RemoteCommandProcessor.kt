@@ -67,6 +67,13 @@ class RemoteCommandProcessor(
     private val enabled: () -> Boolean = { true },
     /** S5: Server contract extensions (#144-#146 candidates); LEGACY = Server main dc82937 wire. */
     private val features: RemoteContractFeatures = RemoteContractFeatures.LEGACY,
+    /** (ConnectionScope.registrationKey, profile revision) -> already registered at that Server. */
+    private val profileRegistered: (String, String) -> Boolean = { _, _ -> true },
+    /**
+     * False while the ECU of the current run is not read (yet): a change of the measurement would be refused
+     * then, so it stays queued at the Server. Reports and reconcile go on.
+     */
+    private val mayClaim: () -> Boolean = { true },
 ) {
     private var recovered = false
 
@@ -123,6 +130,7 @@ class RemoteCommandProcessor(
         } else {
             revision = snap.revision
         }
+        if (!mayClaim()) return PollOutcome.NoCommand
         val claim = api.claim(WireClaimRequest(
             deviceId = cfg.deviceId, vehicleId = cfg.vehicleId,
             currentPlanRevisionId = claimPlanRevision(),
@@ -166,9 +174,11 @@ class RemoteCommandProcessor(
      * a switch that read nothing, GNSS without a fix or with upload OFF). [scope]: ConnectionScope.registrationKey.
      */
     @Synchronized
-    fun profilesAwaitedByResults(scope: String): List<String> = journal.pendingReports(scope)
-        .filter { it.state == CommandState.APPLIED_UNVERIFIED || it.state == CommandState.VERIFIED }
-        .flatMap { it.observedProfileRevisionIds ?: listOfNotNull(it.observedProfileRevisionId) }.distinct()
+    fun profilesAwaitedByResults(scope: String): List<String> = journal.pendingReports(scope).flatMap(::awaitedProfiles).distinct()
+
+    private fun awaitedProfiles(r: CommandJournal.Report): List<String> =
+        if (r.state != CommandState.APPLIED_UNVERIFIED && r.state != CommandState.VERIFIED) emptyList()
+        else r.observedProfileRevisionIds ?: listOfNotNull(r.observedProfileRevisionId)
 
     /** Local user decision: stop listing an `unknown` entry in reconcile (never re-executes it). */
     @Synchronized
@@ -296,7 +306,7 @@ class RemoteCommandProcessor(
 
     private fun finish(cfg: Cfg, commandId: String, state: CommandState, reason: String?): PollOutcome {
         record(commandId, state, reason)
-        flushReports(cfg)
+        flushReports(cfg, holdForProfiles = true)
         return PollOutcome.Processed(commandId, state, reason)
     }
 
@@ -328,8 +338,11 @@ class RemoteCommandProcessor(
     /** Retry-After (or -1) of the last report delivery error in this poll; null = none. */
     private var reportFailure: Long? = null
 
-    private fun flushReports(cfg: Cfg) {
+    private fun flushReports(cfg: Cfg, holdForProfiles: Boolean = false) {
         for (r in journal.pendingReports(cfg.scope)) {
+            // A new profile is registered by the next telemetry cycle, before the next poll: until then the
+            // Server would only refuse the result. That poll sends it in any case (the bounded wait applies).
+            if (holdForProfiles && awaitedProfiles(r).any { !profileRegistered(cfg.scope, it) }) return
             if (!sendReport(cfg, r)) return
         }
     }

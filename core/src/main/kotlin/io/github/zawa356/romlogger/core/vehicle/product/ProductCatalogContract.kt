@@ -79,6 +79,12 @@ interface ProductCatalog {
     /** Like [items], judged for the connected ECU: its ROM ID and capability bits decide what is available. */
     fun items(init: SsmInitResponse?): List<CatalogItem>
 
+    /**
+     * Named item -> the other item of [items] that this ECU is asked for in its place ("ecu.iam" ->
+     * "ecu.E31"). [items] of the connected ECU leaves the second one out, although it can be read.
+     */
+    fun standIns(init: SsmInitResponse): Map<String, String>
+
     /** Scale the definition suggests for a gauge and the decimals of its display format; null for an unknown item. */
     fun gauge(parameterId: String): GaugeHint?
 

@@ -21,6 +21,12 @@ interface AgentApi {
     fun reportDisplay(req: WireDisplayReportRequest): ApiResult<WireStatusResult> =
         ApiResult.NotConfigured("display_delivery_not_supported")
 
+    // Recording start v1: independent of the command and display calls.
+    fun claimRecording(req: WireRecordingClaimRequest): ApiResult<WireRecordingClaimResponse> =
+        ApiResult.NotConfigured("recording_start_not_supported")
+    fun reportRecording(req: WireRecordingReportRequest): ApiResult<WireStatusResult> =
+        ApiResult.NotConfigured("recording_start_not_supported")
+
     // Logger definition delivery v1: the definition XML the owner registered on the Server.
     fun checkDefinition(req: WireDefinitionCheckRequest): ApiResult<WireDefinitionCheckResponse> =
         ApiResult.NotConfigured("definition_delivery_not_supported")
