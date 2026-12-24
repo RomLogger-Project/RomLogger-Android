@@ -6,6 +6,13 @@ import io.github.zawa356.romlogger.core.vehicle.ssm.SsmProtocol
 
 /** Which consecutive addresses are worth a block read (0xA0) of their own. */
 internal object SsmBlockReads {
+    /**
+     * Below are the numbers of the standard logger items (0x000008 ...), which the ECU only looks up for 0xA8. It answers
+     * a block read there without an error, but with FF in every byte (owner's car, 2026-12-24). Items of one ROM version
+     * have real memory addresses (0x02.... and 0xFF....), where a block read gave the right value.
+     */
+    private const val MEMORY_START = 0x10000
+
     /** Bytes on the wire of a request and its answer besides the addresses, plus the pause between two requests (8 ms). */
     private const val LIST_BYTES = 13 + 4
     private const val BLOCK_BYTES = 17 + 4
@@ -17,7 +24,7 @@ internal object SsmBlockReads {
     /** Blocks and the items that stay in an address list, whichever takes the least time. */
     fun split(items: List<SsmParameterAddress>): Pair<List<List<SsmParameterAddress>>, List<SsmParameterAddress>> {
         val runs = ArrayList<MutableList<SsmParameterAddress>>()
-        for (p in items.filter { p -> p.addresses.zipWithNext().all { (a, b) -> b == a + 1 } }.sortedBy { it.addresses.first() }) {
+        for (p in items.filter { p -> p.addresses.first() >= MEMORY_START && p.addresses.zipWithNext().all { (a, b) -> b == a + 1 } }.sortedBy { it.addresses.first() }) {
             val run = runs.lastOrNull()
             if (run != null && run.last().addresses.last() + 1 == p.addresses.first() &&
                 run.sumOf { it.byteLength } + p.byteLength <= SsmProtocol.MAX_BLOCK_LENGTH) run += p

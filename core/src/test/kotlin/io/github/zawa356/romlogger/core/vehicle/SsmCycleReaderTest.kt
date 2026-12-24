@@ -18,7 +18,7 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalCoroutinesApi::class)
 class SsmCycleReaderTest {
     private val clock = ManualClock()
-    private val ecu = FakeVehicleTransport(clock, echo = true).also { e -> repeat(0x40) { e.putMemory(0x100 + it, it) } }
+    private val ecu = FakeVehicleTransport(clock, echo = true).also { e -> repeat(0x40) { e.putMemory(0x100 + it, it); e.putMemory(RAM + it, it) } }
     private val reader = SsmReader(ecu, clock)
     private fun p(id: String, at: Int, bytes: Int = 1) = SsmParameterAddress.contiguous(id, at, bytes) { it.last().toDouble() }
     private val fast = listOf(p("a", 0x101), p("b", 0x110, 2))
@@ -198,14 +198,28 @@ class SsmCycleReaderTest {
     @Test fun blocksAreUsedOnlyWhereTheySaveTime() {
         fun split(vararg items: SsmParameterAddress) = SsmBlockReads.split(items.toList()).let { (b, s) ->
             b.map { r -> r.joinToString("") { it.parameterId } } to s.joinToString("") { it.parameterId } }
-        assertEquals(listOf("f") to "", split(p("f", 0x100, 4)), "one float alone")
-        assertEquals(emptyList<String>() to "fa", split(p("f", 0x100, 4), p("a", 0x120)), "a second request costs more")
-        assertEquals(listOf("fg") to "a", split(p("g", 0x104, 4), p("a", 0x120), p("f", 0x100, 4)))
-        assertEquals(emptyList<String>() to "a", split(p("a", 0x100)))
+        assertEquals(listOf("f") to "", split(p("f", RAM, 4)), "one float alone")
+        assertEquals(emptyList<String>() to "fa", split(p("f", RAM, 4), p("a", RAM + 0x20)), "a second request costs more")
+        assertEquals(listOf("fg") to "a", split(p("g", RAM + 4, 4), p("a", 0x120), p("f", RAM, 4)))
+        assertEquals(emptyList<String>() to "a", split(p("a", RAM)))
+    }
+
+    /**
+     * Drive of 2026-12-24: 32 items did not fit one request, and 0x0D to 0x15 were read as a block whenever the
+     * intake air temperature closed the gap. The ECU filled that answer with FF: 255 km/h, throttle 100 %, 215 C.
+     */
+    @Test fun theLoggerAddressesOfTheEcuAreNeverReadAsABlock() {
+        repeat(9) { ecu.putMemory(0x0D + it, it + 1) }
+        repeat(34) { ecu.putMemory(0x200 + 2 * it, it) }
+        val run = List(9) { p("r$it", 0x0D + it) }
+        val c = cycles(items = run + List(34) { p("p$it", 0x200 + 2 * it) }) // 43 addresses
+        repeat(6) { assertEquals(List(9) { i -> i + 1.0 }, c.next().values.filter { it.parameterId.startsWith("r") }.map { it.value }) }
+        assertFalse(c.continuous)
+        assertTrue(modes().none { it.startsWith("a0") })
     }
 
     @Test fun blockReadsGiveTheSameValuesAndAreGivenUpWhenUnanswered() {
-        val floats = listOf(p("f", 0x100, 4), p("a", 0x120), p("g", 0x104, 4))
+        val floats = listOf(p("f", RAM, 4), p("a", 0x120), p("g", RAM + 4, 4))
         assertEquals("f=3 g=7 a=32", reader.poll(reader.plan(floats, blockReads = true)).text())
         assertTrue(modes().contains("a0:0"))
         ecu.supportsBlock = false; ecu.supportsContinuous = false
@@ -235,5 +249,10 @@ class SsmCycleReaderTest {
         runCurrent(); advanceTimeBy(2_000); runCurrent()
         src.stop()
         assertTrue(modes().none { it == "a8:1" })
+    }
+
+    private companion object {
+        /** Real memory, where the items of one ROM version are. */
+        const val RAM = 0xFF1000
     }
 }
