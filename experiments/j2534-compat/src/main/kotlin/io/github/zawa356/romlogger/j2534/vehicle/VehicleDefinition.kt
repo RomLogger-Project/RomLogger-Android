@@ -1,6 +1,7 @@
 package io.github.zawa356.romlogger.j2534.vehicle
 
 import io.github.zawa356.romlogger.j2534.measure.DataOrigin
+import io.github.zawa356.romlogger.j2534.measure.DefinitionConfidence
 import io.github.zawa356.romlogger.j2534.measure.ParameterKey
 import io.github.zawa356.romlogger.j2534.measure.SupportEvidence
 import io.github.zawa356.romlogger.j2534.measure.VehicleProtocol
@@ -72,8 +73,9 @@ data class ParameterDefinition(
     val supportBasis: SupportBasis,
     /** Where the definition comes from (document, version, licence). Required unless standard OBD. */
     val source: String = "",
+    val confidence: DefinitionConfidence = DefinitionConfidence.defaultFor(origin),
 ) {
-    fun key(): ParameterKey = ParameterKey(id, protocol, origin, name, unit)
+    fun key(): ParameterKey = ParameterKey(id, protocol, origin, name, unit, confidence)
 
     /** Evidence before anything was exchanged with the ECU. */
     fun initialEvidence(): SupportEvidence =
