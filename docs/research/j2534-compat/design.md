@@ -52,7 +52,7 @@ Android には J2534 .so を読み込むクライアントがない。arm64 で�
 | B. 製品の取得経路を J2534 層経由に | `SsmEcuSource` の transport を `SsmOverJ2534` に置換 | 同じ値・同じ要求バイト列を確認済みだが、層が増えるだけで利点が小さい。実アダプター・実車確認後に再評価 |
 | C. CAN/OBD-II 対応の足場 | 他車種（CAN 世代）対応が要件化したら、ISO-TP/OBD-II を `:core` へ移す | OpenPort の CAN コマンド体系は未調査。ELM327 等の別アダプターの方が安い可能性 |
 | D. RomRaider 資産へ移行 | RomRaider の SSM/ロガーを取り込む | **非推奨**: GPL で APK 全体に波及、Swing/Settings 依存で事実上の書き直し、書込み・リセット経路の混入 |
-| E. 独立 OSS 化 | J2534 層を単独公開 | ライセンス未決（licenses.md D4）。RomRaider コードを含まない状態を保てば選択肢は残る |
+| E. 独立 OSS 化 | J2534 層を単独公開 | ライセンスは MIT に決定（licenses.md §6）。独立リポジトリにするかは確認中 |
 
 ## 7. 次の試験案
 1. **アダプター単体（所有者在席時、5分程度）**: ハーネスを `--es mode grant` で起動しダイアログで OK（「常に」なし）→ `--es mode adapter`。J2534 層経由で Open/READ_VBATT/ReadVersion/Connect ISO9141/Disconnect/Close と close ACK を純正・互換機の両方で確認。WriteMsgs は呼ばない。

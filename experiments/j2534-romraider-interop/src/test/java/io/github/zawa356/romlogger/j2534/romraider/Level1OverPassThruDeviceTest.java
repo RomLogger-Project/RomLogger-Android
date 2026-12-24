@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 zawa356
 package io.github.zawa356.romlogger.j2534.romraider;
 
 import static org.junit.Assert.assertArrayEquals;
@@ -67,7 +69,11 @@ public class Level1OverPassThruDeviceTest {
             // RomRaider's timing parameters reached the backend.
             assertEquals(Integer.valueOf(1), backend.getUnmodelledConfig().get(J2534Config.P1_MAX));
             assertEquals(Integer.valueOf(1), backend.getUnmodelledConfig().get(J2534Config.P3_MIN));
-            assertEquals(Integer.valueOf(0), backend.getUnmodelledConfig().get(J2534Config.P4_MIN));
+            // P4_MIN is part of the line model: with RomRaider's 0 the 16-byte read goes out without
+            // gaps (34 ms; 109 ms with the default P4_MIN) and is not lost.
+            assertNull(backend.getUnmodelledConfig().get(J2534Config.P4_MIN));
+            assertEquals(34L, backend.getLastTransmitMs());
+            assertEquals(0, backend.getRequestsLostToSlowTransmit());
         }
         assertEquals(1, backend.getChannelCloseCalls());
         assertEquals(1, backend.getCloseCalls());

@@ -151,3 +151,9 @@
 - ハーネスの `S3CommandGuardIo`: 製品の新しい書込み（`ato3 512 4800 0`、番号なしの `ats3` 5 本）だけを許可。以前の `ato3 4608 …` は拒否になる。
 - 試験（クラウドコンテナ、合成のみ）: `./gradlew --no-daemon -q :core:test :j2534-compat:test` → core 311 件・j2534 297 件、失敗 0。追加した試験: 製品が適用した値だけ成功／アダプターが拒否した設定は成功にしない／P4_MIN なしではチャネルが開かない。ハーネスのビルドと単体試験は CI で確認。
 - NOT RUN: 実機（Beam Pro、OpenPort）、実車、RomRaider 実体を OpenPort backend に通す試験。ハーネスの adapter モードは、この変更後は実機で未確認（§9 の PASS は変更前のコマンド列）。
+
+## 12. 所有者判断の反映（2026-12-25 JST）
+
+- 決定と記録場所: `docs/research/j2534-compat/licenses.md` §6。J2534 層・ハーネスは MIT（ルート `LICENSE`）、RomRaider 接続試験用の `experiments/j2534-romraider-interop` だけ GPL-2.0-or-later（同ディレクトリの `LICENSE` と SPDX 表記）。
+- interop の試験は CI 対象外のため、§10 の P4_MIN の変更（`0fff3fe`）で `Level1OverPassThruDeviceTest` の 1 件が壊れていたことに今回気付いた。P4_MIN は回線モデルに入ったので、送信時間 34 ms・要求の取りこぼし 0 を確かめる形に直した。
+- 試験（クラウドコンテナ、`-Pj2534.romraider=true`）: 18 件中 16 成功・2 スキップ（画面が必要な level 2）。修正した試験クラスだけ再実行し、他は修正前の実行結果。

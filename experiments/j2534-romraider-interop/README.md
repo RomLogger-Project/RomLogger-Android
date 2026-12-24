@@ -9,10 +9,8 @@ RomRaider の Java J2534 クライアント層（`J2534ConnectionISO9141`）と 
 
 ## ライセンス上の扱い（重要）
 
-- **公開状態**: このリポジトリと実験ブランチは public です。したがって `src/` 以下の自作コード（interop・shim を含む）は
-  **既に公開されています**。コミットしていないのは RomRaider（GPL）のソース・jar、配布していないのは RomRaider と結合した
-  ビルド成果物です。自作コードのライセンス表記（現状 LICENSE なし）と公開継続の可否は所有者の決定待ちです
-  （[licenses.md](../../docs/research/j2534-compat/licenses.md) §3.1、D2／D3）。
+- **このディレクトリだけ GPL-2.0-or-later**（[LICENSE](LICENSE)、所有者の決定 2026-12-25）。リポジトリの他の部分は
+  MIT（ルートの [LICENSE](../../LICENSE)）です。`:core`・`:app`・`:j2534-compat` へこのディレクトリのコードを移さないでください。
 
 - RomRaider は GPL-2.0-or-later。**RomRaider のソースは本リポジトリに 1 行もコミットしていません。**
   ビルド時に固定コミット `275f5ef0e15236b062f9c0732350aedbb00746f4` を `build/romraider-checkout/` へ取得し、

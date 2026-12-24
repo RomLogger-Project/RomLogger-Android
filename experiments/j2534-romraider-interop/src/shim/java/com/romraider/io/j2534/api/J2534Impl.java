@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 zawa356
 package com.romraider.io.j2534.api;
 
 import io.github.zawa356.romlogger.j2534.api.J2534Config;
