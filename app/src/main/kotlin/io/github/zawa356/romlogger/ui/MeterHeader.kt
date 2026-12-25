@@ -178,7 +178,7 @@ private fun DisplayButton(name: String, menu: DisplayMenu, modifier: Modifier = 
                 .clickable(onClickLabel = tr("表示を切り替える")) { open = true }.padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            FitText(name, MeterColors.Text, 20.dp, Modifier.width(104.dp).fillMaxHeight(), maxLines = 2, weight = FontWeight.Bold)
+            FitText(name, MeterColors.Text, 20.dp, Modifier.weight(1f, fill = false).width(104.dp).fillMaxHeight(), maxLines = 2, weight = FontWeight.Bold)
             BarText("▾", MeterColors.Text, 20.dp)
         }
         DropdownMenu(open, onDismissRequest = { open = false }, containerColor = MeterColors.Track) {
@@ -219,10 +219,14 @@ fun StatusBar(
         val barModifier = Modifier.fillMaxWidth().height(BAR_HEIGHT).padding(horizontal = 6.dp)
         if (maxWidth < 700.dp) {
             Column {
-                Row(barModifier, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { RunPart(state) }
-                Row(barModifier, verticalAlignment = Alignment.CenterVertically) { MessagePart(state, onOpenDiagnostics, Modifier.weight(1f)) }
+                Row(barModifier, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                    RunPart(state)
+                    if (!showsSynthetic(state)) MessagePart(state, onOpenDiagnostics, Modifier.weight(1f))
+                }
+                // Debug mode only: the mark of synthetic data leaves no room for the message beside the time.
+                if (showsSynthetic(state)) Row(barModifier, verticalAlignment = Alignment.CenterVertically) { MessagePart(state, onOpenDiagnostics, Modifier.weight(1f)) }
                 Row(barModifier, Arrangement.spacedBy(8.dp, Alignment.End), Alignment.CenterVertically) {
-                    display?.let { DisplayButton(state.presetName, it) }
+                    display?.let { DisplayButton(state.presetName, it, Modifier.weight(1f, fill = false)) }
                     StartStopButton(state.loggerState, onStart, onStop)
                     settings()
                 }
@@ -245,14 +249,15 @@ private fun RunPart(state: MeterUiState) {
     state.runElapsedMs?.let { BarText(elapsedText(it), MeterColors.Text, 26.dp) }
 }
 
+private fun showsSynthetic(state: MeterUiState) = state.anySynthetic || state.vehicle?.mode == VehicleSourceMode.SYNTHETIC_SSM
+
 /** Only this part opens the details; a stray tap on a gauge never hides the gauges. */
 @Composable
 private fun MessagePart(state: MeterUiState, onOpenDiagnostics: () -> Unit, modifier: Modifier) {
     val message = statusMessage(state)
-    val synthetic = state.anySynthetic || state.vehicle?.mode == VehicleSourceMode.SYNTHETIC_SSM
     Row(modifier.fillMaxHeight().clickable(onClick = onOpenDiagnostics).semantics { contentDescription = OPEN_DIAGNOSTICS },
         Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-        if (synthetic) {
+        if (showsSynthetic(state)) {
             BarText(tr("合成データ"), Color.Black, 20.dp, Modifier.background(MeterColors.Synthetic, RoundedCornerShape(4.dp)).padding(horizontal = 8.dp))
         }
         FitText(message.text + " ›", message.color, 26.dp, Modifier.weight(1f).height(52.dp), maxLines = 2, weight = FontWeight.Bold, align = Alignment.CenterStart)

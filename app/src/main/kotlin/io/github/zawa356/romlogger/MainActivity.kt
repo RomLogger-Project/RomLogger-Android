@@ -82,6 +82,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        requestedOrientation = DeviceForm.orientation(DeviceForm.isPhone(this))
         graph.usbAutoStart // bind attach -> auto start before the first attach intent is handled
         val attachedGranted = graph.usbAttach.handleIntent(intent)
         // Cold start by the attach of an already permitted adapter: the scan made "granted" the
@@ -326,6 +327,12 @@ class MainActivity : ComponentActivity() {
             delay(2000)
         }
     }.flowOn(Dispatchers.IO).stateIn(lifecycleScope, SharingStarted.WhileSubscribed(5000), null)
+
+    /** A foldable changes between phone and tablet size without a new activity. */
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        requestedOrientation = DeviceForm.orientation(DeviceForm.isPhone(this))
+    }
 
     override fun onResume() {
         super.onResume()
