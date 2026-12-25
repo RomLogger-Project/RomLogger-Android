@@ -87,9 +87,10 @@ class ElmRead(
         facts["init_ms"] = round(ms(t0))
         facts["elm_version_claimed"] = AdapterIdentify.clean(info.identity, "ATI")
         facts["protocol"] = info.protocol.name
-        facts["ecus_answering"] = info.ecus.size
+        facts["ecus_answering"] = info.responders
         facts["headers"] = info.headersShown
         facts["echo_check"] = info.echoInterlock
+        facts["restart_proof"] = info.restartProof
         facts["refused_settings"] = info.refusedCommands.toList()
 
         val source = Elm327MeasurementSource(Elm327Obd2Transport(session), info.protocol, synthetic)

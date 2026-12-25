@@ -188,7 +188,7 @@ internal class BtModes(private val activity: Activity, private val emit: (String
                     mtu = it.mtu
                 }
             }
-            stage = "identify"
+            stage = if (mode == MODE_ELM_READ) "read" else "identify"
             opened.use { use(Opened(it, common + arrayOf("ble_profile" to profile, "mtu" to mtu))) }
         } catch (e: BleUartNotFoundException) {
             summary(mode, "NO_UART_SERVICE", *common, "gatt" to BtReport.gattLayout(e.services), *failure)

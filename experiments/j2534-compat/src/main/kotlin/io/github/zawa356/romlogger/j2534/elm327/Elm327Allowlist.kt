@@ -35,7 +35,7 @@ fun interface Elm327RequestPolicy {
 object Elm327Allowlist {
     private val AT = listOf(
         "ATZ", "ATI", // restart the adapter chip (not the ECU), identification
-        "ATE[01]", "ATL0", "ATS0", "ATH1", // text format
+        "ATE[01]", "ATL[01]", "ATS0", "ATH1", // text format
         "ATM0", "ATAL", "ATCAF1", // do not store the protocol, long messages, automatic PCI
         "ATAT[012]", "ATST(?!00)[0-9A-F]{2}", // adapter-side waiting time
         "ATSW00", // stop the periodic K-Line keep-alive

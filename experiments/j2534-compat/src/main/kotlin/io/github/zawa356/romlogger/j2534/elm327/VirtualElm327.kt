@@ -22,6 +22,8 @@ class Elm327Quirks @JvmOverloads constructor(
     val spacesStuckOn: Boolean = false,
     /** `AT L0` is answered with OK but ignored. */
     val linefeedsStuckOn: Boolean = false,
+    /** Linefeeds are on after a restart (a pin decides that on the documented chip). */
+    val linefeedsByDefault: Boolean = false,
     /** Only this many bytes of a request reach the bus (a reported defect of some clones). */
     val maxRequestBytes: Int = 8,
     /** Keeps working on a request when characters arrive, instead of `STOPPED`. */
@@ -137,6 +139,22 @@ class VirtualElm327 @JvmOverloads constructor(
         lock.notifyAll()
     }
 
+    /**
+     * The adapter restarts, as after a voltage drop: all volatile settings and unsent text are
+     * gone, and it prints its start-up text unless [banner] is false (lost on the way).
+     */
+    fun restart(banner: Boolean = true) = synchronized(lock) {
+        out.clear()
+        input.setLength(0)
+        lastLine = ""
+        defaults()
+        if (banner) emit("$eol$eol${quirks.identity}$eol$eol>", 0, false)
+    }
+
+    /** The adapter's own periodic K-Line messages; on by default, `AT SW 00` stops them. */
+    @Volatile var keepAlive = true
+        private set
+
     /** Text the host did not ask for. */
     fun injectUnsolicited(text: String) = synchronized(lock) { emit(text, 0, false) }
 
@@ -214,11 +232,16 @@ class VirtualElm327 @JvmOverloads constructor(
         return if (line.startsWith("AT")) at(line.drop(2)) else request(line)
     }
 
+    private fun defaults() {
+        echo = true; headers = false; spaces = true; linefeeds = quirks.linefeedsStuckOn || quirks.linefeedsByDefault
+        requestId = null; receiveId = null; flowId = null; flowData = false; flowMode = 0; searched = false; protocolChar = '0'
+        keepAlive = true
+    }
+
     private fun at(c: String): String {
         when {
             c == "Z" -> {
-                echo = true; headers = false; spaces = true; linefeeds = quirks.linefeedsStuckOn
-                requestId = null; receiveId = null; flowId = null; flowData = false; flowMode = 0; searched = false; protocolChar = '0'
+                defaults()
                 return "\r" + quirks.identity
             }
             c == "I" -> return quirks.identity
@@ -237,7 +260,8 @@ class VirtualElm327 @JvmOverloads constructor(
             c == "FCSM0" -> flowMode = 0
             // Id and data must have been defined before.
             c == "FCSM1" -> if (flowId != null && flowData) flowMode = 1 else return "?"
-            Regex("M[01]|AL|NL|CAF[01]|AT[012]|ST[0-9A-F]{2}|SW00|CP18|AR").matches(c) -> Unit
+            c == "SW00" -> keepAlive = false
+            Regex("M[01]|AL|NL|CAF[01]|AT[012]|ST[0-9A-F]{2}|CP18|AR").matches(c) -> Unit
             else -> return "?"
         }
         return "OK"

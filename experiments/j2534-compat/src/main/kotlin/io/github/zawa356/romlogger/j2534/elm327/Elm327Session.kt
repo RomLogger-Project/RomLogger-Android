@@ -66,6 +66,10 @@ data class Elm327Info(
     /** ECUs that answered the opening request (CAN ids or K-Line addresses); empty without headers. */
     val ecus: List<Int>,
     val headersShown: Boolean,
+    /** How many units answered the opening request; known without headers too. */
+    val responders: Int,
+    /** False: a restart shows by its text only, so any doubt about synchronisation ends the session. */
+    val restartProof: Boolean,
     val echoInterlock: Boolean,
     /** Optional commands answered with `?`. */
     val refusedCommands: Set<String>,
@@ -84,6 +88,13 @@ enum class Elm327SettingResult { OK, NOT_SUPPORTED, REFUSED, FAILED }
  * the last command), then `AT I`, and discards everything up to the known identity text. The
  * adapter works strictly in order, so an answer to an earlier request cannot come after it. If
  * that fails, the session closes the link and stays [failed]; the caller opens a new one.
+ *
+ * Restarts: a restarted adapter has lost every setting (headers, addressing, K-Line keep-alive
+ * off) and its start-up text is the same as its answer to `AT I`. The session therefore sets
+ * linefeeds (`AT L`) to the opposite of what the adapter does after a reset: from then on every
+ * answer shows by its line ends whether the settings still hold. Answers in the reset form end
+ * the session. An adapter that does not follow `AT L` offers no such proof; there every doubt
+ * that would need a resynchronisation ends the session instead.
  *
  * Not thread-safe, except [close]. The session owns [link].
  */
@@ -107,6 +118,12 @@ class Elm327Session @JvmOverloads constructor(
     private var requestTimeout = config.requestTimeoutMs
     private var answersInTime = 0
     private val refused = sortedSetOf<String>()
+
+    /** Line ends with linefeed = settings in effect; null = the adapter offers no such proof. */
+    private var linefeeds: Boolean? = null
+
+    /** From the first volatile setting on, synchronisation without proof of the settings is worthless. */
+    private var configured = false
 
     /** Facts found by [start]; null before. */
     var info: Elm327Info? = null
@@ -169,25 +186,38 @@ class Elm327Session @JvmOverloads constructor(
     private fun doStart(): Elm327Info {
         interrupt()
         // The first line may be spoiled by what an earlier user left in the adapter's input.
-        if (!(1..2).any { plain("ATZ", config.resetTimeoutMs) != null }) throw Down(Elm327Error.NO_PROMPT, "no prompt after reset; not an ELM327-like adapter?")
+        if (!(1..2).any { restart() != null }) throw Down(Elm327Error.NO_PROMPT, "no prompt after reset; not an ELM327-like adapter?")
         drain(config.quietMs)
-        plain(if (config.echoInterlock == EchoInterlock.OFF) "ATE0" else "ATE1", config.commandTimeoutMs)
+        // After a reset the echo is on. `ATE1` is sent only if needed: damaged to `E1` it would be a request.
+        if (config.echoInterlock == EchoInterlock.OFF) plain("ATE0", config.commandTimeoutMs)
+        var afterReset: Boolean? = null
         val id = (1..2).firstNotNullOfOrNull {
-            plain("ATI", config.commandTimeoutMs)?.let { t -> Elm327ReplyParser.lines(t, "ATI").lastOrNull() }?.takeIf { l -> l != "?" }
+            plain("ATI", config.commandTimeoutMs)?.also { t -> afterReset = lineEnd(t) }?.let { t -> Elm327ReplyParser.lines(t, "ATI").lastOrNull() }?.takeIf { l -> l != "?" }
         } ?: throw Down(Elm327Error.NO_PROMPT, "the adapter does not identify itself")
         // The marker must be impossible to confuse with an answer.
         if (id.length < 4 || id.all { it in "0123456789ABCDEF:" } || id == "OK") throw Down(Elm327Error.UNPARSEABLE, "the adapter's identity text cannot serve as a marker")
         identity = id
         if (config.echoInterlock != EchoInterlock.OFF) {
-            interlock = true
-            val probe = exchange("ATI", config.commandTimeoutMs)
-            if (probe == null || Elm327ReplyParser.lines(probe, null).lastOrNull() != id) {
+            interlock = echoes(id)
+            if (!interlock) {
+                plain("ATE1", config.commandTimeoutMs)
+                interlock = echoes(id)
+            }
+            if (!interlock) {
                 if (config.echoInterlock == EchoInterlock.REQUIRED) throw Down(Elm327Error.ECHO_MISMATCH, "the adapter does not echo input before CR; requests cannot be verified")
-                interlock = false
+                resyncOrThrow()
             }
         }
 
-        listOf("ATH1", "ATL0", "ATS0", "ATM0", "ATAL", "ATCAF1", "ATAT${config.adaptiveTiming}", "ATST%02X".format(config.adapterTimeoutUnits)).forEach { setting(it) }
+        // First of all settings: whatever restarts the adapter later also undoes this one.
+        val inEffect = afterReset?.not() ?: false
+        val accepted = setting(if (inEffect) "ATL1" else "ATL0")
+        if (accepted && afterReset != null) {
+            val t = exchange("ATI", config.commandTimeoutMs)
+            if (t != null && Elm327ReplyParser.lines(t, "ATI").lastOrNull() == id && lineEnd(t) == inEffect) linefeeds = inEffect
+        }
+        configured = true
+        listOf("ATH1", "ATS0", "ATM0", "ATAL", "ATCAF1", "ATAT${config.adaptiveTiming}", "ATST%02X".format(config.adapterTimeoutUnits)).forEach { setting(it) }
         val keepAliveOff = setting("ATSW00")
         val fixed = config.protocol
         if (!setting(if (fixed == null) "ATSP0" else "ATTP${fixed.number}")) throw Down(Elm327Error.NOT_UNDERSTOOD, "the adapter refuses the protocol setting")
@@ -208,12 +238,44 @@ class Elm327Session @JvmOverloads constructor(
         fun answers(r: Elm327Reply) = (r as? Elm327Reply.Messages)?.messages?.takeIf { m -> m.all { it.payload.size == 6 && it.payload[0] == 0x41.toByte() && it.payload[1] == 0.toByte() } }
         val withHeaders = answers(Elm327ReplyParser.parse(lines, protocol.framing, headers = true, identity))
         val headers = withHeaders != null
+        val senders = withHeaders.orEmpty().mapNotNull { it.ecu }.distinct()
         if (!headers) {
             // Several ECUs may have answered the functional request; each line must be a whole answer.
             val whole = Regex("(SEARCHING\\.*|BUSINIT:\\.*(OK)?)?(4100[0-9A-F]{8})?")
             if (lines.none { "4100" in it } || !lines.all { whole.matches(it) }) throw Down(Elm327Error.UNPARSEABLE, "the answer to the opening request is not understood")
         }
-        return Elm327Info(id, protocol, withHeaders.orEmpty().mapNotNull { it.ecu }.distinct(), headers, interlock, refused.toSet())
+        return Elm327Info(id, protocol, senders, headers, if (headers) senders.size else lines.count { "4100" in it }, linefeeds != null, interlock, refused.toSet())
+    }
+
+    /**
+     * `AT Z`, before anything is known about the adapter. Its input may still hold the start of
+     * a line from an earlier connection, which a CR would execute if `ATZ` itself got lost. If
+     * it echoes, the letters must be seen first; if it does not, that remains unproven.
+     */
+    private fun restart(): String? {
+        write("ATZ")
+        if (config.echoInterlock != EchoInterlock.OFF) {
+            val deadline = System.nanoTime() + config.commandTimeoutMs * NS
+            while (!inbox.contains('Z', ignoreCase = true)) {
+                val left = remaining(deadline)
+                if (left <= 0) break
+                fill(left)
+            }
+            if (inbox.any { it > ' ' } && inbox.none { it.uppercaseChar() in "TZ" }) throw Down(Elm327Error.ECHO_MISMATCH, "the reset command did not arrive intact; it was not executed")
+            inbox.setLength(0)
+        }
+        write("\r")
+        return readToPrompt(config.resetTimeoutMs)
+    }
+
+    /** Whether the adapter echoes `ATI` before its CR. No part of this line is a request, so the CR may follow anyway. */
+    private fun echoes(id: String): Boolean {
+        drain(config.quietMs)
+        write("ATI")
+        val seen = echoed("ATI")
+        write("\r")
+        val t = readToPrompt(config.commandTimeoutMs)
+        return seen && t != null && Elm327ReplyParser.lines(t, null).lastOrNull() == id
     }
 
     private fun describeProtocol(fixed: Elm327Protocol?): Elm327Protocol {
@@ -289,7 +351,7 @@ class Elm327Session @JvmOverloads constructor(
         if (++answersInTime >= 20) requestTimeout = config.requestTimeoutMs
         val reply = Elm327ReplyParser.parse(Elm327ReplyParser.lines(text, line), i.protocol.framing, i.headersShown, identity, address?.responseId)
         if (reply is Elm327Reply.Failed) {
-            if (reply.error == Elm327Error.ADAPTER_RESET) throw Down(Elm327Error.ADAPTER_RESET, "the adapter restarted; its settings are gone")
+            if (reply.error == Elm327Error.ADAPTER_RESET) throw restarted()
             if (reply.error.resync) resyncOrThrow()
         }
         return reply
@@ -413,12 +475,14 @@ class Elm327Session @JvmOverloads constructor(
      * The echo is consumed when the interlock is on.
      */
     private fun exchange(line: String, timeoutMs: Int, onEchoMismatch: () -> Unit = {}): String? {
-        if (drain(1).isNotBlank()) resyncOrThrow()
+        val unasked = drain(1)
+        // Nobody asked for an identity: a restart, whatever the settings look like.
+        if (Elm327ReplyParser.lines(unasked, null).any { Elm327ReplyParser.isRestart(it, identity) }) throw restarted()
+        if (unasked.isNotBlank()) resyncOrThrow()
         if (interlock) {
             write(line)
             if (!echoed(line)) {
-                // Make the partial line a syntax error, which the adapter answers without executing it.
-                write("ZZZZ\r")
+                abortLine()
                 readToPrompt(config.commandTimeoutMs)
                 onEchoMismatch()
                 resyncOrThrow()
@@ -428,11 +492,33 @@ class Elm327Session @JvmOverloads constructor(
         } else {
             write(line + "\r")
         }
-        return readToPrompt(timeoutMs) ?: run {
-            resyncOrThrow()
-            null
-        }
+        val text = readToPrompt(timeoutMs)
+        // A line end of the reset form alone may be a clone's oddity; the marker decides.
+        if (text == null || linefeeds != null && lineEnd(text) != linefeeds) resyncOrThrow()
+        return text
     }
+
+    /**
+     * Makes the unknown line in the adapter's input a syntax error, which it answers without
+     * executing anything. The CR follows only when a `Z` has demonstrably arrived; otherwise the
+     * link is given up with the line unexecuted (synchronising would send a CR as well).
+     */
+    private fun abortLine() {
+        write("ZZZZ")
+        val deadline = System.nanoTime() + config.commandTimeoutMs * NS
+        while (!inbox.trimEnd { it == '\u0000' }.endsWith('Z', ignoreCase = true)) {
+            val left = remaining(deadline)
+            if (left <= 0) throw Down(Elm327Error.ECHO_MISMATCH, "a damaged line could not be cancelled; it was not executed")
+            fill(left)
+        }
+        write("\r")
+    }
+
+    /** Whether the last line of [text] ends with a linefeed; null when it has no line end at all. */
+    private fun lineEnd(text: String): Boolean? =
+        text.substring(text.indexOfLast { it > ' ' } + 1).let { if ('\n' in it) true else if ('\r' in it) false else null }
+
+    private fun restarted() = Down(Elm327Error.ADAPTER_RESET, "the adapter restarted; its settings are gone")
 
     /** True when exactly [line] came back. */
     private fun echoed(line: String): Boolean {
@@ -457,6 +543,7 @@ class Elm327Session @JvmOverloads constructor(
     }
 
     private fun resyncOrThrow() {
+        if (configured && linefeeds == null) throw Down(Elm327Error.SESSION_DOWN, "synchronisation is in doubt and this adapter cannot prove that its settings still hold")
         if (!resync()) throw Down(Elm327Error.SESSION_DOWN, "synchronisation with the adapter could not be restored")
         resyncs++
     }
@@ -469,8 +556,11 @@ class Elm327Session @JvmOverloads constructor(
             while (true) {
                 val block = readToPrompt(config.commandTimeoutMs) ?: break
                 if (Elm327ReplyParser.lines(block, "ATI").lastOrNull() != marker) continue
+                // The start-up text reads the same; only the line ends tell it from the marker.
+                if (linefeeds != null && lineEnd(block) != linefeeds) throw restarted()
                 // Answers to the markers of earlier attempts may follow; let them pass.
                 val rest = drain(if (attempt == 0) config.quietMs else config.quietMs + config.commandTimeoutMs)
+                if (rest.isNotBlank() && linefeeds != null && lineEnd(rest) != linefeeds) throw restarted()
                 if (attempt > 0 || rest.isBlank()) return true
                 break
             }

@@ -19,8 +19,11 @@ import io.github.zawa356.romlogger.j2534.obd.Obd2TransportException
  *
  * Several transports (one per ECU) can share a session; each selects its pair before sending.
  *
- * On K-Line the adapter's default (functional) header is always used. When the adapter
- * refuses `AT SH`, requests stay functional and other ECUs' answers are filtered here.
+ * On K-Line the adapter's default (functional) header is always used, on CAN also when the
+ * adapter refuses `AT SH`. A request meant for one ECU then goes out only if it is a service of
+ * [FUNCTIONAL_SERVICES], which every ECU may be asked; anything else is refused. Other ECUs'
+ * answers are filtered here; where the adapter shows no sender, an answer to a functional
+ * request counts only if exactly one ECU had answered the opening request.
  */
 class Elm327Obd2Transport @JvmOverloads constructor(
     private val session: Elm327Session,
@@ -64,8 +67,9 @@ class Elm327Obd2Transport @JvmOverloads constructor(
         val to = destination(functional)
         // Before anything is written, addressing included.
         if (session.ready) session.refusal(request, to)?.let { raise(Elm327Reply.Failed(Elm327Error.REFUSED, it)) }
+        if (!functional && to == null) mayBroadcast(request)
         waitForLateAnswers(request)
-        if (to != null) address(to)
+        if (to != null) address(to, request, functional)
         when (val reply = session.request(request)) {
             is Elm327Reply.Messages -> accept(request, reply.messages)
             is Elm327Reply.Failed -> {
@@ -82,6 +86,9 @@ class Elm327Obd2Transport @JvmOverloads constructor(
     override fun receive(timeoutMs: Int): ByteArray? = queue.removeFirstOrNull()
 
     private fun accept(request: ByteArray, all: List<Elm327Message>) {
+        if (ecu == null && info.responders != 1 && session.address?.functional != false) {
+            ambiguous(request, "answer of an unknown ECU: ${info.responders} answered the opening request")
+        }
         val mine = all.filter { it.ecu == ecu }.map { it.payload }
         foreignAnswers += all.size - mine.size
         if (mine.isEmpty()) {
@@ -138,17 +145,27 @@ class Elm327Obd2Transport @JvmOverloads constructor(
     private fun destination(functional: Boolean): Elm327Address? {
         if (target != null || !info.protocol.isCan) return target
         val e = ecu
-        if (e == null && functional) return null
+        // Only while the header is untouched: another transport may have selected its own ECU since.
+        if (e == null && functional && session.address == null) return null
         val ext = info.protocol.framing == Elm327Framing.CAN_29BIT
         // Without headers the sender is unknown; the engine ECU's id is the only defensible target.
         return Elm327Address.obd(e ?: if (ext) 0x18DAF110 else 0x7E8, functional, ext)
     }
 
-    private fun address(to: Elm327Address) {
+    private fun mayBroadcast(request: ByteArray) {
+        if (request.isEmpty() || request[0].toInt() !in FUNCTIONAL_SERVICES) {
+            raise(Elm327Reply.Failed(Elm327Error.REFUSED, "this request is meant for one ECU, but the adapter cannot address it"))
+        }
+    }
+
+    private fun address(to: Elm327Address, request: ByteArray, functional: Boolean) {
         val r = session.select(to)
         if (r == Elm327SettingResult.OK) return
         // Only a generic OBD request may go out on the untouched default header instead.
-        if (r == Elm327SettingResult.NOT_SUPPORTED && target == null && session.address == null) return
+        if (r == Elm327SettingResult.NOT_SUPPORTED && target == null && session.address == null) {
+            if (!functional) mayBroadcast(request)
+            return
+        }
         raise(
             when {
                 !session.ready -> Elm327Reply.Failed(Elm327Error.SESSION_DOWN, "session is not usable")
@@ -159,6 +176,9 @@ class Elm327Obd2Transport @JvmOverloads constructor(
     }
 
     private companion object {
+        /** Services of SAE J1979 every ECU may be asked at once. */
+        val FUNCTIONAL_SERVICES = setOf(0x01, 0x09)
+
         /** Engine ECU: 11-bit, 29-bit, K-Line address. */
         val PREFERRED = setOf(0x7E8, 0x18DAF110, 0x10)
     }

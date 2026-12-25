@@ -37,11 +37,17 @@ object Elm327ReplyParser {
                 l.endsWith("BUFFERFULL") || l.endsWith("OUTOFMEMORY") -> return failed(Elm327Error.BUFFER_FULL)
                 l.endsWith("RXERROR") -> return failed(Elm327Error.RX_ERROR)
                 l.endsWith("DATAERROR") -> return failed(Elm327Error.DATA_ERROR)
-                l.endsWith("LVRESET") || l.startsWith("ELM327") || l == identity -> return failed(Elm327Error.ADAPTER_RESET)
+                isRestart(l, identity) -> return failed(Elm327Error.ADAPTER_RESET)
                 INTERNAL_ERROR.matches(l) -> return failed(Elm327Error.ADAPTER_ERROR)
             }
         }
         return null
+    }
+
+    /** Start-up text or low-voltage message, possibly behind characters printed before it. */
+    fun isRestart(line: String, identity: String?): Boolean {
+        val id = identity?.uppercase()?.filter { it != ' ' }
+        return line.endsWith("LVRESET") || "ELM327" in line || !id.isNullOrEmpty() && id in line
     }
 
     /**
