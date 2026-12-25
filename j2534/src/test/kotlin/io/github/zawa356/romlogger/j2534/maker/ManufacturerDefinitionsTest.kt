@@ -85,6 +85,31 @@ class ManufacturerDefinitionsTest {
         check("mazda_cx5_tpms.tyre_1_pressure", b(168), 168 * 1373 / 1000.0 * 0.145037738 * 6.894757, tolerance = 0.1)
         check("isuzu_dmax_2014.atf", b(130), 90.0)
         check("nissan_patrol_y62.oil_temp", b(140), 90.0)
+        check("renault_zoe_ph2.hv_current", b(0x7F, 0x00), 0x7F00 / 32.0 - 1020)
+        check("renault_zoe_ph2.hv_temp_avg", b(0x04, 0x00), (0x0400 - 640) / 16.0)
+        check("renault_zoe_ph2.inverter_temp", b(0x00, 0xB4, 0x00), 0xB400 / 512.0 - 40)
+        check("renault_zoe_ph2.rotor_temp", b(0x2D, 0x00), 0x2D00 / 128.0 - 40)
+        check("renault_zoe_ph2.cabin_temp", b(0x02, 0x58), (600 - 400) / 10.0)
+        check("smart_eq_453.dcdc_voltage", b(100), 4 + 100 * 0.1)
+        check("smart_ed_451.hv_current", b(0xFE, 0xC0), -320 / 32.0)
+        check("maxus_t90ev.hv_current", b(0x7F, 0x9C), (0x7F9C - 32768) / 10.0)
+        check("maxus_euniq6.hv_current", b(0x13, 0x24), (0x1324 - 5000) / 10.0)
+        check("maxus_euniq6.tyre_pressure_fl", b(0x00, 0x5A), 3.122 * 90 - 29.26)
+        check("mg_ev.hv_soc", b(0x02, 0x58), 60.0)
+        check("mg_ev.vehicle_speed", b(0x62, 0x70), (25200 - 20000) / 100.0)
+        check("mg_ev.motor_rpm", b(0x83, 0xE7), 0x83E7 - 32767.0)
+        check("ford_mach_e.vehicle_speed", b(0x32, 0x00), 0x3200 / 128.0)
+        check("gm_bolt_ev.hv_current", b(0xFE, 0x70), -400 / 20.0)
+        check("jaguar_ipace.hv_current", b(0x81, 0x90), 400 / 40.0)
+        check("vag_simos18.oil_temp", b(0x0E, 0x2E), (0x0E2E - 2731.4) / 10)
+        check("vag_simos18.ambient_pressure", b(0x2F, 0xBB), 0x2FBB / 120.60176665439)
+        check("vag_simos18.knock_retard_1", b(0xFE, 0xD4), -3.0)
+        check("vag_simos18.wastegate", b(0x0F, 0xA0), 100 - 4000 / 100.0)
+        check("vag_eup.cell_max", b(0x3C, 0x00), 3.75)
+        check("vag_eup.dcdc_current", b(0x01, 0x40), 20.0)
+        check("aiways_u5.hv_current", b(0x1B, 0xBC), (0x1BBC - 7000) / 10.0)
+        check("alfa_multiair.oil_temp", b(0x19, 0x64), 6500 * 0.02 - 40)
+        check("alfa_multiair.boost", b(0x07, 0xD0), (2000 / 1000.0) * 100)
     }
 
     /** One field of a record: literal bytes at a literal position (counted from 0 after the echoed identifier) and the value they mean. */
@@ -154,6 +179,99 @@ class ManufacturerDefinitionsTest {
         Field("toyota_prius_gen3.hv_soc", 28, 60.0, 153),
         Field("toyota_prius_gen4.converter_temp_upper", 0, 50.0, 90),
         Field("toyota_prius_gen4.converter_temp_lower", 1, 50.0, 90),
+        // Electric cars, positions converted from the notation of the source (character index, column letter, frame and byte).
+        Field("kia_niro_ev.battery_inlet_temp", 22, 25.0, 0x19),
+        Field("kia_niro_ev.hv_soh", 25, 98.0, 0x03, 0xD4),
+        Field("kia_niro_ev.soc_display", 31, 75.0, 0x96),
+        Field("kia_niro_ev.coolant_temp", 4, 25.0, 0x19),
+        Field("kia_niro_ev.inverter_temp", 14, 45.0, 0x2D),
+        Field("kia_niro_ev.motor_temp", 15, 55.0, 0x37),
+        Field("hyundai_egmp.hv_soc", 4, 75.0, 0x96),
+        Field("hyundai_egmp.hv_current", 10, -30.0, 0xFE, 0xD4),
+        Field("hyundai_egmp.hv_voltage", 12, 650.0, 0x19, 0x64),
+        Field("hyundai_egmp.hv_temp_max", 14, 25.0, 0x19),
+        Field("hyundai_egmp.hv_temp_min", 15, -5.0, 0xFB),
+        Field("hyundai_egmp.battery_inlet_temp", 22, 25.0, 0x19),
+        Field("hyundai_egmp.cell_max", 23, 3.7, 0xB9),
+        Field("hyundai_egmp.cell_min", 25, 3.6, 0xB4),
+        Field("hyundai_egmp.aux_voltage", 29, 14.0, 0x8C),
+        Field("hyundai_egmp.motor_rpm_1", 53, 4660.0, 0x12, 0x34),
+        Field("hyundai_egmp.motor_rpm_2", 55, -300.0, 0xFE, 0xD4),
+        Field("hyundai_egmp.hv_soh", 25, 98.0, 0x03, 0xD4),
+        Field("hyundai_egmp.soc_display", 31, 75.0, 0x96),
+        Field("hyundai_egmp.coolant_temp", 4, 25.0, 0x19),
+        Field("hyundai_egmp.cabin_temp", 5, 20.0, 0x78),
+        Field("hyundai_egmp.outside_temp", 6, 10.0, 0x64),
+        Field("hyundai_egmp.tyre_pressure_fl", 4, 248.21, 0xB4),
+        Field("hyundai_egmp.tyre_temp_fl", 5, 25.0, 0x4B),
+        Field("hyundai_egmp.tyre_pressure_fr", 9, 248.21, 0xB4),
+        Field("hyundai_egmp.tyre_temp_fr", 10, 25.0, 0x4B),
+        Field("hyundai_egmp.tyre_pressure_rl", 14, 248.21, 0xB4),
+        Field("hyundai_egmp.tyre_temp_rl", 15, 25.0, 0x4B),
+        Field("hyundai_egmp.tyre_pressure_rr", 19, 248.21, 0xB4),
+        Field("hyundai_egmp.tyre_temp_rr", 20, 25.0, 0x4B),
+        Field("hyundai_ioniq_28.hv_soc", 4, 75.0, 0x96),
+        Field("hyundai_ioniq_28.hv_current", 10, -30.0, 0xFE, 0xD4),
+        Field("hyundai_ioniq_28.hv_voltage", 12, 360.0, 0x0E, 0x10),
+        Field("hyundai_ioniq_28.hv_temp_1", 16, 25.0, 0x19),
+        Field("hyundai_ioniq_28.cell_max", 23, 3.7, 0xB9),
+        Field("hyundai_ioniq_28.cell_min", 25, 3.6, 0xB4),
+        Field("hyundai_ioniq_28.aux_voltage", 29, 14.0, 0x8C),
+        Field("hyundai_ioniq_28.hv_soh", 25, 98.0, 0x03, 0xD4),
+        Field("hyundai_ioniq_28.soc_display", 31, 75.0, 0x96),
+        Field("hyundai_ioniq_28.tyre_pressure_fl", 4, 248.21, 0xB4),
+        Field("hyundai_ioniq_28.tyre_temp_fl", 5, 25.0, 0x4B),
+        Field("hyundai_ioniq_28.tyre_pressure_fr", 8, 248.21, 0xB4),
+        Field("hyundai_ioniq_28.tyre_temp_fr", 9, 25.0, 0x4B),
+        Field("hyundai_ioniq_28.tyre_pressure_rr", 12, 248.21, 0xB4),
+        Field("hyundai_ioniq_28.tyre_temp_rr", 13, 25.0, 0x4B),
+        Field("hyundai_ioniq_28.tyre_pressure_rl", 16, 248.21, 0xB4),
+        Field("hyundai_ioniq_28.tyre_temp_rl", 17, 25.0, 0x4B),
+        Field("kia_soul_ev.hv_current", 10, -30.0, 0xFE, 0xD4),
+        Field("kia_soul_ev.hv_voltage", 12, 360.0, 0x0E, 0x10),
+        Field("kia_soul_ev.hv_temp_1", 14, 25.0, 0x19),
+        Field("kia_soul_ev.cell_max", 23, 3.7, 0xB9),
+        Field("kia_soul_ev.cell_min", 25, 3.6, 0xB4),
+        Field("kia_soul_ev.aux_voltage", 29, 14.0, 0x8C),
+        Field("kia_soul_ev.motor_temp", 22, 50.0, 0x5A),
+        Field("kia_soul_ev.inverter_temp", 23, 45.0, 0x55),
+        Field("kia_soul_ev.ac_voltage", 6, 230.0, 0x08, 0xFC),
+        Field("kia_soul_ev.charger_temp_1", 18, 30.0, 0x1E),
+        Field("kia_soul_ev.tyre_pressure_fl", 4, 248.21, 0x90),
+        Field("kia_soul_ev.tyre_temp_fl", 5, 25.0, 0x41),
+        Field("kia_soul_ev.tyre_pressure_fr", 12, 248.21, 0x90),
+        Field("kia_soul_ev.tyre_temp_fr", 13, 25.0, 0x41),
+        Field("kia_soul_ev.tyre_pressure_rl", 20, 248.21, 0x90),
+        Field("kia_soul_ev.tyre_temp_rl", 21, 25.0, 0x41),
+        Field("kia_soul_ev.tyre_pressure_rr", 28, 248.21, 0x90),
+        Field("kia_soul_ev.tyre_temp_rr", 29, 25.0, 0x41),
+        Field("smart_eq_453.cell_min", 0, 3.5, 0x0E, 0x00),
+        Field("smart_eq_453.cell_max", 2, 3.75, 0x0F, 0x00),
+        Field("smart_eq_453.link_voltage", 4, 360.0, 0x5A, 0x00),
+        Field("smart_eq_453.hv_voltage", 8, 360.0, 0x5A, 0x00),
+        Field("smart_eq_453.hv_current", 10, -32.0, 0xFC, 0x00),
+        Field("smart_eq_453.motor_rpm", 17, 2330.0, 0x12, 0x34),
+        Field("smart_eq_453.hv_soc", 6, 75.0, 0x04, 0xB0),
+        Field("smart_eq_453.soc_min", 2, 74.0, 0x04, 0xA0),
+        Field("smart_eq_453.soc_max", 4, 76.0, 0x04, 0xC0),
+        Field("smart_eq_453.hv_soh", 8, 95.0, 0xBE),
+        Field("smart_eq_453.hv_temp_min", 0, -5.0, 0xFE, 0xC0),
+        Field("smart_eq_453.hv_temp_max", 2, 25.0, 0x06, 0x40),
+        Field("smart_eq_453.hv_temp_avg", 4, 20.0, 0x05, 0x00),
+        Field("smart_ed_451.hv_voltage", 8, 360.0, 0x5A, 0x00),
+        Field("smart_ed_451.hv_temp_max", 0, 25.0, 0x06, 0x40),
+        Field("smart_ed_451.hv_temp_min", 2, -5.0, 0xFE, 0xC0),
+        Field("smart_ed_451.hv_temp_avg", 4, 20.0, 0x05, 0x00),
+        Field("smart_ed_451.hv_coolant_temp", 6, 15.0, 0x03, 0xC0),
+        Field("maxus_t90ev.hv_temp_max", 0, 25.0, 0x00, 0xFA),
+        Field("maxus_t90ev.hv_temp_min", 2, 20.0, 0x00, 0xC8),
+        Field("maxus_t90ev.hv_temp_avg", 4, 22.0, 0x00, 0xDC),
+        Field("honda_eny1.hv_soc", 50, 75.0, 0x4B),
+        Field("honda_eny1.hv_voltage", 55, 360.0, 0x1C, 0x20),
+        Field("honda_eny1.hv_current", 57, -3.0, 0xFE, 0xD4),
+        Field("honda_eny1.hv_soh", 242, 100.0, 0xFF),
+        Field("honda_eny1.vehicle_speed", 10, 96.56, 0x3C),
+        Field("honda_eny1.outside_temp", 17, 20.0, 0x14),
     )
 
     @Test

@@ -1,6 +1,7 @@
 source | vcmtuner | https://www.vcmtuner.com/pages/torque-pro-app-enhanced-honda-pids-for-vcmtuner-and-vcmtuner-ii | vendor page, single facts only
 source | obdlink_atf | https://support.obdlink.com/support/solutions/articles/43000708843 | vendor support article, single facts only
 source | opendbc | https://github.com/commaai/opendbc (b60b030) | MIT, control unit addresses only
+source | iternio_eny1 | https://github.com/iternio/ev-obd-pids (1cb4f34) honda/eny1 | Apache-2.0
 
 set | honda_odyssey | Honda/Acura
 scope | Odyssey: 2022 Elite (vcmtuner), 2011 (obdlink_atf); both say other models may differ
@@ -9,3 +10,15 @@ ecu | transmission | 18DA1EF1 | 18DAF11E | 1 | opendbc lists 18DA1EF1 as Honda t
 ecu | engine | 18DA10F1 | 18DAF110 | 1 | opendbc lists 18DA10F1 as Honda engine unit
 param | atf | transmission | 22 | 2201 | 27+ | 26:1 | u | 1 | -40 | °C | -40..200 | PREDICTED | vcmtuner,obdlink_atf,opendbc | Automatic transmission fluid temperature | Identifier, byte and formula agree in two independent sources; that the transmission unit answers it is assumed
 param | active_cylinders | engine | 22 | 2615 | 51+ | 50:1 | u | 1 | 0 | count | 0..6 | PREDICTED | vcmtuner,opendbc | Active cylinders (variable cylinder management) | Identifier and byte from one source; that the engine unit answers it is assumed
+
+set | honda_eny1 | Honda/Acura
+scope | Honda e:Ny1
+note | Byte positions follow the letter scheme of the source (A = first byte after the identifier). They are far inside a long record, so a change of the layout is not noticed.
+ecu | battery | 18DA01F1 | 18DAF101 | 1 | ids from iternio_eny1
+ecu | cluster | 18DA60F1 | 18DAF160 | 1 | ids from iternio_eny1
+param | hv_soc | battery | 22 | 202A | 243+ | 50:1 | u | 1 | 0 | % | 0..100 | PUBLISHED_UNVERIFIED | iternio_eny1 | High voltage battery state of charge |
+param | hv_voltage | battery | 22 | 202A | 243+ | 55:2 | u | 0.05 | 0 | V | 100..500 | PUBLISHED_UNVERIFIED | iternio_eny1 | High voltage battery voltage |
+param | hv_current | battery | 22 | 202A | 243+ | 57:2 | s | 0.01 | 0 | A | -320..320 | PUBLISHED_UNVERIFIED | iternio_eny1 | High voltage battery current | Sign convention not stated. Two bytes with 0.01 A steps end at 327 A.
+param | hv_soh | battery | 22 | 202A | 243+ | 242:1 | u | 0.39215686274509803 | 0 | % | 1..100 | PUBLISHED_UNVERIFIED | iternio_eny1 | High voltage battery state of health |
+param | vehicle_speed | cluster | 22 | 7022 | 11+ | 10:1 | u | 1.60934 | 0 | km/h | 0..200 | PUBLISHED_UNVERIFIED | iternio_eny1 | Vehicle speed | Delivered in mph; whether that holds for cars with a km/h display is not stated
+param | outside_temp | cluster | 22 | 7028 | 18+ | 17:1 | u | 1 | 0 | °C | 1..60 | PUBLISHED_UNVERIFIED | iternio_eny1 | Outside temperature | Read without a sign as in the source, so values below 0 °C are missing

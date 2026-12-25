@@ -1,6 +1,9 @@
 source | audizine_920460 | https://audizine.com/threads/torque-non-standard-pids.920460/ | forum post, single facts only
 source | t6forum_33964 | https://t6forum.com/threads/vw-t6-custom-pid-codes-for-dpf.33964 | forum post, single facts only
 source | ovms_eup | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_vweup | MIT
+source | vw_flash | https://github.com/bri3d/VW_Flash (293f46d) logs/csv/parameters_22.csv | BSD-2-Clause
+source | leasehackr_498843 | https://forum.leasehackr.com/t/volkswagen-obd-ii-data-retriving/498843 | forum post, single facts only
+source | evdash_eup | https://github.com/nickn17/evDash (0f4ca24) CarVWUpMii | MIT
 
 set | vag_30tfsi | VW/Audi/Seat/Skoda
 scope | Audi 3.0 TFSI with supercharger: SQ5 2016, Q5 2015
@@ -29,3 +32,31 @@ param | hv_soc | battery | 22 | 028C | 1 | 0:1 | u | 0.4 | 0 | % | 0..100 | PUBL
 param | motor_temp | drive | 22 | 3E94 | 2 | 0:2 | s | 0.015625 | 0 | °C | -40..200 | PUBLISHED_UNVERIFIED | ovms_eup | Drive motor temperature |
 param | dcdc_voltage | drive | 22 | 465C | 2 | 0:2 | u | 0.001953125 | 0 | V | 5..18 | PUBLISHED_UNVERIFIED | ovms_eup | DC/DC converter output voltage |
 param | inverter_temp | motor_control | 22 | 1116 | 2 | 0:2 | u | 0.1 | -273.1 | °C | -40..150 | PUBLISHED_UNVERIFIED | ovms_eup | Inverter temperature |
+param | hv_temp_max | battery | 22 | 1E0E | 2+ | 0:2 | s | 0.015625 | 0 | °C | -40..80 | PUBLISHED_UNVERIFIED | evdash_eup,ovms_eup | High voltage battery temperature, highest |
+param | hv_temp_min | battery | 22 | 1E0F | 2+ | 0:2 | s | 0.015625 | 0 | °C | -40..80 | PUBLISHED_UNVERIFIED | evdash_eup,ovms_eup | High voltage battery temperature, lowest |
+param | cell_max | battery | 22 | 1E33 | 2+ | 0:2 | u | 0.000244140625 | 0 | V | 2..5 | PUBLISHED_UNVERIFIED | evdash_eup,ovms_eup | Highest cell voltage |
+param | cell_min | battery | 22 | 1E34 | 2+ | 0:2 | u | 0.000244140625 | 0 | V | 2..5 | PUBLISHED_UNVERIFIED | evdash_eup,ovms_eup | Lowest cell voltage |
+param | dcdc_current | drive | 22 | 465B | 2 | 0:2 | s | 0.0625 | 0 | A | -200..200 | PUBLISHED_UNVERIFIED | evdash_eup,ovms_eup | DC/DC converter output current |
+
+set | vag_simos18 | VW/Audi/Seat/Skoda
+scope | MQB cars with Simos 18 engine control (EA888 third generation 1.8/2.0 TSI: Golf 7 GTI / R, Audi A3 / S3 and relatives)
+note | The source is a data logger for this control unit. The poster of leasehackr_498843 got no answer from an own car that is not named.
+ecu | engine | 7E0 | 7E8 | 1 | ids from vw_flash
+param | oil_temp | engine | 22 | 202F | 2 | 0:2 | u | 0.1 | -273.14 | °C | -40..200 | PUBLISHED_UNVERIFIED | vw_flash | Engine oil temperature |
+param | coolant_temp | engine | 22 | 11CD | 1 | 0:1 | u | 1 | -40 | °C | -39..150 | PUBLISHED_UNVERIFIED | vw_flash | Engine coolant temperature |
+param | iat | engine | 22 | 1001 | 1 | 0:1 | u | 0.75 | -48 | °C | -47..140 | PUBLISHED_UNVERIFIED | vw_flash | Intake air temperature |
+param | outside_temp | engine | 22 | 1004 | 2 | 0:2 | s | 0.0078125 | 0 | °C | -40..80 | PUBLISHED_UNVERIFIED | vw_flash | Outside temperature |
+param | ambient_pressure | engine | 22 | 13CA | 2 | 0:2 | u | 0.00829175 | 0 | kPa | 50..120 | PUBLISHED_UNVERIFIED | vw_flash | Ambient pressure |
+param | boost | engine | 22 | 202A | 2 | 0:2 | u | 0.1 | 0 | kPa | 10..400 | PUBLISHED_UNVERIFIED | vw_flash,leasehackr_498843 | Pressure before the throttle, absolute |
+param | boost_desired | engine | 22 | 2029 | 2 | 0:2 | u | 0.1 | 0 | kPa | 10..400 | PUBLISHED_UNVERIFIED | vw_flash,leasehackr_498843 | Pressure before the throttle, desired, absolute |
+param | map | engine | 22 | 39C0 | 2 | 0:2 | u | 0.1 | 0 | kPa | 10..400 | PUBLISHED_UNVERIFIED | vw_flash | Intake manifold pressure, absolute |
+param | lambda | engine | 22 | 10C0 | 2 | 0:2 | u | 0.0009765625 | 0 | lambda | 0.5..16 | PUBLISHED_UNVERIFIED | vw_flash,leasehackr_498843 | Lambda |
+param | knock_retard_1 | engine | 22 | 200A | 2 | 0:2 | s | 0.01 | 0 | deg | -30..5 | PUBLISHED_UNVERIFIED | vw_flash,leasehackr_498843 | Ignition retard by knock control, cylinder 1 | Negative = later ignition according to the range of the source
+param | knock_retard_2 | engine | 22 | 200B | 2 | 0:2 | s | 0.01 | 0 | deg | -30..5 | PUBLISHED_UNVERIFIED | vw_flash,leasehackr_498843 | Ignition retard by knock control, cylinder 2 | Negative = later ignition according to the range of the source
+param | knock_retard_3 | engine | 22 | 200C | 2 | 0:2 | s | 0.01 | 0 | deg | -30..5 | PUBLISHED_UNVERIFIED | vw_flash,leasehackr_498843 | Ignition retard by knock control, cylinder 3 | Negative = later ignition according to the range of the source
+param | knock_retard_4 | engine | 22 | 200D | 2 | 0:2 | s | 0.01 | 0 | deg | -30..5 | PUBLISHED_UNVERIFIED | vw_flash,leasehackr_498843 | Ignition retard by knock control, cylinder 4 | Negative = later ignition according to the range of the source
+param | ignition_angle | engine | 22 | 2004 | 2 | 0:2 | s | 0.01 | 0 | deg | -60..80 | PUBLISHED_UNVERIFIED | vw_flash,leasehackr_498843 | Ignition angle | vw_flash calls it the average, leasehackr_498843 cylinder 1
+param | rail_pressure | engine | 22 | 2027 | 2 | 0:2 | u | 0.1 | 0 | bar | 0..400 | PUBLISHED_UNVERIFIED | vw_flash | High pressure fuel rail pressure |
+param | port_fuel_pressure | engine | 22 | 2025 | 2 | 0:2 | u | 0.001 | 0 | bar | 0..20 | PUBLISHED_UNVERIFIED | vw_flash | Low pressure (port injection) fuel pressure |
+param | wastegate | engine | 22 | 39A2 | 2 | 0:2 | u | -0.01 | 100 | % | 0..100 | PUBLISHED_UNVERIFIED | vw_flash,leasehackr_498843 | Wastegate position | The sources disagree about the direction: vw_flash gives 100 - raw/100 (used here), leasehackr_498843 raw/100
+param | torque | engine | 22 | 437C | 2 | 0:2 | s | 0.1 | 0 | Nm | -200..700 | PUBLISHED_UNVERIFIED | vw_flash,leasehackr_498843 | Engine torque |

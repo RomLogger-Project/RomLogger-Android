@@ -345,7 +345,8 @@ object ManufacturerDefinitionParser {
 object ManufacturerCatalog {
     /** One file per maker group. A resource directory cannot be listed from a jar, hence the index. */
     val FILES: List<String> = listOf(
-        "byd", "chrysler", "ford", "gm", "honda", "hyundai_kia", "isuzu", "jaguar", "mazda", "mercedes", "mg", "mitsubishi", "nissan", "renault", "subaru", "toyota", "vag",
+        "aiways", "byd", "chrysler", "fiat", "ford", "gm", "honda", "hyundai_kia", "isuzu", "jaguar", "maxus", "mazda", "mercedes", "mg",
+        "mitsubishi", "nissan", "renault", "smart", "subaru", "toyota", "vag",
     )
 
     const val RESOURCE_DIRECTORY = "/manufacturer-definitions"
