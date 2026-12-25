@@ -26,6 +26,12 @@ import java.util.ArrayDeque
  */
 interface VehicleOpenAuthorization {
     val isRevoked: Boolean
+
+    /** The run is ending: nothing new may be opened or asked, only commands that close what is open (rc.7, CAN). */
+    val isStopping: Boolean get() = false
+
+    /** False when this run has used an adapter with another firmware before. */
+    fun acceptsFirmware(firmware: String): Boolean = true
 }
 
 interface UsbBulkIo : AutoCloseable {

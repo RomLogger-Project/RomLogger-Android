@@ -5,6 +5,7 @@ import io.github.zawa356.romlogger.core.acquisition.SourceBinding
 import io.github.zawa356.romlogger.core.definitions.ParameterCatalog
 import io.github.zawa356.romlogger.core.vehicle.product.GaugeHint
 import io.github.zawa356.romlogger.core.vehicle.product.ServerDefinitionStatus
+import io.github.zawa356.romlogger.j2534.product.MakerSet
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -75,6 +76,23 @@ interface VehicleFeature {
 
     fun onUsbDetached()
 
+    /** rc.7: the Bluetooth permission, the Bluetooth switch or the paired devices may have changed. */
+    fun refreshAdapters() {}
+
+    /** rc.7: looks for unpaired adapters for a few seconds (owner's button; never while recording). */
+    fun scanBluetooth() {}
+
+    /** rc.7: [key] of [ObdAdapterUi.devices]. Refused while recording, like the next two. */
+    fun selectBluetoothDevice(key: String) {}
+
+    fun setBluetoothLink(link: BluetoothLinkChoice) {}
+
+    /** rc.7: manufacturer definition set for the OBD modes; null = generic OBD-II only. */
+    fun setMakerSet(id: String?) {}
+
+    /** rc.7: sources and licences of the manufacturer definitions; reads a file of the app. */
+    fun definitionSources(): String? = null
+
     /** The run ended (stop, error, service end): drop per-run link state. Idempotent. */
     fun onRunEnded()
 
@@ -124,7 +142,31 @@ interface VehicleFeature {
     fun capabilityView(registrationKey: String): io.github.zawa356.romlogger.core.capability.CapabilityView? = null
 }
 
-enum class VehicleSourceMode { OPENPORT, SYNTHETIC_SSM }
+/** What the ECU values are read with. The names are stored: never rename them. */
+enum class VehicleSourceMode {
+    /** OpenPort over K-line with the owner's definition XML; the default. */
+    OPENPORT,
+    /** Debug mode only. */
+    SYNTHETIC_SSM,
+    /** rc.7: ELM327-type Bluetooth adapter, OBD-II. */
+    ELM327_BLUETOOTH,
+    /** rc.7: OpenPort over CAN, OBD-II. */
+    OPENPORT_CAN;
+
+    /** Reads OBD-II (and an optional manufacturer set) without a definition XML. */
+    val obd: Boolean get() = this == ELM327_BLUETOOTH || this == OPENPORT_CAN
+
+    /** The adapter is the USB one: its attach may start a run and its detach ends the link. */
+    val usesUsb: Boolean get() = this == OPENPORT || this == OPENPORT_CAN
+
+    companion object {
+        /** The mode to use for a [stored] name: anything unknown is OPENPORT, the synthetic one needs [debug]. */
+        fun of(stored: String?, debug: Boolean): VehicleSourceMode {
+            val m = entries.firstOrNull { it.name == stored } ?: OPENPORT
+            return if (m == SYNTHETIC_SSM && !debug) OPENPORT else m
+        }
+    }
+}
 
 /** Start/switch refusal with a message for the user (Japanese, no addresses / ROM IDs). */
 class VehicleStartRefused(val userMessage: String) : IllegalStateException(userMessage)
@@ -174,6 +216,27 @@ data class DefinitionUi(
     val synthetic: Boolean,
 )
 
+/** How to reach the Bluetooth adapter. AUTO: Classic when it is paired as such, otherwise BLE. */
+enum class BluetoothLinkChoice { AUTO, CLASSIC, BLE }
+
+/** [key] names the device for this process only; the address never reaches the UI. */
+data class BluetoothDeviceUi(val key: String, val name: String, val paired: Boolean) {
+    override fun toString(): String = "BluetoothDeviceUi(paired=$paired)" // names are never logged
+}
+
+/** rc.7: choices of the OBD modes. */
+data class ObdAdapterUi(
+    /** Paired devices first, then what the last scan found. */
+    val devices: List<BluetoothDeviceUi> = emptyList(),
+    val selectedKey: String? = null,
+    val link: BluetoothLinkChoice = BluetoothLinkChoice.AUTO,
+    val permissionMissing: Boolean = false,
+    val bluetoothOff: Boolean = false,
+    val scanning: Boolean = false,
+    val makerSets: List<MakerSet> = emptyList(),
+    val makerSetId: String? = null,
+)
+
 data class VehicleUi(
     val mode: VehicleSourceMode = VehicleSourceMode.OPENPORT,
     /** Owner's debug switch (default OFF): only then the synthetic source and definition are offered and used. */
@@ -198,4 +261,5 @@ data class VehicleUi(
     val startBlockers: List<String> = emptyList(),
     val busy: Boolean = false,
     val message: String? = null,
+    val obd: ObdAdapterUi = ObdAdapterUi(),
 )

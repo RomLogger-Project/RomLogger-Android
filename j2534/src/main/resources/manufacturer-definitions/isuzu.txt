@@ -1,0 +1,7 @@
+source | exploroz_142056 | https://www.exploroz.com/forum/142056/obd-2-transmission-temp | forum post, single facts only
+source | ovms_volt | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_voltampera | MIT
+
+set | isuzu_dmax_2014 | Isuzu
+scope | D-Max 2014 with automatic transmission
+ecu | transmission | 7E2 | 7EA | 1 | request id from exploroz_142056; answer id as in ovms_volt
+param | atf | transmission | 22 | 1940 | 1 | 0:1 | u | 1 | -40 | °C | -40..200 | PUBLISHED_UNVERIFIED | exploroz_142056,ovms_volt | Automatic transmission fluid temperature | Same request id, identifier and offset as the GM units of ovms_volt; one owner posted it for the own car

@@ -60,6 +60,18 @@ class ConnectionEvaluatorTest {
         standby.vehicle { copy(usb = UsbPresence.NONE) }.check(DiagStageId.USB_DETECTED, DiagStatus.FAILED, DiagIssue.USB_NO_DEVICE)
     }
 
+    /** rc.7: a Bluetooth OBD adapter has no USB stages and no definition XML. */
+    @Test fun bluetoothObdNeedsNeitherUsbNorADefinition() {
+        val bt = recording.vehicle { copy(usb = UsbPresence.NOT_USED, usbPermission = UsbPermissionFact.NOT_GRANTED, definition = DefinitionFact.NOT_NEEDED) }
+        bt.check(DiagStageId.USB_DETECTED, DiagStatus.NOT_APPLICABLE)
+        bt.check(DiagStageId.USB_PERMISSION, DiagStatus.NOT_APPLICABLE)
+        bt.check(DiagStageId.DEFINITION, DiagStatus.NOT_APPLICABLE)
+        bt.check(DiagStageId.ECU_FIRST_RESPONSE, DiagStatus.OK)
+        assertNull(bt.blocked())
+        bt.copy(ecuStatus = SourceStatus.UNAVAILABLE, ecuValueSeen = false).vehicle { copy(adapterAccepted = false, adapterIssue = DiagIssue.ADAPTER_BLUETOOTH_FAILED) }
+            .check(DiagStageId.ADAPTER, DiagStatus.FAILED, DiagIssue.ADAPTER_BLUETOOTH_FAILED)
+    }
+
     // ---- every combination ---------------------------------------------------------------
 
     @Test fun invariantsHoldForEveryCombination() {
@@ -87,7 +99,7 @@ class ConnectionEvaluatorTest {
                     assertTrue(running && seen && es == SourceStatus.RUNNING && !v!!.reconnecting, "$i")
                     assertTrue(adapter.status == DiagStatus.OK || adapter.status == DiagStatus.NOT_APPLICABLE, "$i")
                 }
-                if (v != null && !v.syntheticEcu && (v.usb != UsbPresence.OPENPORT || v.usbPermission != UsbPermissionFact.GRANTED)) {
+                if (v != null && !v.syntheticEcu && v.usb != UsbPresence.NOT_USED && (v.usb != UsbPresence.OPENPORT || v.usbPermission != UsbPermissionFact.GRANTED)) {
                     assertEquals(DiagStatus.NOT_RUN, adapter.status, "$i")
                     assertNotEquals(DiagStatus.OK, ecu.status, "$i")
                 }

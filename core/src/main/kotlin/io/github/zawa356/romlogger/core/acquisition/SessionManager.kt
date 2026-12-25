@@ -299,7 +299,7 @@ class SessionManager(
             for (v in o.values) latest[v.parameterId] = LatestValue(v, o.channel, o.provenance, o.capturedAtMs)
             s.copy(latest = latest, peaks = peaksWith(s.peaks, o), lastObservedAtMs = maxOf(s.lastObservedAtMs ?: o.capturedAtMs, o.capturedAtMs))
         }
-        if (o.channel == ChannelKind.ECU) {
+        if (o.channel == ChannelKind.ECU && !o.continuesCycle) {
             synchronized(hzLock) { ecuArrivals.addLast(now) }
             refreshHz(now)
         }

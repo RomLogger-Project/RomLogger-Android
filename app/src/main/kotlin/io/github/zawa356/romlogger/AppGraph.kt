@@ -177,6 +177,12 @@ class AppGraph(context: Context) {
         else RuntimePrefs(appContext)
     }
 
+    /** rc.7: false while the vehicle is read over Bluetooth; the USB adapter then neither starts nor ends a run. */
+    fun usesUsbAdapter(): Boolean = vehicle?.ui?.value?.mode != io.github.zawa356.romlogger.vehicle.VehicleSourceMode.ELM327_BLUETOOTH
+
+    private fun usbStartsRuns(): Boolean =
+        VariantPolicy.USB_AUTO_START_ALLOWED && runtimePrefs.usbAutoStart.value && usesUsbAdapter()
+
     /**
      * USB attach -> start, detach -> delayed stop (S2-C). Touched by MainActivity and
      * MeasurementService so it is bound whenever the process has UI or a running service.
@@ -185,7 +191,7 @@ class AppGraph(context: Context) {
         UsbAutoStartController(
             appScope,
             // S4-B: never in the field test candidate (vehicle reads start only by hand).
-            enabled = { VariantPolicy.USB_AUTO_START_ALLOWED && runtimePrefs.usbAutoStart.value },
+            enabled = ::usbStartsRuns,
             // Never auto-start after a user stop; the flag is also the remote safety gate's input. A
             // manual start (MainActivity) or the auto-start of a new drive (S10) clears it.
             userStopped = { loggingStoppedByUser },
@@ -318,7 +324,7 @@ class AppGraph(context: Context) {
                 view = ::recordingView,
                 userStoppedAtMs = { userStop.atElapsedMs },
                 start = {
-                    val needsAdapter = vehicle?.let { it.ui.value.mode == io.github.zawa356.romlogger.vehicle.VehicleSourceMode.OPENPORT } ?: false
+                    val needsAdapter = vehicle?.let { it.ui.value.mode.usesUsb } ?: false
                     if (needsAdapter && !usbReady()) io.github.zawa356.romlogger.core.remote.recording.StartAttempt.NotYet
                     else if (io.github.zawa356.romlogger.service.MeasurementService.startByRequest())
                         io.github.zawa356.romlogger.core.remote.recording.StartAttempt.Requested
@@ -565,7 +571,7 @@ class AppGraph(context: Context) {
             // A Server without the recording start contract refuses the key.
             if (recordingReceiver.supported != true) null
             else io.github.zawa356.romlogger.core.sync.LoggerStateReason.of(snapshot, loggingStoppedByUser,
-                startsByItself = VariantPolicy.USB_AUTO_START_ALLOWED && runtimePrefs.usbAutoStart.value)
+                startsByItself = usbStartsRuns())
         }
     }
 
@@ -652,6 +658,9 @@ class AppGraph(context: Context) {
         vehicle?.let {
             // Never drop items silently: a preset the loaded definition cannot map is refused.
             val unknown = profile.ecuParameters.filter { id -> productVocabulary.find(id) == null }
+            if (unknown.isNotEmpty() && it.ui.value.mode.obd) {
+                refuseStart("「${profile.name}」に、この接続では使えない項目が${unknown.size}つあります。計測する項目を選び直してください")
+            }
             if (unknown.isNotEmpty()) {
                 refuseStart("計測プロファイル「${profile.name}」の項目が定義にありません: " +
                     unknown.joinToString { id -> io.github.zawa356.romlogger.core.model.StandardParameters.byId(id)?.name ?: id } +

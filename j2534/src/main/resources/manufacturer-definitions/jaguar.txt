@@ -1,0 +1,21 @@
+# Combustion engine cars of Jaguar / Land Rover: nothing usable was found.
+source | ovms_ipace | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_jaguaripace | MIT
+
+set | jaguar_ipace | Jaguar/Land Rover
+scope | Jaguar I-Pace
+note | The battery current (22 490C) is left out: the source has a formula but never requests it. Position data of the telematics unit is not used on purpose.
+ecu | battery | 7E4 | 7EC | 1 | ids from ovms_ipace
+ecu | gateway | 726 | 72E | 1 | ids from ovms_ipace
+ecu | tpms | 751 | 759 | 1 | ids from ovms_ipace
+param | hv_soc | battery | 22 | 4910 | 2+ | 0:2 | u | 0.01 | 0 | % | 0..100 | PUBLISHED_UNVERIFIED | ovms_ipace | High voltage battery state of charge |
+param | hv_voltage | battery | 22 | 490F | 2+ | 0:2 | u | 0.01 | 0 | V | 100..500 | PUBLISHED_UNVERIFIED | ovms_ipace | High voltage battery voltage |
+param | cell_max | battery | 22 | 4903 | 2+ | 0:2 | u | 0.001 | 0 | V | 2..5 | PUBLISHED_UNVERIFIED | ovms_ipace | Highest cell voltage |
+param | cell_min | battery | 22 | 4904 | 2+ | 0:2 | u | 0.001 | 0 | V | 2..5 | PUBLISHED_UNVERIFIED | ovms_ipace | Lowest cell voltage |
+param | hv_temp_max | battery | 22 | 4905 | 1+ | 0:1 | u | 0.5 | -40 | °C | -39..80 | PUBLISHED_UNVERIFIED | ovms_ipace | High voltage battery temperature, highest |
+param | hv_temp_min | battery | 22 | 4906 | 1+ | 0:1 | u | 0.5 | -40 | °C | -39..80 | PUBLISHED_UNVERIFIED | ovms_ipace | High voltage battery temperature, lowest |
+param | hv_temp_avg | battery | 22 | 4907 | 1+ | 0:1 | u | 0.5 | -40 | °C | -39..80 | PUBLISHED_UNVERIFIED | ovms_ipace | High voltage battery temperature, average |
+param | vehicle_speed | gateway | 22 | DD09 | 1+ | 0:1 | u | 1 | 0 | km/h | 0..250 | PUBLISHED_UNVERIFIED | ovms_ipace | Vehicle speed |
+param | tyre_temp_fl | tpms | 22 | 2A0A | 1+ | 0:1 | u | 1 | -50 | °C | -40..120 | PUBLISHED_UNVERIFIED | ovms_ipace | Tyre temperature front left |
+param | tyre_temp_fr | tpms | 22 | 2A0B | 1+ | 0:1 | u | 1 | -50 | °C | -40..120 | PUBLISHED_UNVERIFIED | ovms_ipace | Tyre temperature front right |
+param | tyre_temp_rl | tpms | 22 | 2A0C | 1+ | 0:1 | u | 1 | -50 | °C | -40..120 | PUBLISHED_UNVERIFIED | ovms_ipace | Tyre temperature rear left |
+param | tyre_temp_rr | tpms | 22 | 2A0D | 1+ | 0:1 | u | 1 | -50 | °C | -40..120 | PUBLISHED_UNVERIFIED | ovms_ipace | Tyre temperature rear right |

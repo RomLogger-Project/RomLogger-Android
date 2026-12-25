@@ -7,6 +7,7 @@ import io.github.zawa356.romlogger.core.config.display.DisplayPresetValidator
 import io.github.zawa356.romlogger.core.config.display.DisplayWidget
 import io.github.zawa356.romlogger.core.config.display.WidgetStyle
 import io.github.zawa356.romlogger.core.config.profile.MeasurementProfile
+import io.github.zawa356.romlogger.core.definitions.UnverifiedMark
 import io.github.zawa356.romlogger.core.model.ParameterDef
 import io.github.zawa356.romlogger.core.vehicle.product.GaugeHint
 
@@ -45,7 +46,7 @@ object SelectedItems {
 
     private fun widget(p: ParameterDef, hint: GaugeHint?): DisplayWidget {
         val range = hint?.takeIf { it.min != null && it.max != null && it.min < it.max }
-        return DisplayWidget(p.parameterId, p.name.trimEnd('*', ' ').take(MAX_LABEL), p.unit, WidgetStyle.DIGITAL.name,
+        return DisplayWidget(p.parameterId, UnverifiedMark.label(p.name.trimEnd('*', ' '), MAX_LABEL), p.unit, WidgetStyle.DIGITAL.name,
             range?.min ?: -NO_RANGE, range?.max ?: NO_RANGE, decimals = hint?.decimals ?: 2)
     }
 

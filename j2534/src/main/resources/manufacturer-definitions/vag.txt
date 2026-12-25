@@ -1,0 +1,31 @@
+source | audizine_920460 | https://audizine.com/threads/torque-non-standard-pids.920460/ | forum post, single facts only
+source | t6forum_33964 | https://t6forum.com/threads/vw-t6-custom-pid-codes-for-dpf.33964 | forum post, single facts only
+source | ovms_eup | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_vweup | MIT
+
+set | vag_30tfsi | VW/Audi/Seat/Skoda
+scope | Audi 3.0 TFSI with supercharger: SQ5 2016, Q5 2015
+note | The source leaves the request id blank.
+ecu | engine | 7E0 | 7E8 | 1 | not stated by the source
+param | oil_temp | engine | 22 | 20A1 | 1 | 0:1 | u | 1 | -40 | °C | -40..200 | PREDICTED | audizine_920460 | Engine oil temperature | Identifier and formula published; request id 7E0 assumed
+param | map | engine | 22 | 13D0 | 2 | 0:2 | u | 0.00829 | 0 | kPa | 10..400 | PREDICTED | audizine_920460 | Intake manifold pressure, absolute | Identifier and formula published (0.0829 hPa per count); request id 7E0 assumed
+param | lambda_1 | engine | 22 | 1098 | 2 | 0:2 | u | 0.0009765625 | 0 | lambda | 0.5..16 | PREDICTED | audizine_920460 | Lambda bank 1 | Published rounded as 0.0010; 1/1024 is our reading of that rounded figure. Request id 7E0 assumed.
+param | lambda_2 | engine | 22 | 1099 | 2 | 0:2 | u | 0.0009765625 | 0 | lambda | 0.5..16 | PREDICTED | audizine_920460 | Lambda bank 2 | as lambda_1; request id 7E0 assumed
+
+set | vag_t6_cxeb | VW/Audi/Seat/Skoda
+scope | Transporter T6 2018 with 2.0 TDI (CXEB) and DSG
+ecu | engine | 7E0 | 7E8 | 1 | request id from t6forum_33964
+ecu | transmission | 7E1 | 7E9 | 1 | request id from t6forum_33964
+param | dsg_temp | transmission | 22 | 2104 | 1 | 0:1 | u | 1 | 0 | °C | 0..200 | PUBLISHED_UNVERIFIED | t6forum_33964 | DSG temperature | Two members compared it with a workshop tool. No offset is given, so values below 0 °C cannot be right.
+param | soot_calculated | engine | 22 | 208B | 2 | 0:2 | u | 0.01 | 0 | g | 0..100 | PUBLISHED_UNVERIFIED | t6forum_33964 | Particulate filter soot mass, calculated |
+
+set | vag_eup | VW/Audi/Seat/Skoda
+scope | VW e-up!, Seat Mii electric, Skoda Citigo e iV
+ecu | battery | 7E5 | 7ED | 1 | ids from ovms_eup
+ecu | drive | 7E6 | 7EE | 1 | ids from ovms_eup
+ecu | motor_control | 7E0 | 7E8 | 1 | ids from ovms_eup
+param | hv_voltage | battery | 22 | 1E3B | 2 | 0:2 | u | 0.25 | 0 | V | 100..500 | PUBLISHED_UNVERIFIED | ovms_eup | High voltage battery voltage |
+param | hv_current | battery | 22 | 1E3D | 2 | 0:2 | u | 0.25 | -511 | A | -500..500 | PUBLISHED_UNVERIFIED | ovms_eup | High voltage battery current | Negative while discharging according to the source
+param | hv_soc | battery | 22 | 028C | 1 | 0:1 | u | 0.4 | 0 | % | 0..100 | PUBLISHED_UNVERIFIED | ovms_eup | High voltage battery state of charge (battery unit) |
+param | motor_temp | drive | 22 | 3E94 | 2 | 0:2 | s | 0.015625 | 0 | °C | -40..200 | PUBLISHED_UNVERIFIED | ovms_eup | Drive motor temperature |
+param | dcdc_voltage | drive | 22 | 465C | 2 | 0:2 | u | 0.001953125 | 0 | V | 5..18 | PUBLISHED_UNVERIFIED | ovms_eup | DC/DC converter output voltage |
+param | inverter_temp | motor_control | 22 | 1116 | 2 | 0:2 | u | 0.1 | -273.1 | °C | -40..150 | PUBLISHED_UNVERIFIED | ovms_eup | Inverter temperature |

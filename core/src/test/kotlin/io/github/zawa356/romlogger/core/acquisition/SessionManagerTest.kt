@@ -327,6 +327,20 @@ class SessionManagerTest {
         assertNull(s.snapshot.value.latest[SP.BOOST.parameterId])
     }
 
+    @Test fun partsOfOneCycleCountOnceInTheRate() {
+        val s = session(spool())
+        val ecu = FakeSource(ChannelKind.ECU)
+        s.start(rev(), listOf(bind(ecu, SP.ECU_ALL.map { it.parameterId })))
+        for (i in 1..20) {
+            now.addAndGet(500)
+            for (part in 0..3) ecu.sink!!.onObservation(RawObservation(ChannelKind.ECU, Provenance.SYNTHETIC, now.get(),
+                listOf(ParamValue(SP.ECU_ALL[part].parameterId, 1.0)), continuesCycle = part > 0))
+        }
+        assertTrue(s.snapshot.value.recentHz!! in 1.8..2.2, "hz=${s.snapshot.value.recentHz}")
+        assertEquals(4, s.snapshot.value.latest.size)
+        s.stop()
+    }
+
     @Test fun snapshotTracksLatestSourcesAndRate() {
         val sp = spool()
         val s = session(sp)

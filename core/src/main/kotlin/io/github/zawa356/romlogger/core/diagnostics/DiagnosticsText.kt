@@ -42,6 +42,7 @@ object DiagnosticsText {
         DiagIssue.ADAPTER_FIRMWARE_UNSUPPORTED -> "対応外のファームウェアです"
         DiagIssue.ADAPTER_VOLTAGE_OUT_OF_RANGE -> "車両電圧が範囲外です（11.0〜15.5 V）"
         DiagIssue.ADAPTER_VOLTAGE_UNREADABLE -> "車両電圧を読み取れません"
+        DiagIssue.ADAPTER_BLUETOOTH_FAILED -> "Bluetooth のアダプターにつながりません"
         DiagIssue.DEFINITION_MISSING -> "定義XMLが読み込まれていません"
         DiagIssue.DEFINITION_SYNTHETIC_FOR_REAL_ECU -> "合成定義では実車を読み取れません"
         DiagIssue.DEFINITION_REAL_FOR_SYNTHETIC_ECU -> "合成ECUには合成定義が必要です"
@@ -73,7 +74,7 @@ object DiagnosticsText {
     /** Safe next step (parked), or what is being waited for. */
     fun action(issue: DiagIssue): String = when (issue) {
         DiagIssue.USB_NO_DEVICE -> "停車中に、OpenPort 2.0とUSBケーブルの接続を確認する"
-        DiagIssue.USB_UNSUPPORTED_DEVICE -> "停車中に、OpenPort 2.0を接続する（他のアダプターには非対応）"
+        DiagIssue.USB_UNSUPPORTED_DEVICE -> "停車中に、OpenPort 2.0を接続する（USBの他のアダプターには非対応）"
         DiagIssue.USB_PERMISSION_MISSING -> "$CHECK_ADAPTER。表示された画面でUSBを許可する"
         DiagIssue.USB_PERMISSION_PENDING -> "表示中の確認画面でUSBを許可する"
         DiagIssue.USB_PERMISSION_DENIED -> "$CHECK_ADAPTER。表示された画面でUSBを許可する"
@@ -85,6 +86,7 @@ object DiagnosticsText {
         DiagIssue.ADAPTER_FIRMWARE_UNSUPPORTED -> "このアダプターは使用せず、対応するOpenPort 2.0を使う"
         DiagIssue.ADAPTER_VOLTAGE_OUT_OF_RANGE -> "使用を中止し、停車中に車両側コネクターとバッテリー電圧を点検する"
         DiagIssue.ADAPTER_VOLTAGE_UNREADABLE -> "停車中に車両側コネクターの接続を確認する。直らなければ使用を中止する"
+        DiagIssue.ADAPTER_BLUETOOTH_FAILED -> "停車中に、アダプターの差し込みと端末の Bluetooth を確認する。続く場合は記録を停止して「アダプターを確認」を押す"
         DiagIssue.DEFINITION_MISSING -> "記録停止中に、$SECTION で「定義XMLを選択」を押す"
         DiagIssue.DEFINITION_SYNTHETIC_FOR_REAL_ECU -> "記録停止中に、$SECTION で「定義XMLを選択」から所有者の定義を読み込む"
         DiagIssue.DEFINITION_REAL_FOR_SYNTHETIC_ECU -> "記録停止中に、$SECTION で「合成デモ定義を読込」を押す"
@@ -97,7 +99,7 @@ object DiagnosticsText {
         DiagIssue.ECU_NO_VALUE_YET -> "そのまま待つ。続く場合は停車中にイグニッションONを確認する"
         DiagIssue.ECU_PLAN_REFUSED -> "停車して記録を停止し、設定の「計測プリセット」で項目の少ないものを選ぶ"
         DiagIssue.ECU_LINK_REFUSED -> "停車中にイグニッションONとコネクターを確認し、記録を停止して設定の「アダプターを確認」を押す"
-        DiagIssue.ECU_LINK_ERROR -> "停車中にUSBと車両側コネクターを確認する。$RESTART"
+        DiagIssue.ECU_LINK_ERROR -> "停車中にアダプターと車両側コネクターを確認する。$RESTART"
         DiagIssue.ECU_NOT_IN_PROFILE -> "ECUも記録する場合は、停止後に設定の「計測プリセット」を選び直す"
         DiagIssue.SAFETY_NOT_ACKNOWLEDGED -> "停車中に、設定の「実車で使う前の確認」を読み「上記を確認しました」を押す"
         DiagIssue.READY_TO_START -> "停車中に「記録開始」を押す"
