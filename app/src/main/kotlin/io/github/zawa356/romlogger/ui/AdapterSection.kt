@@ -39,7 +39,7 @@ private val ADAPTERS get() = listOf(
 
 private val LINKS get() = listOf(BluetoothLinkChoice.AUTO to tr("自動"), BluetoothLinkChoice.CLASSIC to "Classic", BluetoothLinkChoice.BLE to "BLE")
 
-internal fun makerSetText(s: MakerSet): String = tr("{0} {1}（{2}項目{3}）", s.make, s.scope, s.published + s.predicted, if (s.predicted > 0) tr("、うち推定{0}", s.predicted) else "")
+internal fun makerSetText(s: MakerSet): String = if (s.fromDefinitionFile) tr("{0} {1}（定義ファイルの項目）", s.make, s.scope) else tr("{0} {1}（{2}項目{3}）", s.make, s.scope, s.published + s.predicted, if (s.predicted > 0) tr("、うち推定{0}", s.predicted) else "")
 
 private val NO_MAKER_SET: String get() = tr("使わない")
 
