@@ -11,6 +11,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -20,29 +21,34 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import io.github.zawa356.romlogger.R
 
 /** Line height of one line of text, in font sizes. */
 internal const val LINE = 1.2f
 private const val REFERENCE_PX = 100f
 /** Letters keep their proportions at every size; without it small ones are rounded to whole pixels and become wider than measured. */
 internal val ScaledText = TextStyle(textMotion = TextMotion.Animated)
+/** Barlow Semi Condensed (OFL, assets/licenses/Barlow-OFL.txt): upright, slender digits. [MeterDigits] gives them equal widths. */
+internal val MeterNumbers = FontFamily(Font(R.font.barlow_semi_condensed_medium, FontWeight.Medium))
+/** Style of every number on the meter: digits of equal width, so that a changing value does not jump sideways. */
+internal val MeterDigits = TextStyle(fontFamily = MeterNumbers, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum", textMotion = TextMotion.Animated)
 /** Room for rounding. */
 internal const val SPARE = 0.97f
 
 /** Measured width of [text] in font sizes (1 = as wide as the letters are high). */
 @Composable
-internal fun textEms(text: String, weight: FontWeight = FontWeight.Normal, family: FontFamily? = null): Float = textSize(text, weight, family).width
+internal fun textEms(text: String, weight: FontWeight = FontWeight.Normal): Float = textSize(text, ScaledText.copy(fontWeight = weight)).width
 
 /** Measured size of one line in font sizes. A line with a symbol of another font can be higher than [LINE]. */
 @Composable
-internal fun textSize(text: String, weight: FontWeight, family: FontFamily? = null): Size {
+internal fun textSize(text: String, style: TextStyle): Size {
     val measurer = rememberTextMeasurer()
     // Physical pixels: the user's font scale must not push a meter text out of its place.
     val density = LocalDensity.current
-    return remember(text, weight, family, density) {
+    return remember(text, style, density) {
         val size = with(density) { REFERENCE_PX.toSp() }
         val line = with(density) { (REFERENCE_PX * LINE).toSp() }
-        measurer.measure(text, TextStyle(fontSize = size, fontWeight = weight, fontFamily = family, lineHeight = line, textMotion = TextMotion.Animated), softWrap = false, maxLines = 1)
+        measurer.measure(text, style.copy(fontSize = size, lineHeight = line), softWrap = false, maxLines = 1)
             .size.let { Size(it.width / REFERENCE_PX, it.height / REFERENCE_PX) }
     }
 }
@@ -74,12 +80,12 @@ internal fun FitText(
         val width = maxWidth
         val height = maxHeight
         val sized = lineChoices(text, maxLines).map { lines ->
-            val sizes = lines.map { textSize(it, weight) }
+            val sizes = lines.map { textSize(it, ScaledText.copy(fontWeight = weight)) }
             lines to minOf(width / sizes.maxOf { it.width }.coerceAtLeast(0.1f) * SPARE, height / sizes.sumOf { maxOf(it.height, LINE).toDouble() }.toFloat() * SPARE, largest)
         }
         // One line unless two are clearly larger.
         val best = sized.maxBy { it.second }
-        val (lines, size) = if (sized.first().second >= best.second * 0.85f) sized.first() else best
+        val (lines, size) = if (sized.first().second >= best.second * 0.92f) sized.first() else best
         val density = LocalDensity.current
         Text(lines.joinToString("\n"), color = color, fontSize = size.fixedSp(density), lineHeight = (size * LINE).fixedSp(density),
             fontWeight = weight, softWrap = false, maxLines = lines.size, style = ScaledText,

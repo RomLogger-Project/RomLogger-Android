@@ -47,6 +47,7 @@ import io.github.zawa356.romlogger.core.config.AppSettings
 import io.github.zawa356.romlogger.core.config.SelectedItems
 import io.github.zawa356.romlogger.core.config.display.DisplayPreset
 import io.github.zawa356.romlogger.core.config.display.GaugeValueFormatter
+import io.github.zawa356.romlogger.core.config.display.PressureUnit
 import io.github.zawa356.romlogger.core.i18n.tr
 import io.github.zawa356.romlogger.service.NoteLevel
 import io.github.zawa356.romlogger.vehicle.VehicleUi
@@ -223,6 +224,11 @@ private fun ColumnScope.ItemsPage(
     SectionTitle(tr("画面に出す項目"))
     ChoiceCards(displayPresets.map { (id, p) -> Choice(id, displayPresetLabel(id, p), p.widgets.joinToString(tr("、")) { tr(it.label) }.ifEmpty { null }) },
         settings.activeDisplayPresetId, columns, !enrolling) { onSaveSettings(settings.copy(activeDisplayPresetId = it)) }
+
+    SectionTitle(tr("圧力の単位"))
+    ChoiceCards(PressureUnit.entries.map { Choice(it.name, it.text, null) }, settings.pressureUnit.name, PressureUnit.entries.size, !enrolling) {
+        onSaveSettings(settings.copy(pressureUnit = PressureUnit.parse(it)))
+    }
 
     SectionTitle(tr("記録する項目"))
     val offered = measurementProfileIds.filter { it != SelectedItems.ID || settings.selectedEcuParameters.isNotEmpty() }

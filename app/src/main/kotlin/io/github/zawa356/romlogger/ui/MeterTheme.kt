@@ -28,10 +28,8 @@ object MeterColors {
     val Caution = Color(0xFFFFB300)
     /** Gauge lighting: scale, needle and bars. Never the only sign of a problem; that is [Alert] with a text. */
     val Gauge = Color(0xFFFF2D23)
-    val GaugeScale = Color(0xFFE5554C)
     /** Names, units and scale ends of the gauges: read from the driver's seat. */
     val GaugeText = Color(0xFFB4BBC4)
-    val GaugeTrack = Color(0xFF33110F)
     /** A value outside its limits; not red, which every gauge already is. */
     val Alert = Color(0xFFFFD600)
     val Synthetic = Color(0xFFFF6D00)

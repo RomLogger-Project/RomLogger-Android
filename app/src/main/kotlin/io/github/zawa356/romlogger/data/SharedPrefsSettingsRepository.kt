@@ -2,6 +2,7 @@ package io.github.zawa356.romlogger.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import io.github.zawa356.romlogger.core.config.display.PressureUnit
 import io.github.zawa356.romlogger.core.config.AcquisitionMode
 import io.github.zawa356.romlogger.core.config.AppSettings
 import io.github.zawa356.romlogger.core.config.SettingsRepository
@@ -49,6 +50,7 @@ class SharedPrefsSettingsRepository internal constructor(
         private const val K_SELECTED_ECU = "selected_ecu_parameters"
         private const val K_SELECTED_DISPLAY = "selected_display_parameters"
         private const val K_SELECTED_STYLES = "selected_display_styles"
+        private const val K_PRESSURE = "pressure_unit"
         private const val K_MODE = "acquisition_mode"
         private const val K_GNSS_HZ = "gnss_hz"
         private const val K_IMU_HZ = "imu_hz"
@@ -70,6 +72,7 @@ class SharedPrefsSettingsRepository internal constructor(
                 selectedDisplayStyles = p.idList(K_SELECTED_STYLES).mapNotNull { line ->
                     line.split('\t').takeIf { it.size == 2 }?.let { it[0] to it[1] }
                 }.toMap(),
+                pressureUnit = PressureUnit.parse(p.getString(K_PRESSURE, null)),
                 acquisitionMode = p.getString(K_MODE, null)
                     ?.let { name -> AcquisitionMode.entries.firstOrNull { it.name == name } }
                     ?: d.acquisitionMode,
@@ -93,6 +96,7 @@ class SharedPrefsSettingsRepository internal constructor(
                 .putString(K_SELECTED_ECU, s.selectedEcuParameters.joinToString("\n"))
                 .putString(K_SELECTED_DISPLAY, s.selectedDisplayParameters.joinToString("\n"))
                 .putString(K_SELECTED_STYLES, s.selectedDisplayStyles.entries.joinToString("\n") { "${it.key}\t${it.value}" })
+                .putString(K_PRESSURE, s.pressureUnit.name)
                 .putString(K_MODE, s.acquisitionMode.name)
                 .putString(K_GNSS_HZ, s.gnssHz.toString())
                 .putString(K_IMU_HZ, s.imuHz.toString())
