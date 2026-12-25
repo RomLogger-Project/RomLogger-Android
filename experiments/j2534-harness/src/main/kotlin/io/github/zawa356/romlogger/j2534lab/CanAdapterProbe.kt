@@ -123,7 +123,7 @@ class CanAdapterProbe(private val hasPermission: Boolean, private val ioFactory:
     private fun session(item: String, body: () -> Unit): Boolean {
         val pipesBefore = guards.size
         try {
-            val opened = step(item, "open: identify, close all") {
+            val opened = step(item, "open: identify, close all", always = true) {
                 val fw = wire.open()
                 val before = firmware
                 firmware = fw
@@ -131,7 +131,7 @@ class CanAdapterProbe(private val hasPermission: Boolean, private val ioFactory:
                 fw
             }
             if (!opened) return false
-            val safe = step(item, "pin 16 says no vehicle") {
+            val safe = step(item, "pin 16 says no vehicle", always = true) {
                 val mv = wire.readBatteryMillivolts()
                 pin16 = mv
                 if (mv == null) throw Unexpected("unreadable")
@@ -218,7 +218,11 @@ class CanAdapterProbe(private val hasPermission: Boolean, private val ioFactory:
     }
 
     /** D7: a closed channel must not leave the adapter mute. */
-    private fun answering(): String = "pin 16 ${wire.readBatteryMillivolts() ?: throw Unexpected("no voltage after the close")} mV"
+    private fun answering(): String {
+        val mv = wire.readBatteryMillivolts() ?: throw Unexpected("no voltage after the close")
+        if (wire.vehicleSuspected) throw Unexpected("$mv mV: a vehicle may be connected")
+        return "pin 16 $mv mV"
+    }
 
     private fun expectSilence(protocol: Int): String {
         val t0 = clock.nowMs()
@@ -227,10 +231,9 @@ class CanAdapterProbe(private val hasPermission: Boolean, private val ioFactory:
         return "0 records in ${clock.nowMs() - t0} ms"
     }
 
-    /** Runs one item. True when it passed. */
-    private fun step(item: String, name: String, block: () -> String): Boolean {
-        val opening = name.startsWith("open: ")
-        if (!opening && (!wire.usable || wire.vehicleSuspected)) {
+    /** Runs one item. True when it passed. [always]: also before the wire is usable or cleared. */
+    private fun step(item: String, name: String, always: Boolean = false, block: () -> String): Boolean {
+        if (!always && (!wire.usable || wire.vehicleSuspected)) {
             note(Step(item, name, NOT_RUN, "link not usable", 0))
             return false
         }

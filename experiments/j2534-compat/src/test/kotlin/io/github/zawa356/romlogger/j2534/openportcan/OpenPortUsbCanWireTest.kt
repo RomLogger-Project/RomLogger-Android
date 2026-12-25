@@ -90,7 +90,7 @@ class OpenPortUsbCanWireTest {
         assertEquals(
             listOf(
                 "ati", "atr 16 256", "ata 257", "atr 16 258", "ato5 0 250000 0 259", "atf5 1 0 4 260", "atk5 $id 261", "atc5 262",
-                "atr 16 263", "ato6 0 500000 0 264", "ats6 31 10", "atg6 31 265", "atf6 3 64 4 266", "att6 6 64 250000 267", "atc6 268", "ata 269",
+                "atr 16 263", "ato6 0 500000 0 264", "ats6 31 10", "atg6 31 265", "atf6 3 64 4 266", "atr 16 267", "att6 6 64 250000 268", "atc6 269", "ata 270",
             ),
             usb.lines,
         )
@@ -151,6 +151,67 @@ class OpenPortUsbCanWireTest {
         }
         battery = 3_000
         wire(usb()).iso()
+    }
+
+    @Test fun `vehicle plugged in after the channel was opened - nothing is sent and every channel is closed`() {
+        for (mv in listOf(3_001, 12_400, null)) {
+            battery = 130
+            val usb = usb()
+            val w = wire(usb).iso()
+            w.openChannel(CAN, 0, 500_000)
+            assertNotNull(w.ask(0x01, 0x0C))
+            val sentBefore = usb.lines.count { it.startsWith("att") }
+            usb.pin16 = { mv }
+            assertEquals(S.ERR_FAILED, status { w.transmit(ISO15765, 0x40, J2534CanData.build(0x7E0, bytes(1, 0x0C)), 200) })
+            assertEquals(sentBefore, usb.lines.count { it.startsWith("att") }, "mv=$mv")
+            assertTrue(usb.adapter.openChannelProtocols.isEmpty(), "channels closed in the adapter")
+            assertEquals(mv != null, w.vehicleSuspected)
+            assertEquals(S.ERR_INVALID_CHANNEL_ID, status { w.poll(ISO15765, 0) })
+            w.close()
+            assertEquals(setOf("atc6", "atc5", "ata"), w.closeReport.keys)
+        }
+    }
+
+    @Test fun `any reading above the limit closes open channels, also without a transmit`() {
+        val usb = usb()
+        val w = wire(usb, Mode.NO_TRANSMIT).iso()
+        usb.pin16 = { 12_400 }
+        assertEquals(12_400, w.readBatteryMillivolts())
+        assertTrue(usb.adapter.openChannelProtocols.isEmpty())
+        assertTrue(w.vehicleSuspected)
+        usb.pin16 = { 130 }
+        val second = wire(usb()).iso()
+        assertFalse(second.vehicleSuspected)
+    }
+
+    @Test fun `unanswered voltage reading sends no message and still tries to close the channel`() {
+        val usb = usb()
+        val w = wire(usb).iso()
+        usb.silentFor = "atr"
+        assertEquals(S.ERR_TIMEOUT, status { w.transmit(ISO15765, 0x40, J2534CanData.build(0x7E0, bytes(1, 0x0C)), 200) })
+        assertTrue(usb.lines.none { it.startsWith("att") })
+        assertTrue(usb.adapter.openChannelProtocols.isEmpty())
+        assertFalse(w.usable)
+    }
+
+    @Test fun `close and other callers get in between the slices of a long poll`() {
+        val w = OpenPortUsbCanWire(usb(), SystemClock, Mode.READ_ONLY_REQUESTS).also { wires += it }.iso() // default 50 ms slices
+        val started = java.util.concurrent.CountDownLatch(1)
+        var pollStatus: Int? = null
+        val poller = Thread {
+            started.countDown()
+            pollStatus = try { w.poll(ISO15765, 5_000); null } catch (e: J2534Exception) { e.status }
+        }
+        poller.start()
+        started.await()
+        fun elapsedMs(block: () -> Unit): Long { val t0 = System.nanoTime(); block(); return (System.nanoTime() - t0) / 1_000_000 }
+        Thread.sleep(100)
+        repeat(5) { val ms = elapsedMs { assertEquals(130, w.readBatteryMillivolts()) }; assertTrue(ms < 500, "other caller waited $ms ms") }
+        val ms = elapsedMs { w.close() }
+        assertTrue(ms < 500, "close waited $ms ms")
+        poller.join(1_000)
+        assertFalse(poller.isAlive)
+        assertEquals(S.ERR_DEVICE_NOT_CONNECTED, pollStatus)
     }
 
     @Test fun `unlisted bit rate, protocol and setting never reach the adapter`() {
@@ -334,7 +395,7 @@ class OpenPortUsbCanWireStreamTest {
 
     @Test fun `an unanswered transmit waits for its budget and grace`() {
         openIso()
-        io.override = { null }
+        io.override = { if (it.startsWith("atr")) "arr 16 130 ${it.substringAfterLast(' ')}" else null }
         val t0 = clock.nowMs()
         assertEquals(S.ERR_TIMEOUT, status { wire.transmit(ISO15765, 0x40, J2534CanData.build(0x7E0, bytes(1, 0x0C)), 700) })
         assertTrue(clock.nowMs() - t0 in 1_200..1_300, "${clock.nowMs() - t0}")
@@ -366,8 +427,8 @@ class OpenPortUsbCanWireStreamTest {
         assertEquals(listOf("MESSAGE_START:"), deliver(iso(0x80, 10), iso(0x00, 11, *eight), iso(0x08, 12, 1), iso(0x40, 13, 0x41, 0x0C)))
         // the message stalled for more than two seconds of adapter time; a later single frame is itself
         assertEquals(listOf("MESSAGE_START:", "MESSAGE_END:410D00"), deliver(iso(0x80, 20), iso(0x00, 21, *eight), iso(0x40, 3_000_000, 0x41, 0x0D, 0x00)))
-        // started, no data ever came, then a single frame
-        assertEquals(listOf("MESSAGE_START:", "MESSAGE_END:410D01"), deliver(iso(0x80, 4_000_000), iso(0x40, 4_000_100, 0x41, 0x0D, 0x01)))
+        // started, then an end too short for a segmented message: a data record is missing
+        assertEquals(listOf("MESSAGE_START:"), deliver(iso(0x80, 6_000_000), iso(0x40, 6_000_100, 0x41, 0x0D, 0x01)))
         assertEquals(3, wire.diagnostics().incompleteMessages)
     }
 
@@ -376,6 +437,45 @@ class OpenPortUsbCanWireStreamTest {
         assertEquals(listOf("MESSAGE_START:"), deliver(iso(0x80, 1), iso(0x00, 2, *IntArray(20))))
         wire.transmit(ISO15765, 0x40, J2534CanData.build(0x7E0, bytes(1, 0x0C)), 100)
         assertEquals(listOf("MESSAGE_END:410C1AF8"), deliver(iso(0x40, 3, 0x41, 0x0C), iso(0x40, 4, 0x41, 0x0C, 0x1A, 0xF8)))
+    }
+
+    /** Tail of a synthetic service 09 answer whose last bytes look like rpm (41 0C …). */
+    private val tail = intArrayOf(0x41, 0x0C, 0x30, 0x31)
+    private fun ask() = wire.transmit(ISO15765, 0x40, J2534CanData.build(0x7E0, bytes(1, 0x0C)), 100)
+
+    @Test fun `tail of an answer given up before its data came is not a single frame`() {
+        openIso()
+        assertEquals(listOf("MESSAGE_START:"), deliver(iso(0x80, 1)))
+        ask()
+        assertEquals(emptyList(), deliver(iso(0x00, 2, *IntArray(69)), iso(0x40, 3, *tail)))
+        assertEquals(listOf("MESSAGE_END:410C1AF8"), deliver(iso(0x40, 4, 0x41, 0x0C, 0x1A, 0xF8)), "the real answer follows")
+    }
+
+    @Test fun `tail is not a single frame when the start record or the data record is lost`() {
+        openIso()
+        assertEquals(emptyList(), deliver(iso(0x00, 1, *IntArray(69)), iso(0x40, 2, *tail)))
+        assertEquals(emptyList(), deliver(iso(0x04, 3, 1, 2, 3), iso(0x40, 4, *tail)), "orphan with an unknown status")
+        assertEquals(listOf("MESSAGE_START:"), deliver(iso(0x80, 5), iso(0x40, 6, *tail)))
+        assertEquals(listOf("MESSAGE_START:"), deliver(iso(0x80, 7)))
+        ask()
+        assertEquals(emptyList(), deliver(iso(0x40, 8, *tail)))
+    }
+
+    @Test fun `a given up answer costs at most one later answer and only for two seconds`() {
+        openIso()
+        val single = intArrayOf(0x41, 0x0C, 0x1A, 0xF8)
+        deliver(iso(0x80, 1_000))
+        ask()
+        assertEquals(listOf("MESSAGE_END:410C1AF8"), deliver(iso(0x40, 2_000, *single), iso(0x40, 3_000, *single)))
+        deliver(iso(0x80, 10_000))
+        ask()
+        assertEquals(listOf("MESSAGE_END:410C1AF8"), deliver(iso(0x40, 2_010_001, *single)))
+        // the bound also holds across the wrap of the 32-bit adapter time
+        deliver(iso(0x00, 0xFFFF_FFF0L, 1))
+        assertEquals(emptyList(), deliver(iso(0x40, 5, *single)))
+        // other ECUs are not affected
+        deliver(iso(0x00, 100, 1))
+        assertEquals(listOf("MESSAGE_END:410C1AF8"), deliver(iso(0x40, 101, *single, id = 0x7E9)))
     }
 
     @Test fun `29-bit flag, echoes and records of closed channels`() {

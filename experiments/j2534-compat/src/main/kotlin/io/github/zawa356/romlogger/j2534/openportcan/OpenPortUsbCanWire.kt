@@ -11,6 +11,8 @@ import io.github.zawa356.romlogger.j2534.api.J2534Status as S
 import io.github.zawa356.romlogger.j2534.api.TransmitPolicy
 import io.github.zawa356.romlogger.j2534.kline.UsbBulkIoFactory
 import io.github.zawa356.romlogger.j2534.obd.Obd2ReadOnlyPolicy
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * [OpenPortCanWire] in the adapter's own byte form over a USB bulk pipe.
@@ -24,9 +26,14 @@ import io.github.zawa356.romlogger.j2534.obd.Obd2ReadOnlyPolicy
  *   zero bytes written.
  * - [Mode.NO_TRANSMIT] (the default) has no way to send a message. A CAN controller on a live
  *   bus still acknowledges frames, so this is not a listen-only mode.
- * - A channel is opened only when pin 16, read right before, is at most
- *   [OpenPortSession.VEHICLE_ABSENT_MAX_MV]: adapter only, in both modes. A vehicle mode needs
- *   the owner's approval and does not exist.
+ * - Adapter only, in both modes: pin 16 is read right before **every** channel open and **every**
+ *   transmit (no interval: a reading is one short command). Above
+ *   [OpenPortSession.VEHICLE_ABSENT_MAX_MV], or unreadable, nothing is sent and all channels are
+ *   closed; so is any other reading above the limit. A vehicle mode needs the owner's approval
+ *   and does not exist.
+ * - Not covered: a vehicle plugged in while the host only listens is noticed at the next reading.
+ *   Until then the adapter acknowledges frames, and with a flow control filter it answers a first
+ *   frame from that ECU id by itself. Such a frame normally follows only our own request.
  *
  * Link rules, as in the product's K-line link: one outstanding command; a numbered reply must
  * carry its number; an unnumbered one is accepted until the adapter has shown that it numbers;
@@ -34,8 +41,9 @@ import io.github.zawa356.romlogger.j2534.obd.Obd2ReadOnlyPolicy
  * nothing but the cleanup of [close] is sent ([usable] = false), after a failed or partial USB
  * write nothing at all. [open] after [close] starts a new session on a new pipe.
  *
- * Calls may come from any thread; they are serialised (a waiting [poll] lets others in between
- * its read slices).
+ * Calls may come from any thread; they are serialised in order of arrival. A waiting [poll] lets
+ * others in between its read slices ([OpenPortTimeouts.readSliceMs]); a command waiting for its
+ * reply does not, so [close] can wait for that command's time limit.
  */
 class OpenPortUsbCanWire @JvmOverloads constructor(
     private val ioFactory: UsbBulkIoFactory,
@@ -89,7 +97,9 @@ class OpenPortUsbCanWire @JvmOverloads constructor(
     }
 
     private val guard = OpenPortCanCommandGuard(dialect, mode == Mode.READ_ONLY_REQUESTS, policy)
-    private val lock = Any()
+    
+    /** Fair: a poll that takes it again for its next slice queues behind whoever is waiting. */
+    private val lock = ReentrantLock(true)
     private val inBuf = ByteArray(4096)
 
     private var io: OpenPortCanGuardIo? = null
@@ -105,25 +115,32 @@ class OpenPortUsbCanWire @JvmOverloads constructor(
     private var queueOverflows = 0
     private var incompleteMessages = 0
     private val droppedRecords = LinkedHashMap<String, Int>()
+    private val safetyCloses = LinkedHashMap<String, OpenPortCloseAck>()
+
+    override val deliversWholeMessages: Boolean get() = true
 
     /** Open, not disconnected and every command so far answered. */
-    val usable: Boolean get() = synchronized(lock) { io != null && !gone && !outOfSync }
+    val usable: Boolean get() = lock.withLock { io != null && !gone && !outOfSync }
 
-    /** Pin 16 was above the adapter-only limit when a channel was requested. */
+    /** A pin 16 reading of this session was above the adapter-only limit. */
     @Volatile
     var vehicleSuspected = false
         private set
 
-    /** Result of each cleanup command of the last [close], in order (e.g. `atc5` → ACKED). */
+    /**
+     * Result of each cleanup command of the last session, in order (e.g. `atc5` → ACKED),
+     * including channels closed earlier because of the pin 16 rule.
+     */
+    @Volatile
     var closeReport: Map<String, OpenPortCloseAck> = emptyMap()
         private set
 
     /** Writes of the current or last session by verb (a snapshot survives [close]). */
     var sentCounts: Map<String, Int> = emptyMap()
-        get() = synchronized(lock) { io?.sentCounts ?: field }
+        get() = lock.withLock { io?.sentCounts ?: field }
         private set
 
-    fun diagnostics(): Diagnostics = synchronized(lock) {
+    fun diagnostics(): Diagnostics = lock.withLock {
         val dropped = LinkedHashMap(droppedRecords)
         for ((id, ch) in channels) addDropped(dropped, id, ch)
         Diagnostics(
@@ -135,7 +152,7 @@ class OpenPortUsbCanWire @JvmOverloads constructor(
     // ---- session ---------------------------------------------------------------------------
 
     /** `\r\n\r\n`, `ati`, `atr 16`, `ata`. Opens no channel. */
-    override fun open(): String = synchronized(lock) {
+    override fun open(): String = lock.withLock {
         if (io != null) throw J2534Exception(S.ERR_DEVICE_IN_USE, "wire already open")
         val pipe = try {
             ioFactory.open()
@@ -160,6 +177,7 @@ class OpenPortUsbCanWire @JvmOverloads constructor(
         decoder = OpenPortCanStreamDecoder()
         channels.clear()
         droppedRecords.clear()
+        safetyCloses.clear()
         gone = false
         outOfSync = false
         numbersReplies = false
@@ -172,9 +190,9 @@ class OpenPortUsbCanWire @JvmOverloads constructor(
     }
 
     /** `atc` for each open channel and `ata`, best effort ([closeReport]), then the USB pipe. */
-    override fun close() = synchronized(lock) {
+    override fun close() = lock.withLock {
         val pipe = io ?: return
-        val report = LinkedHashMap<String, OpenPortCloseAck>()
+        val report = LinkedHashMap(safetyCloses)
         for (id in channels.keys.toList()) {
             report["atc$id"] = cleanup(closeCommand(id))
             forgetChannel(id)
@@ -203,23 +221,19 @@ class OpenPortUsbCanWire @JvmOverloads constructor(
      * An already open protocol is asked for again on purpose: refusing it (error 20) is the
      * adapter's answer, not an assumption of this class.
      */
-    override fun openChannel(protocolId: Int, flags: Int, baudRate: Int): Unit = synchronized(lock) {
+    override fun openChannel(protocolId: Int, flags: Int, baudRate: Int): Unit = lock.withLock {
         requireOpen()
         if (protocolId != J2534Protocol.CAN && protocolId != J2534Protocol.ISO15765) {
             throw J2534Exception(S.ERR_INVALID_PROTOCOL_ID, "${J2534Protocol.name(protocolId)}: CAN and ISO15765 only")
         }
         if (baudRate !in BIT_RATES) throw J2534Exception(S.ERR_INVALID_BAUDRATE, "$baudRate not in $BIT_RATES")
-        val mv = readPin16() ?: throw J2534Exception(S.ERR_FAILED, "pin 16 voltage unreadable; channel not opened (adapter only)")
-        if (mv > OpenPortSession.VEHICLE_ABSENT_MAX_MV) {
-            vehicleSuspected = true
-            throw J2534Exception(S.ERR_FAILED, "pin 16 reads $mv mV: a vehicle may be connected; channel not opened (adapter only)")
-        }
+        requireNoVehicle()
         execute(Command("ato$protocolId $flags $baudRate 0", 'o'))
         channels.getOrPut(protocolId) { Channel(protocolId) }
         Unit
     }
 
-    override fun closeChannel(protocolId: Int): Unit = synchronized(lock) {
+    override fun closeChannel(protocolId: Int): Unit = lock.withLock {
         requireOpen()
         if (!channels.containsKey(protocolId)) return
         execute(closeCommand(protocolId))
@@ -227,7 +241,7 @@ class OpenPortUsbCanWire @JvmOverloads constructor(
     }
 
     override fun startFilter(protocolId: Int, type: Int, txFlags: Int, mask: ByteArray, pattern: ByteArray, flowControl: ByteArray?): Int =
-        synchronized(lock) {
+        lock.withLock {
             channel(protocolId)
             val payload = mask + pattern + (flowControl ?: ByteArray(0))
             // The adapter reads <len> bytes per message whatever follows; a mismatch derails its parser.
@@ -238,27 +252,30 @@ class OpenPortUsbCanWire @JvmOverloads constructor(
             number(r[0])
         }
 
-    override fun stopFilter(protocolId: Int, adapterFilterId: Int): Unit = synchronized(lock) {
+    override fun stopFilter(protocolId: Int, adapterFilterId: Int): Unit = lock.withLock {
         channel(protocolId)
         execute(Command("atk$protocolId $adapterFilterId", 'o'))
         Unit
     }
 
-    override fun transmit(protocolId: Int, txFlags: Int, data: ByteArray, budgetMs: Int): Unit = synchronized(lock) {
+    override fun transmit(protocolId: Int, txFlags: Int, data: ByteArray, budgetMs: Int): Unit = lock.withLock {
         val ch = channel(protocolId)
         if (budgetMs <= 0) throw J2534Exception(S.ERR_TIMEOUT, "transmit budget must be positive")
         val budget = minOf(budgetMs, OpenPortCanCommandGuard.MAX_BUDGET_US / 1000)
         val line = "att$protocolId ${data.size} $txFlags" + if (dialect.transmitBudget) " ${budget * 1000}" else ""
         // Without a budget field the adapter's own limit (about 1 s in the sources) applies.
         val wait = (if (dialect.transmitBudget) budget else maxOf(budget, ADAPTER_BUDGET_MS)) + timeouts.transmitGraceMs
-        execute(Command(line, 'o', payload = data.copyOf(), waitMs = wait), beforeWrite = { ch.assembler.abandonPartials() })
+        val command = Command(line, 'o', payload = data.copyOf(), waitMs = wait)
+        requirePermitted(encode(command, OpenPortCanCommandGuard.FIRST_SEQ)) // a forbidden message costs no command at all
+        requireNoVehicle()
+        execute(command, beforeWrite = { ch.assembler.abandonPartials() })
         Unit
     }
 
     override fun poll(protocolId: Int, timeoutMs: Int): OpenPortCanRecord? {
         val deadline = clock.nowMs() + timeoutMs.coerceAtLeast(0)
         while (true) {
-            synchronized(lock) {
+            lock.withLock {
                 val ch = channel(protocolId)
                 ch.queue.removeFirstOrNull()?.let { return it }
                 if (gone) throw disconnected()
@@ -271,7 +288,7 @@ class OpenPortUsbCanWire @JvmOverloads constructor(
         }
     }
 
-    override fun setConfig(protocolId: Int, parameter: Int, value: Int): Unit = synchronized(lock) {
+    override fun setConfig(protocolId: Int, parameter: Int, value: Int): Unit = lock.withLock {
         channel(protocolId)
         requireSetting(protocolId, parameter)
         if (!OpenPortCanCommandGuard.isSettingValue(parameter, value)) throw J2534Exception(S.ERR_INVALID_IOCTL_VALUE, "0x%X = $value".format(parameter))
@@ -280,13 +297,13 @@ class OpenPortUsbCanWire @JvmOverloads constructor(
     }
 
     /** Reads one of [OpenPortCanCommandGuard.SETTINGS] back from the adapter (`atg`). */
-    fun readConfig(protocolId: Int, parameter: Int): Int = synchronized(lock) {
+    fun readConfig(protocolId: Int, parameter: Int): Int = lock.withLock {
         channel(protocolId)
         requireSetting(protocolId, parameter)
         number(execute(Command("atg$protocolId $parameter", 'g', listOf("$protocolId", "$parameter"), 1))[0])
     }
 
-    override fun readBatteryMillivolts(): Int? = synchronized(lock) {
+    override fun readBatteryMillivolts(): Int? = lock.withLock {
         requireOpen()
         readPin16()
     }
@@ -295,9 +312,46 @@ class OpenPortUsbCanWire @JvmOverloads constructor(
 
     private fun closeCommand(protocolId: Int) = Command("atc$protocolId", 'o')
 
-    /** Null only when the adapter refuses or answers nonsense; a dead link throws. */
-    private fun readPin16(): Int? =
-        request(Command("atr 16", 'r', listOf("16"), 1)).values?.first()?.toIntOrNull()?.takeIf { it in 0..MAX_PLAUSIBLE_MV }
+    /**
+     * Null only when the adapter refuses or answers nonsense; a dead link throws. A reading above
+     * the limit closes every open channel, whoever asked for it.
+     */
+    private fun readPin16(): Int? {
+        val mv = request(Command("atr 16", 'r', listOf("16"), 1)).values?.first()?.toIntOrNull()?.takeIf { it in 0..MAX_PLAUSIBLE_MV }
+        if (mv != null && mv > OpenPortSession.VEHICLE_ABSENT_MAX_MV) {
+            vehicleSuspected = true
+            closeChannelsForSafety()
+        }
+        return mv
+    }
+
+    /** Passes only when pin 16 reads low right now; otherwise all channels are closed and it throws. */
+    private fun requireNoVehicle() {
+        requireLink() // already stopped: only [close] may still send
+        val mv = try {
+            readPin16()
+        } catch (e: J2534Exception) {
+            closeChannelsForSafety()
+            throw e
+        }
+        if (mv == null) {
+            closeChannelsForSafety()
+            throw J2534Exception(S.ERR_FAILED, "pin 16 voltage unreadable; not sent, channels closed (adapter only)")
+        }
+        if (mv > OpenPortSession.VEHICLE_ABSENT_MAX_MV) {
+            throw J2534Exception(S.ERR_FAILED, "pin 16 reads $mv mV: a vehicle may be connected; not sent, channels closed (adapter only)")
+        }
+    }
+
+    /** Best effort. A channel whose close was not confirmed stays listed, so [close] tries again. */
+    private fun closeChannelsForSafety() {
+        for (id in channels.keys.toList()) {
+            val ack = cleanup(closeCommand(id))
+            if (ack != OpenPortCloseAck.ACKED) continue
+            safetyCloses["atc$id"] = ack
+            forgetChannel(id)
+        }
+    }
 
     private fun requireSetting(protocolId: Int, parameter: Int) {
         if (protocolId != J2534Protocol.ISO15765 || parameter !in OpenPortCanCommandGuard.SETTINGS) {
@@ -322,14 +376,10 @@ class OpenPortUsbCanWire @JvmOverloads constructor(
 
     /** Sends [c] and waits for its reply; throws when nothing was sent or nothing came back. */
     private fun request(c: Command, cleanup: Boolean = false, beforeWrite: () -> Unit = {}): Answer {
-        requireOpen()
-        if (gone) throw disconnected()
-        if (outOfSync && !cleanup) throw J2534Exception(S.ERR_DEVICE_NOT_CONNECTED, "link out of sync after an unanswered command; reopen")
+        requireLink(cleanup)
         val number = if (c.numbered && dialect.numbersCommands) nextSeq() else null
-        val line = c.line + (number?.let { " $it" } ?: "") + "\r\n"
-        val bytes = line.toByteArray(Charsets.US_ASCII) + c.payload
-        // Judge first: a refused command must not touch the link at all.
-        (guard.check(bytes) as? OpenPortCanCommandGuard.Verdict.Refused)?.let { throw J2534Exception(S.ERR_INVALID_MSG, "not sent: ${it.reason}") }
+        val bytes = encode(c, number)
+        requirePermitted(bytes) // before the link is touched at all
         dropStaleReplies()
         beforeWrite()
         write(bytes)
@@ -378,6 +428,15 @@ class OpenPortUsbCanWire @JvmOverloads constructor(
             zeroTail && rest.size == values + 1 && rest.last() == "0" -> rest.dropLast(1)
             else -> null
         }
+    }
+
+    private fun encode(c: Command, number: Int?): ByteArray {
+        val seqText = if (number != null && c.numbered && dialect.numbersCommands) " $number" else ""
+        return "${c.line}$seqText\r\n".toByteArray(Charsets.US_ASCII) + c.payload
+    }
+
+    private fun requirePermitted(bytes: ByteArray) {
+        (guard.check(bytes) as? OpenPortCanCommandGuard.Verdict.Refused)?.let { throw J2534Exception(S.ERR_INVALID_MSG, "not sent: ${it.reason}") }
     }
 
     private fun name(c: Command) = c.line.substringBefore(' ')
@@ -438,6 +497,12 @@ class OpenPortUsbCanWire @JvmOverloads constructor(
     }
 
     // ---- state -----------------------------------------------------------------------------
+
+    private fun requireLink(cleanup: Boolean = false) {
+        requireOpen()
+        if (gone) throw disconnected()
+        if (outOfSync && !cleanup) throw J2534Exception(S.ERR_DEVICE_NOT_CONNECTED, "link out of sync after an unanswered command; reopen")
+    }
 
     private fun requireOpen() {
         if (io == null) throw J2534Exception(S.ERR_DEVICE_NOT_CONNECTED, "wire not open")

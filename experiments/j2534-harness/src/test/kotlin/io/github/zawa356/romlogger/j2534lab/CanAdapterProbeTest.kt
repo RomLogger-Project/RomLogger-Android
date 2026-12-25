@@ -142,6 +142,16 @@ class CanAdapterProbeTest {
     }
 
     @Test
+    fun vehicleSeenByAnIntermediateReadingStopsIt() {
+        // open, item a1, first CAN open, then the reading after its close
+        val b = Behaviour(pin16 = ArrayDeque(listOf(130, 130, 130, 12_400)))
+        val r = run(b)
+        assertEquals("STOPPED_VEHICLE_VOLTAGE", r.result)
+        assertEquals(listOf("a2"), r.failed())
+        assertEquals(1, b.lines.count { it.startsWith("ato") })
+    }
+
+    @Test
     fun unreadableVoltageStops() {
         val b = Behaviour(pin16 = ArrayDeque(listOf(-1)))
         val r = run(b)
