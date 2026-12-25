@@ -125,6 +125,11 @@ class FakeSpool : Spool {
         )
     }
 
+    override fun pendingByAssignment(): Map<Pair<String, String>, Long> =
+        records.filter { state[it.recordId] == SyncState.PENDING && it.eligibility == SyncEligibility.SENDABLE }
+            .mapNotNull { r -> runs[r.runId]?.let { u -> u.deviceId?.let { d -> u.vehicleId?.let { v -> d to v } } } }
+            .groupingBy { it }.eachCount().mapValues { it.value.toLong() }
+
     override fun count(state: SyncState): Long = records.count { this.state[it.recordId] == state }.toLong()
 
     override fun purgeAcked(olderThanMs: Long, maxBytes: Long?): Int = 0

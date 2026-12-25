@@ -275,6 +275,14 @@ class SqliteSpool(private val driver: SqlDriver, private val clock: Clock) : Spo
     }
 
     @Synchronized
+    override fun pendingByAssignment(): Map<Pair<String, String>, Long> =
+        driver.query(
+            "SELECT u.device_id AS d, u.vehicle_id AS v, COUNT(*) AS n FROM records r JOIN runs u ON u.run_id = r.run_id " +
+                "WHERE r.state = 'PENDING' AND r.eligibility = 'SENDABLE' AND u.device_id IS NOT NULL AND u.vehicle_id IS NOT NULL " +
+                "GROUP BY u.device_id, u.vehicle_id",
+        ) { (it.string("d") to it.string("v")) to it.long("n") }.toMap()
+
+    @Synchronized
     override fun count(state: SyncState): Long =
         driver.query("SELECT COUNT(*) AS n FROM records WHERE state = ?", listOf(state.name)) { it.long("n") }.first()
 

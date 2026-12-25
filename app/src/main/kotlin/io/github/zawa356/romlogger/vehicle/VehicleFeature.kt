@@ -94,6 +94,12 @@ interface VehicleFeature {
     /** rc.7: sources and licences of the manufacturer definitions; reads a file of the app. */
     fun definitionSources(): String? = null
 
+    /** Another vehicle of this device is in use now; called while nothing can start and no other change runs. */
+    fun onVehicleChanged() {}
+
+    /** Vehicle [id] was removed: deletes its adapter choice and definition. Never the one in use. */
+    fun onVehicleRemoved(id: String) {}
+
     /** The run ended (stop, error, service end): drop per-run link state. Idempotent. */
     fun onRunEnded()
 

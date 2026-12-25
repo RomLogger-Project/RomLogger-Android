@@ -60,6 +60,8 @@ data class MeterUiState(
     val runElapsedMs: Long? = null,
     /** S6: read-only vehicle (ECU) state; null in builds without the vehicle feature (sections hidden). */
     val vehicle: VehicleUi? = null,
+    /** Shown when this device records several vehicles, so that the wrong one is noticed. */
+    val vehicleName: String? = null,
 )
 
 object MeterUiStateBuilder {

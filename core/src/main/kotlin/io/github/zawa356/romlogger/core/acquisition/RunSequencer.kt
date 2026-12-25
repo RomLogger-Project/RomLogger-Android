@@ -56,6 +56,7 @@ class RunSequencer(
     private var generation = 0L
     private var cancelledGeneration = 0L
     private var maintenance = 0
+    private var exclusive = false
     /** Generation whose start completed (session started) and that has not ended yet. */
     private var startedGeneration = 0L
 
@@ -156,13 +157,22 @@ class RunSequencer(
 
     /** Device maintenance (adapter check, definition import, mode change). False while a run is active. */
     fun tryBeginMaintenance(): Boolean = synchronized(lock) {
-        if (phase != Phase.IDLE) return false
+        if (phase != Phase.IDLE || exclusive) return false
         maintenance++
+        true
+    }
+
+    /** A maintenance that tolerates no other one (change of the vehicle). Ended by [endMaintenance]. */
+    fun tryBeginExclusiveMaintenance(): Boolean = synchronized(lock) {
+        if (phase != Phase.IDLE || maintenance > 0) return false
+        maintenance = 1
+        exclusive = true
         true
     }
 
     fun endMaintenance() = synchronized(lock) {
         if (maintenance > 0) maintenance--
+        if (maintenance == 0) exclusive = false
         lock.notifyAll()
     }
 

@@ -1,11 +1,16 @@
 package io.github.zawa356.romlogger.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.zawa356.romlogger.core.config.AppSettings
 import io.github.zawa356.romlogger.core.config.display.BuiltInDisplayPresets
@@ -48,43 +53,52 @@ fun RomLoggerRoot(
     profileLabel: (String) -> String = { it },
     /** S8: collected only while the details screen is shown. */
     diagnostics: StateFlow<DiagnosticsUi?> = NO_DIAGNOSTICS,
+    garage: GarageUi = GarageUi(),
+    garageCallbacks: GarageCallbacks = GarageCallbacks(),
 ) {
     var screen by rememberSaveable { mutableStateOf(RomLoggerScreen.METER) }
     RomLoggerTheme {
-        when (screen) {
-            RomLoggerScreen.METER -> MeterScreen(
-                meter, onOpenSettings = { screen = RomLoggerScreen.SETTINGS },
-                onStart = callbacks.onStart, onStop = callbacks.onStop,
-                onOpenDiagnostics = { screen = RomLoggerScreen.DIAGNOSTICS },
-                display = DisplayMenu(displayPresets.map { (id, p) -> id to displayPresetLabel(id, p) }, settings.activeDisplayPresetId,
-                    onSelect = { callbacks.onSaveSettings(settings.copy(activeDisplayPresetId = it)) }, onClearPeaks = callbacks.onClearPeaks),
-            )
-            RomLoggerScreen.DIAGNOSTICS -> {
-                BackHandler { screen = RomLoggerScreen.METER }
-                val d by diagnostics.collectAsStateWithLifecycle()
-                DiagnosticsScreen(d, onBack = { screen = RomLoggerScreen.METER }, onShare = callbacks.onShareDiagnostics,
-                    header = headerItems(meter))
-            }
-            RomLoggerScreen.SETTINGS -> {
-                BackHandler { screen = RomLoggerScreen.METER }
-                SettingsScreen(
-                    settings = settings,
-                    tokenConfigured = tokenConfigured,
-                    displayPresets = displayPresets,
-                    measurementProfileIds = measurementProfileIds,
-                    loggerState = meter.loggerState,
-                    onSaveSettings = callbacks.onSaveSettings,
-                    onSaveToken = callbacks.onSaveToken,
-                    onBack = { screen = RomLoggerScreen.METER },
-                    runtime = runtime,
-                    runtimeCallbacks = runtimeCallbacks,
-                    enrollment = enrollment.copy(pendingRecords = meter.sync.pendingRecords),
-                    enrollmentCallbacks = EnrollmentCallbacks(callbacks.onEnroll),
-                    vehicle = meter.vehicle,
-                    vehicleCallbacks = vehicleCallbacks,
-                    sync = meter.sync,
-                    profileLabel = profileLabel,
+        // Android 15 draws every app behind the system bars; a camera hole and the keyboard cover the edges too.
+        // Zero where the system already keeps the window clear of them (head unit with Android 13).
+        Box(Modifier.fillMaxSize().background(MeterColors.Background).safeDrawingPadding()) {
+            when (screen) {
+                RomLoggerScreen.METER -> MeterScreen(
+                    meter.copy(vehicleName = garage.nameToShow), onOpenSettings = { screen = RomLoggerScreen.SETTINGS },
+                    onStart = callbacks.onStart, onStop = callbacks.onStop,
+                    onOpenDiagnostics = { screen = RomLoggerScreen.DIAGNOSTICS },
+                    display = DisplayMenu(displayPresets.map { (id, p) -> id to displayPresetLabel(id, p) }, settings.activeDisplayPresetId,
+                        onSelect = { callbacks.onSaveSettings(settings.copy(activeDisplayPresetId = it)) }, onClearPeaks = callbacks.onClearPeaks),
                 )
+                RomLoggerScreen.DIAGNOSTICS -> {
+                    BackHandler { screen = RomLoggerScreen.METER }
+                    val d by diagnostics.collectAsStateWithLifecycle()
+                    DiagnosticsScreen(d, onBack = { screen = RomLoggerScreen.METER }, onShare = callbacks.onShareDiagnostics,
+                        header = headerItems(meter))
+                }
+                RomLoggerScreen.SETTINGS -> {
+                    BackHandler { screen = RomLoggerScreen.METER }
+                    SettingsScreen(
+                        settings = settings,
+                        tokenConfigured = tokenConfigured,
+                        displayPresets = displayPresets,
+                        measurementProfileIds = measurementProfileIds,
+                        loggerState = meter.loggerState,
+                        onSaveSettings = callbacks.onSaveSettings,
+                        onSaveToken = callbacks.onSaveToken,
+                        onBack = { screen = RomLoggerScreen.METER },
+                        runtime = runtime,
+                        runtimeCallbacks = runtimeCallbacks,
+                        enrollment = enrollment.copy(target = garage.nameToShow,
+                            pendingRecords = garage.active?.pendingRecords ?: meter.sync.pendingRecords),
+                        enrollmentCallbacks = EnrollmentCallbacks(callbacks.onEnroll),
+                        vehicle = meter.vehicle,
+                        vehicleCallbacks = vehicleCallbacks,
+                        sync = meter.sync,
+                        profileLabel = profileLabel,
+                        garage = garage,
+                        garageCallbacks = garageCallbacks,
+                    )
+                }
             }
         }
     }
@@ -106,6 +120,8 @@ fun RomLoggerRoot(
     profileLabel: (String) -> String = { it },
     /** S8: collected only while the details screen is shown. */
     diagnostics: StateFlow<DiagnosticsUi?> = NO_DIAGNOSTICS,
+    garage: StateFlow<GarageUi>? = null,
+    garageCallbacks: GarageCallbacks = GarageCallbacks(),
 ) {
     val m by meter.collectAsStateWithLifecycle()
     val s by settings.collectAsStateWithLifecycle()
@@ -113,5 +129,6 @@ fun RomLoggerRoot(
     val r = runtime?.collectAsStateWithLifecycle()?.value ?: RuntimeUi()
     val p = displayPresetChoices?.collectAsStateWithLifecycle()?.value ?: BUILT_IN_CHOICES
     val e = enrollment?.collectAsStateWithLifecycle()?.value ?: EnrollmentUi()
-    RomLoggerRoot(m, s, t, measurementProfileIds, callbacks, p, r, runtimeCallbacks, e, vehicleCallbacks, profileLabel, diagnostics)
+    RomLoggerRoot(m, s, t, measurementProfileIds, callbacks, p, r, runtimeCallbacks, e, vehicleCallbacks, profileLabel, diagnostics,
+        garage?.collectAsStateWithLifecycle()?.value ?: GarageUi(), garageCallbacks)
 }

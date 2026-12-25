@@ -22,6 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -55,6 +56,7 @@ internal fun ItemArrangeDialog(
     onDismiss: () -> Unit,
     onSave: (order: List<String>, styles: Map<String, String>) -> Unit,
 ) {
+    val narrow = LocalConfiguration.current.screenWidthDp < 600
     var order by remember { mutableStateOf(shown) }
     var chosen by remember { mutableStateOf(styles.filterKeys { it in shown }) }
     // The definition may have to be read first: not on the main thread.
@@ -73,17 +75,25 @@ internal fun ItemArrangeDialog(
                     val w = widgets[id]
                     val label = w?.label?.let { tr(it) } ?: name(id)
                     val style = chosen[id] ?: w?.style ?: WidgetStyle.DIGITAL.name
-                    Row(Modifier.fillMaxWidth().background(MeterColors.Panel, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 4.dp),
-                        Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                        Text(label, Modifier.weight(1f), color = MeterColors.Text, fontSize = 18.sp)
-                        for ((s, text) in STYLES) {
-                            FilterChip(selected = style == s.name, onClick = { chosen = chosen + (id to s.name) }, label = { Text(text) },
-                                enabled = s == WidgetStyle.DIGITAL || (w != null && SelectedItems.hasScale(w)))
+                    val styleChips = @Composable {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for ((s, text) in STYLES) {
+                                FilterChip(selected = style == s.name, onClick = { chosen = chosen + (id to s.name) }, label = { Text(text) },
+                                    enabled = s == WidgetStyle.DIGITAL || (w != null && SelectedItems.hasScale(w)))
+                            }
                         }
-                        OutlinedButton(onClick = { order = moved(order, i, -1) }, enabled = i > 0,
-                            modifier = Modifier.semantics { contentDescription = tr("{0} を上へ", label) }) { Text("↑") }
-                        OutlinedButton(onClick = { order = moved(order, i, 1) }, enabled = i < order.lastIndex,
-                            modifier = Modifier.semantics { contentDescription = tr("{0} を下へ", label) }) { Text("↓") }
+                    }
+                    Column(Modifier.fillMaxWidth().background(MeterColors.Panel, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 4.dp)) {
+                        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                            Text(label, Modifier.weight(1f), color = MeterColors.Text, fontSize = 18.sp)
+                            if (!narrow) styleChips()
+                            OutlinedButton(onClick = { order = moved(order, i, -1) }, enabled = i > 0,
+                                modifier = Modifier.semantics { contentDescription = tr("{0} を上へ", label) }) { Text("↑") }
+                            OutlinedButton(onClick = { order = moved(order, i, 1) }, enabled = i < order.lastIndex,
+                                modifier = Modifier.semantics { contentDescription = tr("{0} を下へ", label) }) { Text("↓") }
+                        }
+                        // Upright phone: no room for the name beside all five.
+                        if (narrow) styleChips()
                     }
                 }
             }

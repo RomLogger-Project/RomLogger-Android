@@ -11,7 +11,7 @@ class PrefsSafetyAckStore(private val prefs: SharedPreferences) : SafetyAckStore
     override fun writeAcknowledgedVersion(version: Int?): Boolean =
         (if (version == null) prefs.edit().remove(KEY) else prefs.edit().putInt(KEY, version)).commit()
 
-    private companion object {
-        const val KEY = "safety_ack_version"
+    companion object {
+        internal const val KEY = "safety_ack_version"
     }
 }

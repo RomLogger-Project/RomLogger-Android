@@ -72,7 +72,8 @@ internal interface ObdUsbHost {
  */
 internal class ObdVehiclePath(
     private val ui: MutableStateFlow<VehicleUi>,
-    private val prefs: SharedPreferences,
+    /** Of the vehicle in use. */
+    private val vehiclePrefs: () -> SharedPreferences,
     private val scope: CoroutineScope,
     private val access: DailyVehicleAccess,
     private val sequencer: RunSequencer,
@@ -86,6 +87,7 @@ internal class ObdVehiclePath(
 ) {
     // ---- items ----------------------------------------------------------------------------
 
+    private val prefs get() = vehiclePrefs()
     private var cached: ObdCatalog? = null
     private var cachedDefinition: String? = null
     /** Items read from a real vehicle since the app started, for the catalog [verifiedFor]. */
@@ -219,6 +221,12 @@ internal class ObdVehiclePath(
     fun onModeChanged(adapterLine: String) {
         checked = null
         ui.update { it.copy(adapterLine = adapterLine, adapterOk = false) }
+    }
+
+    /** What was read from, or checked for, the previous vehicle says nothing about this one. */
+    fun onVehicleChanged() {
+        verified.clear()
+        checked = null
     }
 
     /** Asks the Bluetooth adapter who it is; nothing is sent to the vehicle. */

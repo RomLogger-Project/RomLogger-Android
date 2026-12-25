@@ -42,8 +42,11 @@ interface ServerDefinitionHost {
     fun idle(): Boolean
     /** sha256 of the definition in use; null = none usable. */
     fun activeFingerprint(): String?
-    /** Validates, stores and activates; null = a run has started meanwhile, nothing was changed. */
-    fun import(fileLabel: String, bytes: ByteArray): ImportResult?
+    /**
+     * Validates, stores and activates; null = a run has started meanwhile or [wanted], asked once the
+     * vehicle can no longer be changed, is false: nothing was changed.
+     */
+    fun import(fileLabel: String, bytes: ByteArray, wanted: () -> Boolean): ImportResult?
 }
 
 /**
@@ -127,6 +130,12 @@ class ServerDefinitionSync(
         }
     }
 
+    /** Another vehicle: what was known belongs to the registration of the previous one. */
+    fun registrationChanged() {
+        serverSha = null
+        set(ServerDefinitionState.UNCHECKED)
+    }
+
     /** False = interrupted by a run. */
     private fun check(sc: ConnectionScope, force: Boolean): Boolean {
         val api = apiFactory.create(sc)
@@ -174,7 +183,7 @@ class ServerDefinitionSync(
             done(ServerDefinitionState.LOCAL_CHOICE_KEPT)
             return true
         }
-        when (val r = host.import(offer.fileLabel, bytes)) {
+        when (val r = host.import(offer.fileLabel, bytes) { scope() == sc }) {
             null -> return false
             is ImportResult.Imported -> { recordHandled(key, offer.sha256); done(ServerDefinitionState.UP_TO_DATE) }
             is ImportResult.Rejected -> if (r.storageFailed) retryLater(null, r.reason) else { recordHandled(key, offer.sha256, r.reason); done(ServerDefinitionState.REFUSED, r.reason) }
