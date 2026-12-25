@@ -157,7 +157,7 @@ class SessionManager(
         sessionProvenance = prov
         _snapshot.update {
             it.copy(loggerState = LoggerState.STARTING, latest = emptyMap(), sources = emptyMap(), lastObservedAtMs = null,
-                recentHz = null, dropCount = 0, writeFailure = null)
+                recentHz = null, dropCount = 0, writeFailure = null, peaks = emptyMap())
         }
         synchronized(hzLock) { ecuArrivals.clear() }
         loggingStartedAtMs = clock.nowMs()
@@ -275,7 +275,21 @@ class SessionManager(
         }
     }
 
+    /** Forgets the smallest and largest values shown on the meter; what is recorded does not change. */
+    override fun clearPeaks() = _snapshot.update { it.copy(peaks = emptyMap()) }
+
     // ------------------------------------------------------------------ producers
+
+    /** The same map when no peak moved, which is nearly always the case. */
+    private fun peaksWith(old: Map<String, ValuePeak>, o: RawObservation): Map<String, ValuePeak> {
+        var out: HashMap<String, ValuePeak>? = null
+        for (v in o.values) {
+            val before = old[v.parameterId]
+            val after = before?.with(v.value) ?: ValuePeak(v.value, v.value)
+            if (after != before) (out ?: HashMap(old).also { out = it })[v.parameterId] = after
+        }
+        return out ?: old
+    }
 
     private fun onObservation(o: RawObservation, gate: AtomicBoolean) {
         if (!gate.get()) return // late emission from a stopped/switched source
@@ -283,7 +297,7 @@ class SessionManager(
         _snapshot.update { s ->
             val latest = HashMap(s.latest)
             for (v in o.values) latest[v.parameterId] = LatestValue(v, o.channel, o.provenance, o.capturedAtMs)
-            s.copy(latest = latest, lastObservedAtMs = maxOf(s.lastObservedAtMs ?: o.capturedAtMs, o.capturedAtMs))
+            s.copy(latest = latest, peaks = peaksWith(s.peaks, o), lastObservedAtMs = maxOf(s.lastObservedAtMs ?: o.capturedAtMs, o.capturedAtMs))
         }
         if (o.channel == ChannelKind.ECU) {
             synchronized(hzLock) { ecuArrivals.addLast(now) }

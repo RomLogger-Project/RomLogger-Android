@@ -17,6 +17,8 @@ data class AppSettings(
     /** ECU items of measurement profile "selected" and, of those, the ones display preset "selected" shows. */
     val selectedEcuParameters: List<String> = emptyList(),
     val selectedDisplayParameters: List<String> = emptyList(),
+    /** Look (WidgetStyle name) the user chose for an item of "selected"; others keep their usual look. */
+    val selectedDisplayStyles: Map<String, String> = emptyMap(),
     /** MOCK by default; see [AcquisitionModePolicy] for where the device-sensor mode is allowed. */
     val acquisitionMode: AcquisitionMode = AcquisitionMode.MOCK,
     val gnssHz: Double = 1.0,

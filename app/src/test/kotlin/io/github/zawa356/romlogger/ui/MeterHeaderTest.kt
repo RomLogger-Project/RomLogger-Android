@@ -4,10 +4,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.DpRect
@@ -24,7 +25,6 @@ import io.github.zawa356.romlogger.core.sync.SyncStatus
 import io.github.zawa356.romlogger.vehicle.VehicleSourceMode
 import io.github.zawa356.romlogger.vehicle.VehicleUi
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -89,9 +89,10 @@ class MeterHeaderTest {
             compose.waitForIdle()
             bounds += compose.onNodeWithTag(METER_GAUGES_TAG).getUnclippedBoundsInRoot()
             compose.onNodeWithText(loggerLabel(s.loggerState)).assertIsDisplayed()
-            compose.onNodeWithText("未送信 ${s.sync.pendingRecords}").assertIsDisplayed()
-            compose.onNodeWithText("ECU接続: ${s.vehicle!!.linkLine}").assertIsDisplayed()
-            headerItems(s).cautions.firstOrNull()?.let { compose.onNodeWithText(it.text).assertIsDisplayed() }
+            val message = statusMessage(s).text + " ›" // may stand on two lines
+            compose.onNode(SemanticsMatcher(message) { n ->
+                n.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text.filterNot(Char::isWhitespace) == message.filterNot(Char::isWhitespace) }
+            }).assertIsDisplayed()
         }
         assertEquals(List(states.size) { bounds.first() }, bounds)
     }
@@ -110,23 +111,26 @@ class MeterHeaderTest {
     @Test fun theGaugesKeepMostOfTheHeadUnit() {
         compose.setContent { RomLoggerTheme { MeterScreen(state(cautions = threeCautions), onOpenSettings = {}) } }
         val b = compose.onNodeWithTag(METER_GAUGES_TAG).getUnclippedBoundsInRoot()
-        assertTrue("$b", b.bottom - b.top >= 800.dp * 0.83f)
+        assertTrue("$b", b.bottom - b.top >= 800.dp * 0.9f)
     }
 
-    @Config(qualifiers = "w853dp-h480dp-land-hdpi")
-    @Test fun itemsThatDoNotFitAreCounted() {
-        val meter = state(writeFailure = "disk full", cautions = threeCautions, message = "ECU の読取を停止しました", drops = 12)
-        compose.setContent { RomLoggerTheme { MeterScreen(meter, onOpenSettings = {}) } }
-        compose.onNodeWithText("保存失敗: disk full").assertIsDisplayed()
-        val counts = compose.onAllNodesWithText("ほか", substring = true).fetchSemanticsNodes()
-            .map { n -> n.config[SemanticsProperties.Text].joinToString("") { it.text } }
-        assertTrue("$counts", counts.isNotEmpty() && counts.all { Regex("ほか[1-9]\\d?件").matches(it) })
+    @Test fun theMostImportantProblemIsToldInFewWords() {
+        fun text(s: MeterUiState) = statusMessage(s).text
+        assertEquals("正常", text(state()))
+        assertEquals("準備完了", text(state(logger = LoggerState.STOPPED)))
+        assertEquals("記録を保存できません", text(state(writeFailure = "disk full", cautions = threeCautions, drops = 3)))
+        assertEquals("位置権限なし", text(state(cautions = threeCautions)))
+        assertEquals("ECU の読取を停止しました", text(states[5]))
+        assertEquals("開始前に必要: 定義ファイルが読み込まれていません ほか2件", text(states[8]))
+        // Records wait on the device during a short loss of the network: nothing to tell yet.
+        assertEquals("正常", text(state(pending = 40, phase = SyncPhase.BACKOFF, ackAgeMs = 20_000)))
+        assertEquals("送信待ち 900件", text(state(pending = 900, phase = SyncPhase.BACKOFF, ackAgeMs = 120_000)))
+        assertEquals("データが届いていません", text(state(observedAgeMs = 65_000)))
     }
 
-    @Test fun fitLinesKeepsRoomForTheCountOnlyWhenNeeded() {
-        assertEquals(FittedLines(listOf(0 to 0, 0 to 45, 1 to 0), null), fitLines(listOf(40, 55, 100), width = 100, lines = 2, gap = 5, moreWidth = 20))
-        // The third item would fit alone, but not together with the count of the fourth.
-        assertEquals(FittedLines(listOf(0 to 0, 0 to 35), 65), fitLines(listOf(30, 25, 30, 50), width = 100, lines = 1, gap = 5, moreWidth = 20))
-        assertNull(fitLines(emptyList(), width = 100, lines = 1, gap = 5, moreWidth = 20).moreAt)
+    @Test fun messagesAreCutAtTheirFirstClause() {
+        assertEquals("ECU 待機中", shortText("ECU 待機中（エンジン始動後に自動で読取）"))
+        assertEquals("ECU 再接続待ち", shortText("ECU 再接続待ち: ECU stopped responding (TIMEOUT) [read]"))
+        assertEquals("位置: おおよそのみ", shortText("位置: おおよそのみ→GNSS未記録（正確な位置の許可が必要）"))
     }
 }

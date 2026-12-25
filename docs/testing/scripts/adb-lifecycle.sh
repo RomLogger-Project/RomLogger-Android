@@ -86,6 +86,7 @@ pkg_time() { sh_adb dumpsys package $PKG | sed -n "s/^ *$1=//p" | head -1; }
 gnss_switch() {
   local pos sw
   tap_text exact "設定" 10 || return 1
+  open_page "送信と登録" || true # the baseline has one long page
   scroll_find exact "位置情報（GNSS）をServerへ送信" 10 >/dev/null || return 1
   sw=$(find_switch "位置情報（GNSS）をServerへ送信") || return 1
   if [ "$1" = off ] && [ "${sw##* }" = true ]; then
@@ -165,14 +166,14 @@ scroll_top >/dev/null 2>&1; tap_text prefix "← メーター" 5 >/dev/null 2>&1
 # --- 3. offline MOCK logging --------------------------------------------------
 adb shell cmd connectivity airplane-mode enable >/dev/null 2>&1; sleep 3
 AIR=$(sh_adb settings get global airplane_mode_on)
-if start_logging && sleep 8 && wait_for exact "記録中" 5 >/dev/null && find_node exact "SYNTHETIC / 合成データ" >/dev/null; then
+if start_logging && sleep 8 && wait_for exact "記録中" 5 >/dev/null && find_node exact "合成データ" >/dev/null; then
   screenshot offline-logging
   stop_logging || true
   snapshot offline
   R2=$(count offline records)
-  if [ "$R2" -gt "$R1" ]; then record offline_logging PASS "airplane_mode_on=$AIR, records $R1 -> $R2 (local spool, SYNTHETIC badge)"; else record offline_logging FAIL "records $R1 -> $R2"; fi
+  if [ "$R2" -gt "$R1" ]; then record offline_logging PASS "airplane_mode_on=$AIR, records $R1 -> $R2 (local spool, 合成データ badge)"; else record offline_logging FAIL "records $R1 -> $R2"; fi
 else
-  screenshot offline-failed; record offline_logging FAIL "記録中/SYNTHETIC not shown offline (airplane_mode_on=$AIR)"; snapshot offline; R2=$(count offline records)
+  screenshot offline-failed; record offline_logging FAIL "記録中/合成データ not shown offline (airplane_mode_on=$AIR)"; snapshot offline; R2=$(count offline records)
 fi
 adb shell cmd connectivity airplane-mode disable >/dev/null 2>&1
 
@@ -202,7 +203,7 @@ else
 fi
 
 # --- 5. pairing screen (display only, nothing is sent) --------------------------------
-if tap_text exact "設定" 10 && scroll_find exact "端末登録" 10 >/dev/null \
+if tap_text exact "設定" 10 && sleep 1 && open_page "送信と登録" && scroll_find exact "端末登録" 10 >/dev/null \
    && scroll_find exact "ペアリングコード（8桁）" 4 >/dev/null; then
   dump_ui
   reg=$(for t in "未登録（ローカル記録のみ）" ; do find_node exact "$t" >/dev/null && echo "$t"; done)

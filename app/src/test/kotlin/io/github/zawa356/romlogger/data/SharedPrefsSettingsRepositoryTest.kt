@@ -33,6 +33,7 @@ class SharedPrefsSettingsRepositoryTest {
                 activeDisplayPresetId = "driving",
                 selectedEcuParameters = listOf("ecu.E12", "ecu.boost", "ecu.P104"),
                 selectedDisplayParameters = listOf("ecu.boost"),
+                selectedDisplayStyles = mapOf("ecu.boost" to "ANALOG", "ecu.E12" to "BAR"),
                 acquisitionMode = AcquisitionMode.REAL_ECU_UNSUPPORTED,
                 gnssHz = 2.0,
                 imuHz = 50.0,

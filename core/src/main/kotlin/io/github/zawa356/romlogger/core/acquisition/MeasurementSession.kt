@@ -44,6 +44,9 @@ interface MeasurementSession {
 
     /** S13: records an event or gap of the current segment; ignored when [expectedRunId] is not recording. */
     fun recordEvent(expectedRunId: String, kind: RecordKind, type: String, data: JsonObject) {}
+
+    /** Forgets [SessionSnapshot.peaks]; the recorded data does not change. */
+    fun clearPeaks() {}
 }
 
 data class SourceBinding(val source: AcquisitionSource, val request: AcquisitionRequest)

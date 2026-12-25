@@ -4,6 +4,7 @@ import android.content.Intent
 import android.hardware.usb.UsbManager
 import androidx.activity.result.contract.ActivityResultContracts
 import io.github.zawa356.romlogger.service.PermissionSnapshot
+import io.github.zawa356.romlogger.service.NoteLevel
 import io.github.zawa356.romlogger.service.RuntimeNote
 import io.github.zawa356.romlogger.service.RuntimePermissionPolicy
 import io.github.zawa356.romlogger.ui.RuntimeCallbacks
@@ -94,7 +95,9 @@ class MainActivity : ComponentActivity() {
         fun notesFor(p: PermissionSnapshot?, s: AppSettings): List<RuntimeNote> =
             p?.let { RuntimePermissionPolicy.notes(it, AcquisitionModePolicy.syntheticGnss(graph.effectiveAcquisitionMode(s))) }
                 ?: emptyList()
-        val cautions: StateFlow<List<String>> = combine(permissions, settingsFlow) { p, s -> notesFor(p, s).map(RuntimeNote::text) }
+        val cautions: StateFlow<List<String>> = combine(permissions, settingsFlow) { p, s -> notesFor(p, s).filter { it.level == NoteLevel.CAUTION }.map(RuntimeNote::text) }
+            .stateIn(lifecycleScope, SharingStarted.Eagerly, emptyList())
+        val infoNotes: StateFlow<List<String>> = combine(permissions, settingsFlow) { p, s -> notesFor(p, s).filter { it.level != NoteLevel.CAUTION }.map(RuntimeNote::text) }
             .stateIn(lifecycleScope, SharingStarted.Eagerly, emptyList())
         val gnssGate = graph.gnssUploadGate
         // S13: changed by the sync cycle (Server instruction) or the button below.
@@ -133,6 +136,7 @@ class MainActivity : ComponentActivity() {
             spoolStats = spoolStatsFlow(),
             syncStatus = graph.sync.status,
             usbAttach = usbFlow,
+            notes = infoNotes,
             cautions = cautions,
             measurement = pollingStateFlowMeasurement(),
             // S6 review P2: daily shows the revision actually in use while recording (remote plan or
@@ -193,6 +197,7 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onShareDiagnostics = ::shareDiagnostics,
+                    onClearPeaks = { graph.session.clearPeaks() },
                 ),
                 runtime = runtimeUi,
                 runtimeCallbacks = RuntimeCallbacks(
@@ -251,6 +256,7 @@ class MainActivity : ComponentActivity() {
                         onSetSourceMode = { m -> vehicleAction("setSourceMode") { v.setSourceMode(m) } },
                         onSetFastReads = { on -> vehicleAction("setFastReads") { v.setFastReads(on) } },
                         expectedHzOf = { ids -> runCatching { v.expectedHz(ids) }.getOrNull() },
+                        widgetOf = { id -> runCatching { SelectedItems.widget(id, graph.productVocabulary::find) { v.gauge(it) } }.getOrNull() },
                         onSetDebugMode = { on -> vehicleAction("setDebugMode") { v.setDebugMode(on) } },
                     )
                 } ?: io.github.zawa356.romlogger.ui.VehicleCallbacks(),

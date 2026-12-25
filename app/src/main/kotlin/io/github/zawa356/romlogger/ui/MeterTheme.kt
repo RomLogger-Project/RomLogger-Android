@@ -1,9 +1,11 @@
 package io.github.zawa356.romlogger.ui
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.sp
 import io.github.zawa356.romlogger.core.acquisition.LoggerState
 import io.github.zawa356.romlogger.core.acquisition.SourceStatus
 import io.github.zawa356.romlogger.core.config.display.Freshness
@@ -43,8 +45,11 @@ fun RomLoggerTheme(content: @Composable () -> Unit) {
             onBackground = MeterColors.Text,
             onSurface = MeterColors.Text,
             primary = MeterColors.Value,
+            onPrimary = Color.Black,
             error = MeterColors.Warn,
         ),
+        // Buttons are read from the driver's seat too.
+        typography = Typography().let { it.copy(labelLarge = it.labelLarge.copy(fontSize = 17.sp)) },
         content = content,
     )
 }

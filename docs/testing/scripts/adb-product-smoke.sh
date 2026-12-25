@@ -43,13 +43,11 @@ if adb install -r "$APK" >/dev/null 2>&1; then record install PASS "$(basename "
 if launch 40; then record launch PASS "meter shown"; else record launch FAIL "meter not shown"; fi
 screenshot meter-idle
 dump_ui
-if find_node prefix "ECU接続:" >/dev/null; then record vehicle_ui PASS "meter shows ECU link chip (vehicle feature present)"
-else record vehicle_ui FAIL "ECU接続 chip missing on the meter"; fi
 if find_node prefix "開始前に必要" >/dev/null; then record blockers_shown PASS "start blockers shown next to start (no definition / adapter)"
 else record blockers_shown FAIL "start blockers not shown before setup"; fi
 
-# S8: the details screen, one tap from the status strip. Shows state only; it must never start a run.
-open_diag() { tap_text prefix "接続診断・記録結果 ›" 10 && wait_for exact "現在の接続状況$1" 10 >/dev/null && sleep 2 && dump_ui; }
+# S8: the details screen, one tap on the message of the status bar. Shows state only; it must never start a run.
+open_diag() { tap_text exact "接続診断・記録結果を開く" 10 && wait_for exact "現在の接続状況$1" 10 >/dev/null && sleep 2 && dump_ui; }
 close_diag() { tap_text prefix "← メーター" 10; wait_meter 15; }
 diag_has() { # diag_has <step> <mode> <text> <detail>
   if find_node "$2" "$3" >/dev/null; then record "$1" PASS "$4"; else record "$1" FAIL "$4: not shown; screen texts: $(texts)"; fi
@@ -80,9 +78,11 @@ close_diag
 
 # 2. Settings: synthetic SSM source + bundled synthetic definition.
 tap_text exact "設定" 10 || record open_settings FAIL "設定 not found"
+wait_for prefix "← メーター" 10 >/dev/null
+if find_node exact "車両" >/dev/null; then record vehicle_ui PASS "settings have the vehicle page"; else record vehicle_ui FAIL "車両 page missing"; fi
 no_demo_check no_demo_by_default
 if set_debug_mode true; then record debug_mode_on PASS "debug mode switched on"; else record debug_mode_on FAIL "debug mode switch not found or not switched"; fi
-scroll_top
+open_page "車両"
 if pos=$(find_in_settings exact "合成SSM（試験用・合成データ）"); then adb shell input tap $pos; sleep 1; record mode_synthetic PASS "合成SSM selected"
 else record mode_synthetic FAIL "合成SSM option not found"; fi
 pos=$(find_in_settings exact "合成デモ定義を読込（合成）") || pos=
@@ -110,9 +110,7 @@ else record synthetic_start FAIL "synthetic SSM run did not start"; fi
 sleep "${DAILY_LOG_SECS:-12}"
 dump_ui
 cp "$OUT/ui-last.xml" "$OUT/ui-logging.xml" 2>/dev/null || true
-if find_node exact "合成SSM" >/dev/null; then record synthetic_badge PASS "合成SSM badge on meter"; else record synthetic_badge FAIL "合成SSM badge missing"; fi
-if find_node regex "^ECU接続: 読取中" >/dev/null; then record ecu_reading PASS "ECU link 読取中"
-else record ecu_reading FAIL "ECU link not reading: $(grep -o 'ECU接続: [^"]*' "$OUT/ui-last.xml" | head -1)"; fi
+if find_node exact "合成データ" >/dev/null; then record synthetic_badge PASS "合成データ badge on meter"; else record synthetic_badge FAIL "合成データ badge missing"; fi
 n_syn=$(grep -o 'text="合成"' "$OUT/ui-last.xml" | wc -l)
 n_meas=$(grep -o 'text="実測"' "$OUT/ui-last.xml" | wc -l)
 if [ "$n_syn" -ge 1 ] && [ "$n_meas" -eq 0 ]; then record values_synthetic PASS "values labelled 合成 ($n_syn), none labelled 実測"
@@ -122,6 +120,8 @@ if open_diag "（合成データ）"; then
   diag_has diag_recording exact "記録中です（端末内に保存しています）" "recording confirmed from stored records, nothing blocking"
   diag_has diag_recording_no_result prefix "記録中です。停止すると" "no result of an earlier run while recording"
   screenshot diag-recording
+  if step_find regex "^ECU接続: 読取中" 12 >/dev/null; then record ecu_reading PASS "ECU link 読取中"
+  else record ecu_reading FAIL "ECU link not reading; screen texts: $(texts)"; fi
 else record diag_recording FAIL "details screen not opened while recording"; fi
 close_diag
 adb shell settings put system user_rotation 0 >/dev/null 2>&1 || true
@@ -170,7 +170,7 @@ else record diag_result_restart FAIL "details screen not opened after the restar
 # 6. Debug mode OFF: the demo source and definition used above are gone, and nothing starts from them.
 adb shell am force-stop "$PKG"; sleep 2; launch 40
 if tap_text exact "設定" 10 && set_debug_mode false; then record debug_mode_off PASS "debug mode switched off"; else record debug_mode_off FAIL "debug mode not switched off"; fi
-adb shell am force-stop "$PKG"; sleep 2; launch 40 # also closes the developer settings
+adb shell am force-stop "$PKG"; sleep 2; launch 40
 wait_for regex "定義ファイルが読み込まれていません" 10 >/dev/null && record demo_definition_dropped PASS "the demo definition counts as not loaded" ||
   record demo_definition_dropped FAIL "no missing-definition blocker: $(texts)"
 tap_text exact "記録開始" 10; sleep 6; dump_ui

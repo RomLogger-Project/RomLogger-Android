@@ -1,6 +1,7 @@
 package io.github.zawa356.romlogger.core.config.display
 
 import io.github.zawa356.romlogger.core.acquisition.LatestValue
+import io.github.zawa356.romlogger.core.acquisition.ValuePeak
 import io.github.zawa356.romlogger.core.model.Provenance
 import java.util.Locale
 import kotlin.math.roundToLong
@@ -34,7 +35,12 @@ data class WidgetDisplay(
     val max: Double,
     val warnLow: Double?,
     val warnHigh: Double?,
+    /** Smallest and largest value of this run; null before the first value. */
+    val peakLow: PeakDisplay? = null,
+    val peakHigh: PeakDisplay? = null,
 )
+
+data class PeakDisplay(val text: String, val fraction: Float)
 
 object GaugeValueFormatter {
     const val NOT_RECEIVED_TEXT = "未取得"
@@ -66,7 +72,7 @@ object WidgetStateResolver {
      * @param latest latest value for [widget].parameterId, or null if never received in this run.
      * @param nowMs current wall clock (epoch ms). Future timestamps (clock skew) count as age 0.
      */
-    fun resolve(widget: DisplayWidget, latest: LatestValue?, nowMs: Long): WidgetDisplay {
+    fun resolve(widget: DisplayWidget, latest: LatestValue?, nowMs: Long, peak: ValuePeak? = null): WidgetDisplay {
         val style = widget.widgetStyle ?: WidgetStyle.DIGITAL
         if (latest == null) {
             return WidgetDisplay(
@@ -79,6 +85,9 @@ object WidgetStateResolver {
         val v = latest.value.value * widget.scale
         val age = (nowMs - latest.capturedAtMs).coerceAtLeast(0)
         val freshness = if (age > widget.staleAfterMs) Freshness.STALE else Freshness.FRESH
+        // A negative scale swaps the two.
+        val ends = peak?.let { listOf(it.min * widget.scale, it.max * widget.scale).sorted() }
+        fun end(x: Double) = PeakDisplay(GaugeValueFormatter.format(x, widget.decimals), GaugeValueFormatter.fraction(x, widget.min, widget.max))
         val lo = widget.warnLow
         val hi = widget.warnHigh
         val warning = when {
@@ -92,9 +101,10 @@ object WidgetStateResolver {
             fraction = GaugeValueFormatter.fraction(v, widget.min, widget.max), warning = warning,
             provenance = latest.provenance, ageMs = age,
             min = widget.min, max = widget.max, warnLow = lo, warnHigh = hi,
+            peakLow = ends?.let { end(it.first()) }, peakHigh = ends?.let { end(it.last()) },
         )
     }
 
-    fun resolveAll(preset: DisplayPreset, latest: Map<String, LatestValue>, nowMs: Long): List<WidgetDisplay> =
-        preset.widgets.map { resolve(it, latest[it.parameterId], nowMs) }
+    fun resolveAll(preset: DisplayPreset, latest: Map<String, LatestValue>, nowMs: Long, peaks: Map<String, ValuePeak> = emptyMap()): List<WidgetDisplay> =
+        preset.widgets.map { resolve(it, latest[it.parameterId], nowMs, peaks[it.parameterId]) }
 }
