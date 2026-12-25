@@ -2,8 +2,8 @@
 
 RomLogger のAndroid車載クライアント用リポジトリ。車両の読み取り計測・Androidセンサー観測・データ蓄積／送信および利用者向け表示を行う。
 
-- Server: [RomRaiderServer](https://github.com/zawa356/RomRaiderServer)
-- Windows Agent: [RomRaider_agent](https://github.com/zawa356/RomRaider_agent)
+- Server: [RomLogger-Server](https://github.com/RomLogger-Project/RomLogger-Server)
+- Windows Agent: [RomLogger-Windows](https://github.com/RomLogger-Project/RomLogger-Windows)
 
 ## インストールと更新
 

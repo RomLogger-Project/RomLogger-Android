@@ -29,13 +29,13 @@ flowchart TD
 
 ## Server境界
 2026-12-20 作成時のServer main: `b9f97cd86119f7ddfea97e390b7f7342d09799a5`。
-[固定基準 wire v1](https://github.com/zawa356/RomRaiderServer/blob/b9f97cd86119f7ddfea97e390b7f7342d09799a5/docs/interfaces/server_agent_wire_v1.md) / [OpenAPI](https://github.com/zawa356/RomRaiderServer/blob/b9f97cd86119f7ddfea97e390b7f7342d09799a5/docs/interfaces/agent_api_v1.openapi.json)。A0で着手時のmainと実装を読んで固定し、文書と実装の差を記録。
+[固定基準 wire v1](https://github.com/RomLogger-Project/RomLogger-Server/blob/b9f97cd86119f7ddfea97e390b7f7342d09799a5/docs/interfaces/server_agent_wire_v1.md) / [OpenAPI](https://github.com/RomLogger-Project/RomLogger-Server/blob/b9f97cd86119f7ddfea97e390b7f7342d09799a5/docs/interfaces/agent_api_v1.openapi.json)。A0で着手時のmainと実装を読んで固定し、文書と実装の差を記録。
 - v1設計: HTTPS、端末Bearer、profile-revisions/{id} PUT、telemetry/batches POST、status POST、capability-snapshots/{id} PUT、commands/claim、commands/{id}/report、reconcile（共通prefix /api/agent/v1/）。設計書の状態と実装有無は区別。
 - ACKはHTTP 200かつstatus=committed、batch_id・record_count一致、inserted+duplicate=count。409/422等の異常時は原本保全、413は新batch IDで分割。最新と古い未ACK双方に送信機会。
 - 上記固定基準では観測source_kindはecu/syntheticのみ。GPS/IMU拡張（Server #78/#79等）は着手時にマージ・契約確認する。未対応の実センサーはローカル保持し、ecu/syntheticへの偽装禁止。表示プロフィールの遠隔更新も契約がなければ模擬のみ。独自本番endpointを勝手に発明しない。
 
 ### 定義XMLの取り込み（2026-12-22 追加）
-契約の正本はRomRaiderServerの `docs/interfaces/logger_definition_delivery_v1.md`（版 1.0、Server [PR #164](https://github.com/zawa356/RomRaiderServer/pull/164)、main `1211945`）。この節はAndroid側の設計だけを書く。値や形式が食い違ったら契約を優先する。
+契約の正本はRomRaiderServerの `docs/interfaces/logger_definition_delivery_v1.md`（版 1.0、Server [PR #164](https://github.com/RomLogger-Project/RomLogger-Server/pull/164)、main `1211945`）。この節はAndroid側の設計だけを書く。値や形式が食い違ったら契約を優先する。
 
 | 操作 | 端末からの通信（共通prefix /api/agent/v1/） |
 | --- | --- |

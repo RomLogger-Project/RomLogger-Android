@@ -490,7 +490,7 @@ jobs:
         if: matrix.test == 'capability' && steps.boot.outputs.ok == 'true'
         uses: actions/checkout@v4
         with:
-          repository: zawa356/RomRaiderServer
+          repository: RomLogger-Project/RomLogger-Server
           ref: b56ea5b85c934b4b9a2e3b5a786d46ebf351b2fc
           path: romraider-server
           persist-credentials: false

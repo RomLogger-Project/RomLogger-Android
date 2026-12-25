@@ -26,7 +26,7 @@
 # platform-tools（Google 公式 zip を使う。apt 版は古いことがある）
 adb version                     # 35.x 以上を推奨
 python3 --version
-gh auth status                  # zawa356/RomLogger_AndroidApp を読めること
+gh auth status                  # RomLogger-Project/RomLogger-Android を読めること
 ```
 
 ### 1.1 APK の取得と確認
@@ -36,8 +36,8 @@ CI（`.github/workflows/android.yml` の build job）が `romlogger-debug-apk-<S
 ```bash
 cd ~/romlogger-lab
 SHA=<試験対象のcommit SHA>
-gh run list -R zawa356/RomLogger_AndroidApp --commit "$SHA" --workflow android
-gh run download <run-id> -R zawa356/RomLogger_AndroidApp -n "romlogger-debug-apk-$SHA" -D "apk/$SHA"
+gh run list -R RomLogger-Project/RomLogger-Android --commit "$SHA" --workflow android
+gh run download <run-id> -R RomLogger-Project/RomLogger-Android -n "romlogger-debug-apk-$SHA" -D "apk/$SHA"
 cat "apk/$SHA/apk-facts.md"
 sha256sum "apk/$SHA"/*.apk       # apk-facts.md の sha256 と一致すること
 ```
