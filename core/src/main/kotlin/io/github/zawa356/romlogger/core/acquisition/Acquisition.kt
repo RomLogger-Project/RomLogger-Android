@@ -44,6 +44,11 @@ data class LatestValue(
     val capturedAtMs: Long,
 )
 
+/** Smallest and largest value of one parameter since the run started (or since they were cleared). */
+data class ValuePeak(val min: Double, val max: Double) {
+    fun with(v: Double): ValuePeak = if (v in min..max) this else ValuePeak(minOf(min, v), maxOf(max, v))
+}
+
 enum class LoggerState { NOT_STARTED, STARTING, LOGGING, STOPPED, ERROR }
 
 /** Snapshot published by the session manager for UI/service/status reporting. */
@@ -66,4 +71,6 @@ data class SessionSnapshot(
     val sensorProfileRevisionIds: Map<ChannelKind, String> = emptyMap(),
     /** Device time the current segment set began; values captured earlier belong to a previous segment. */
     val segmentStartedAtMs: Long? = null,
+    /** From every received sample, not only the ones the screen happened to draw. */
+    val peaks: Map<String, ValuePeak> = emptyMap(),
 )

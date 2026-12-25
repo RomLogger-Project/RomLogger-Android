@@ -97,6 +97,7 @@ launch 40 || abort launch "meter not shown"
 # --- 1. definition, pairing: the app reports what it can measure without a run -------------------
 { tap_text exact "設定" 15 && wait_for prefix "← メーター" 10 >/dev/null; } || abort open_settings "settings not shown"
 set_debug_mode true || abort debug_mode "debug mode not switched on"
+open_page "車両" || abort vehicle_page "車両 page not found"
 tap_slow exact "合成SSM（試験用・合成データ）" || abort source_mode "合成SSM option not found"
 tap_slow exact "合成デモ定義を読込（合成）" || abort definition "合成デモ定義 button not found"
 sleep 4
@@ -104,6 +105,7 @@ slow_find regex "^▶ 項目の対応状況（読取可能 [1-9]" >/dev/null || 
 check before_pairing 0 "$(snapshots)" "definition loaded, not registered: nothing sent"
 
 CODE=$(bash "$STATE/admin.sh" product_v1.enrollment issue --vehicle-id "$VEHICLE" 2>/dev/null | json_get pairing_code)
+open_page "送信と登録" || abort pairing "送信と登録 page not found"
 tap_slow exact "Server URL (https://...)" || abort pairing "Server URL field not found"
 type_text "$URL" || abort pairing "keyboard not closed after the URL"
 dump_ui; find_node exact "$URL" >/dev/null || abort pairing "typed URL not in the field"
@@ -124,10 +126,11 @@ check snapshot_device "$DEVICE" "$(sql "SELECT DISTINCT device_id FROM v1_capabi
 # --- 2. the owner's two permissions: the device on the Server (once), the switch in the app ------
 bash "$STATE/admin.sh" product_v1.measurement.cli --operator synthetic-e2e simulated-device --device-id "$DEVICE" --on >/dev/null ||
   abort permit_device "Server CLI refused"
-slow_find exact "遠隔からの計測・表示の変更を許可" >/dev/null || abort permission "switch not found"
-sw=$(find_switch "遠隔からの計測・表示の変更を許可") || abort permission "switch not on the row"
+open_page "自動開始・AI" || abort permission "自動開始・AI page not found"
+slow_find exact "AIからの操作を許可" >/dev/null || abort permission "switch not found"
+sw=$(find_switch "AIからの操作を許可") || abort permission "switch not on the row"
 adb shell input tap ${sw% *}; sleep 2; dump_ui
-sw=$(find_switch "遠隔からの計測・表示の変更を許可"); check permission true "${sw##* }" "遠隔からの計測・表示の変更を許可 is ON"
+sw=$(find_switch "AIからの操作を許可"); check permission true "${sw##* }" "AIからの操作を許可 is ON"
 screenshot permission
 
 # --- 3. run; the AI lists, requests, and the app changes the running measurement -------------------
@@ -194,6 +197,7 @@ else
     tail -n +2 "$HERE/../../../core/src/main/resources/io/github/zawa356/romlogger/core/vehicle/product/synthetic_product_definition.xml"; } > "$WORK/registered.xml"
   SHA=$(sha256sum "$WORK/registered.xml" | cut -d' ' -f1)
   tap_text exact "設定" 15 && set_debug_mode false || abort server_definition "debug mode not switched off"
+  open_page "車両"
   slow_find prefix "定義: 未読込" >/dev/null || abort server_definition "the demo definition is still in use without debug mode"
   bash "$STATE/admin.sh" product_v1.logger_definition register --vehicle-id "$VEHICLE" --file "$WORK/registered.xml" --label e2e-registered.xml > "$OUT/register.json" ||
     abort server_definition "Server CLI refused: $(cat "$OUT/register.json")"
@@ -203,7 +207,7 @@ else
   reported() { sql "SELECT 1 FROM v1_capability_snapshots WHERE device_id='$DEVICE' AND definition_fingerprint='$SHA' LIMIT 1"; }
   wait_until 90 reported >/dev/null || abort server_definition "the app did not report the registered definition within 90 s"
   record server_definition PASS "the app took it after a restart and reports its fingerprint"
-  tap_text exact "設定" 15
+  tap_text exact "設定" 15; sleep 1; open_page "車両"
   slow_find exact "定義: e2e-registered.xml" >/dev/null || abort server_definition_ui "file name not shown"
   slow_find exact "Serverに登録された定義XMLを使用中" >/dev/null || abort server_definition_ui "state not shown"
   record server_definition_ui PASS "file name and state shown in the settings"

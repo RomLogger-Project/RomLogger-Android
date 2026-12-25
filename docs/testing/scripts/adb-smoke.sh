@@ -227,51 +227,33 @@ else
   screenshot start-failed
 fi
 if find_node exact "記録停止" >/dev/null; then record meter_stop_button PASS "meter shows 記録停止 while logging"; else record meter_stop_button FAIL "記録停止 button missing on meter"; fi
-# Settings while logging: the state line and the normal sections (vehicle sections are absent in
-# the standard build: no vehicle feature).
-if tap_text exact "設定" 10 && wait_for exact "状態: 記録中" 10 >/dev/null; then
-  record settings_state PASS "settings shows 状態: 記録中"
+# Settings while logging: the menu of pages (the vehicle page is absent in the standard build: no vehicle feature).
+if tap_text exact "設定" 10 && wait_for exact "計測と表示" 10 >/dev/null; then
+  record settings_pages PASS "settings open while recording"
 else
-  record settings_state FAIL "状態: 記録中 not shown in settings"
+  record settings_pages FAIL "settings menu not shown"
 fi
 screenshot settings-logging
 dump_ui
-if find_node exact "実車（ECU・読み取り専用）" >/dev/null || find_node exact "定義XMLを選択" >/dev/null; then
-  record no_vehicle_ui FAIL "vehicle section shown in the standard build"
+if find_node exact "車両" >/dev/null || find_node exact "定義XMLを選択" >/dev/null; then
+  record no_vehicle_ui FAIL "vehicle page shown in the standard build"
 else
-  record no_vehicle_ui PASS "no vehicle/definition section in the standard build"
+  record no_vehicle_ui PASS "no vehicle page in the standard build"
 fi
-if scroll_find exact "▶ 詳細設定（開発者向け）" 20 >/dev/null; then
-  screenshot settings-normal-bottom
-  tap_text exact "▶ 詳細設定（開発者向け）" 5 >/dev/null
-  # A tap that lands while the column still settles only stops the scroll: tap once more.
-  sleep 1
-  if dump_ui && find_node exact "▶ 詳細設定（開発者向け）" >/dev/null; then tap_text exact "▶ 詳細設定（開発者向け）" 5 >/dev/null; fi
-  if step_find exact "Server URL（手動）" 20 >/dev/null; then record settings_advanced PASS "詳細設定 expands (manual connection inside)"; else record settings_advanced FAIL "manual connection not inside 詳細設定"; tr '>' '\n' < "$OUT/ui-last.xml" | grep -o ' text="[^"]\+"' | head -40; fi
-  screenshot settings-advanced
-else
-  record settings_advanced FAIL "▶ 詳細設定（開発者向け） not found"
-fi
+if tap_text exact "詳細設定" 5 && step_find exact "Server URL（手動）" 20 >/dev/null; then record settings_advanced PASS "詳細設定 page with the manual connection"
+else record settings_advanced FAIL "manual connection not on the page 詳細設定"; tr '>' '\n' < "$OUT/ui-last.xml" | grep -o ' text="[^"]\+"' | head -40; fi
+screenshot settings-advanced
 adb shell input keyevent KEYCODE_BACK
 wait_for exact "記録中" 10 >/dev/null || true
 sleep "$LOG_SECS"
 dump_ui
 screenshot meter-logging
 if find_node exact "記録中" >/dev/null; then record meter_logging PASS "meter shows 記録中"; else record meter_logging FAIL "記録中 chip missing"; fi
-if find_node exact "SYNTHETIC / 合成データ" >/dev/null; then
-  record synthetic_badge PASS "SYNTHETIC badge visible"
+if find_node exact "合成データ" >/dev/null; then
+  record synthetic_badge PASS "合成データ badge visible"
 else
-  record synthetic_badge FAIL "SYNTHETIC badge missing while MOCK data is shown"
+  record synthetic_badge FAIL "合成データ badge missing while MOCK data is shown"
 fi
-if HZ=$(python3 - "$OUT/ui-last.xml" <<'PY'
-import re, sys, xml.etree.ElementTree as ET
-for n in ET.parse(sys.argv[1]).getroot().iter("node"):
-    t = n.get("text") or ""
-    if re.fullmatch(r"\d+\.\dHz", t):
-        print(t); sys.exit(0)
-sys.exit(1)
-PY
-); then record sample_rate INFO "status bar rate $HZ"; else record sample_rate INFO "rate chip not visible (may be scrolled off)"; fi
 if service_running; then
   if service_foreground; then record fgs PASS "MeasurementService running, isForeground=true"; else record fgs FAIL "service running but not foreground"; fi
 else

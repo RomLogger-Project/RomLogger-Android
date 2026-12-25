@@ -144,16 +144,21 @@ wait_meter() {
 
 launch() { adb shell am start -W -n "$ACT" >/dev/null 2>&1; wait_meter "${1:-30}"; }
 
-# start_logging / stop_logging: from the meter (or settings top) through the settings screen.
-# S6: the settings 記録 section keeps 記録開始/記録停止/「状態: …」 so the same path drives the
-# baseline (pre-S6) and the candidate; the S6 meter start/stop button is covered by adb-smoke.sh.
+# open_page <label>: a page of the open settings (left menu). Fails on a version without pages.
+open_page() { dump_ui; local pos; pos=$(find_node exact "$1") || return 1; adb shell input tap $pos; sleep 1; dump_ui; }
+
+# start_logging / stop_logging: the button on the meter; the update baseline (before S6) has it only in the settings.
 start_logging() {
+  dump_ui
+  if find_node exact "記録開始" >/dev/null; then tap_text exact "記録開始" 10 && wait_for exact "記録停止" 20 >/dev/null; return; fi
   tap_text exact "設定" 10 || return 1
   tap_text exact "記録開始" 10 || return 1
   wait_for exact "状態: 記録中" 20 >/dev/null || return 1
   tap_text prefix "← メーター" 10 >/dev/null || adb shell input keyevent KEYCODE_BACK
 }
 stop_logging() {
+  dump_ui
+  if find_node exact "記録停止" >/dev/null; then tap_text exact "記録停止" 10 && wait_for exact "記録開始" 20 >/dev/null; return; fi
   tap_text exact "設定" 10 || return 1
   tap_text exact "記録停止" 10 || return 1
   wait_for exact "状態: 停止" 20 >/dev/null || return 1
@@ -166,7 +171,8 @@ step_scroll() {
   local wh w h a b
   wh=$(screen_box); w=${wh% *}; h=${wh#* }; a=$((h * 3 / 4)); b=$((h * 7 / 20))
   [ "$1" = up ] || { a=$b; b=$((h * 3 / 4)); }
-  adb shell input swipe $((w / 2)) $a $((w / 2)) $b $(((h * 2 / 5) * 1000 / 240))
+  # Left of the middle: right of the settings menu, and on the left column of the details screen.
+  adb shell input swipe $((w * 2 / 5)) $a $((w * 2 / 5)) $b $(((h * 2 / 5) * 1000 / 240))
   sleep 0.3
 }
 step_find() { # step_find <mode> <text> [max_steps]: from here down, small steps that cannot fling past a row
@@ -180,36 +186,34 @@ step_find() { # step_find <mode> <text> [max_steps]: from here down, small steps
 slow_find() { scroll_top; step_find "$1" "$2"; } # slow_find <mode> <text>: the same from the top
 tap_slow() { local pos; pos=$(slow_find "$1" "$2") || return 1; adb shell input tap $pos; sleep 1; }
 
-# set_debug_mode true|false: the developer switch in the open settings (demo input is offered only when ON).
-# It is the last item of the developer settings, so scroll down only (searching from the top took minutes).
+# set_debug_mode true|false: the switch on the developer page of the open settings (demo input is offered only when ON).
 set_debug_mode() {
-  local i pos=
-  for i in $(seq 1 20); do
-    dump_ui || continue
-    if pos=$(find_switch "デバッグモード"); then break; fi
-    if pos=$(find_node exact "▶ 詳細設定（開発者向け）"); then adb shell input tap $pos; sleep 1; fi
-    swipe up
-  done
+  local pos
+  open_page "詳細設定" || return 1
   pos=$(find_switch "デバッグモード") || return 1
   [ "${pos##* }" = "$1" ] && return 0
   adb shell input tap ${pos% *}; sleep 1
   dump_ui; pos=$(find_switch "デバッグモード") && [ "${pos##* }" = "$1" ]
 }
-# no_demo_check <step>: reads the open settings (developer part closed) to the end; without debug mode
-# nothing synthetic may be offered.
+# no_demo_check <step>: reads every normal page of the open settings to its end; without debug mode nothing
+# synthetic may be offered. The developer page is left out: its switch explains the synthetic data.
 no_demo_check() {
-  local i all="$OUT/$1-texts.txt" prev= cur hits
-  scroll_top; : > "$all"
-  for i in $(seq 1 60); do
-    if dump_ui; then
-      cur=$(grep -o 'text="[^"]*"' "$OUT/ui-last.xml" | grep -v '""')
-      [ -n "$cur" ] && [ "$cur" = "$prev" ] && break
-      echo "$cur" >> "$all"; prev=$cur
-    fi
-    step_scroll up
+  local i page all="$OUT/$1-texts.txt" prev cur hits missing=
+  : > "$all"
+  for page in "計測と表示" "車両" "自動開始・AI" "送信と登録" "権限"; do
+    open_page "$page" || { missing="$missing $page"; continue; }
+    prev=
+    for i in $(seq 1 30); do
+      if dump_ui; then
+        cur=$(grep -o 'text="[^"]*"' "$OUT/ui-last.xml" | grep -v '""')
+        [ -n "$cur" ] && [ "$cur" = "$prev" ] && break
+        echo "$cur" >> "$all"; prev=$cur
+      fi
+      step_scroll up
+    done
   done
   hits=$(grep -E '合成|デモ|SYNTHETIC|MOCK' "$all" | sort -u | tr '\n' ' ')
-  if ! grep -q '定義XMLを選択' "$all" || ! grep -q '▶ 詳細設定' "$all"; then record "$1" FAIL "settings not read to the end: $(sort -u "$all" | tr '\n' ' ' | cut -c1-1200)"
+  if [ -n "$missing" ] || ! grep -q '定義XMLを選択' "$all"; then record "$1" FAIL "settings not read to the end (missing:$missing): $(sort -u "$all" | tr '\n' ' ' | cut -c1-1200)"
   elif [ -n "$hits" ]; then record "$1" FAIL "demo input shown: $hits"
   else record "$1" PASS "debug mode OFF: nothing synthetic in the settings"; fi
 }

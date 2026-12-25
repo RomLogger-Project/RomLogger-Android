@@ -70,12 +70,10 @@ fun EnrollmentSection(
             else -> Text("未登録（ローカル記録のみ）", color = MeterColors.Caution)
         }
         if (alreadyConfigured) {
-            Text(if (ui.connectionConfigured) "接続設定: 有効" else "接続設定: 未完了（再登録が必要）",
-                color = if (ui.connectionConfigured) MeterColors.Ok else MeterColors.Caution)
+            if (!ui.connectionConfigured) Text("接続設定が未完了です。登録し直してください。", color = MeterColors.Caution)
         }
         val showForm = !alreadyConfigured || reEnroll || inProgress || ui.state is EnrollmentState.Failed
         if (!showForm) {
-            Text("登録は完了しています。通常は再入力の必要はありません。", color = MeterColors.Dim, fontSize = 13.sp)
             OutlinedButton(onClick = { reEnroll = true }) { Text("別のServer・車両で登録し直す") }
         } else {
             OutlinedTextField(url, { url = it }, label = { Text("Server URL (https://...)") }, singleLine = true,
@@ -111,8 +109,7 @@ fun EnrollmentSection(
             }
             Text(msg, color = color)
         }
-        Text("コードは管理者が発行します（有効期限あり・1回限り）。新しいコードが必要な場合は管理者に依頼してください。",
-            color = MeterColors.Dim, fontSize = 13.sp)
+        if (showForm) Hint("コードはServerの管理画面で発行します。1回だけ使えます。")
     }
 }
 

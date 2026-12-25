@@ -29,7 +29,9 @@ object SelectedItems {
      * Null when nothing can be shown.
      */
     fun display(s: AppSettings, find: (String) -> ParameterDef?, gauge: (String) -> GaugeHint?): DisplayPreset? {
-        val widgets = s.selectedDisplayParameters.mapNotNull { id -> widget(id, find, gauge) }
+        val widgets = s.selectedDisplayParameters.mapNotNull { id ->
+            widget(id, find, gauge)?.let { w -> w.copy(style = s.selectedDisplayStyles[id]?.takeIf { hasScale(w) } ?: w.style) }
+        }
             .take(DisplayPresetValidator.MAX_WIDGETS)
         return if (widgets.isEmpty()) null
         else DisplayPreset(DisplayPresetValidator.SCHEMA_VERSION, ID, 1, NAME, widgets)
@@ -48,7 +50,11 @@ object SelectedItems {
             range?.min ?: -NO_RANGE, range?.max ?: NO_RANGE, decimals = hint?.decimals ?: 2)
     }
 
-    private const val MAX_LABEL = 24
+    /** A round gauge or a bar needs the ends of a scale. */
+    fun hasScale(w: DisplayWidget): Boolean = w.max < NO_RANGE
+
+    /** The meter wraps a long name onto two lines and shrinks it; names of the definition are up to about 60 characters. */
+    private const val MAX_LABEL = 48
     /** A number needs no scale; the preset format wants one. */
     private const val NO_RANGE = 1_000_000.0
 }

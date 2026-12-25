@@ -102,8 +102,7 @@ internal fun ItemPickerDialog(
                 if (ecuKnown) Tick("この車で読める項目だけ", onlyThisEcu) { onlyThisEcu = it }
                 Tick("選択中だけ", onlySelected) { onlySelected = it }
             }
-            Text(if (ecuKnown) "項目が増えるほど、1回の読み取りに時間がかかります。次の記録開始から使います。"
-                else "ECUに一度つなぐと、この車で読める項目が分かります。つなぐ前に選んだ項目は、読めない場合があります。", color = MeterColors.Dim, fontSize = 13.sp)
+            if (!ecuKnown) Hint("ECUに一度つなぐと、この車で読める項目が分かります。")
             LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
                 items(rows, key = { it.parameterId }) { p ->
                     ItemRow(p, p.parameterId in selection.measured, p.parameterId in selection.shown, selection,

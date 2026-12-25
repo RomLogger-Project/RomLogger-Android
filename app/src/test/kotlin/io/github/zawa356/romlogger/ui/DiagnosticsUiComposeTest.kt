@@ -4,6 +4,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import io.github.zawa356.romlogger.core.acquisition.LoggerState
@@ -96,7 +97,7 @@ class DiagnosticsUiComposeTest {
                 RomLoggerCallbacks({ calls += "settings" }, { calls += "token" }, { calls += "start" }, { calls += "stop" }),
                 diagnostics = MutableStateFlow(stopped))
         }
-        compose.onNodeWithText("$DIAGNOSTICS_TITLE ›").performClick()
+        compose.onNodeWithContentDescription(OPEN_DIAGNOSTICS).performClick()
         compose.onNodeWithText("直近の記録の結果").assertExists()
         compose.onNodeWithText("診断テキストを確認").assertIsEnabled()
         compose.onNodeWithText("← メーター").performClick()
@@ -112,7 +113,7 @@ class DiagnosticsUiComposeTest {
         compose.setContent {
             RomLoggerRoot(meter, AppSettings(), false, emptyList(), RomLoggerCallbacks({}, {}, {}, {}), diagnostics = MutableStateFlow(stopped))
         }
-        compose.onNodeWithText("$DIAGNOSTICS_TITLE ›").performClick()
+        compose.onNodeWithContentDescription(OPEN_DIAGNOSTICS).performClick()
         for (text in listOf("保存失敗: disk full", "注意1", "注意2", "注意3", "欠落 12", "USB接続", "表示: Standard")) {
             compose.onNodeWithText(text).assertExists()
         }

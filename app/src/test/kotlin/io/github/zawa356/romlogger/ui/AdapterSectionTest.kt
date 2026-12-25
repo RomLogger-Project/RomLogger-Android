@@ -72,11 +72,13 @@ class AdapterSectionTest {
         show()
         picture("adapter-bluetooth")
         compose.onNodeWithText("OBD TEST（ペアリング済み）").assertIsSelected()
-        compose.onNodeWithText("使わない").assertIsSelected()
-        for (t in listOf("OBD TEST BLE", "BLE", "ほかのアダプターを探す", "アダプターを確認", "テスト社 2005-2009（17項目、うち推定5）", "OpenPort（CAN）")) click(t)
+        compose.onNodeWithText("使わない").assertExists()
+        compose.onNodeWithText("テスト社 2005-2009（17項目、うち推定5）").assertDoesNotExist()
+        for (t in listOf("OBD TEST BLE", "BLE", "ほかのアダプターを探す", "アダプターを確認", "車種を選ぶ", "テスト社 2005-2009（17項目、うち推定5）", "OpenPort（CAN）")) click(t)
         assertEquals(listOf("device:bt2", "link:BLE", "scan", "check", "maker:a", "mode:OPENPORT_CAN"), calls)
-        compose.onNodeWithText("メーカー別の項目は実車未確認です").assertExists()
-        compose.onNodeWithText("OpenPort（CAN）は CANの車だけで使う").assertExists()
+        compose.onNodeWithText("例社 ガソリン車（3項目）").assertDoesNotExist()
+        compose.onNodeWithText("メーカー別の項目は実車未確認です。").assertExists()
+        compose.onNodeWithText("OpenPort（CAN）は、CAN通信の車だけで使ってください。").assertExists()
         click("定義の出典")
         compose.onNodeWithText("- test_source: https://example.invalid").assertExists()
         compose.onNodeWithText("閉じる").performClick()
@@ -90,7 +92,7 @@ class AdapterSectionTest {
         click("許可する")
         assertEquals(listOf("permission"), calls)
         ui.value = bluetooth; logging.value = true
-        for (t in listOf("OpenPort（K-Line）", "OBD TEST BLE", "アダプターを確認", "使わない")) compose.onNodeWithText(t).assertIsNotEnabled()
+        for (t in listOf("OpenPort（K-Line）", "OBD TEST BLE", "アダプターを確認", "車種を選ぶ")) compose.onNodeWithText(t).assertIsNotEnabled()
     }
 
     @Test fun openPortShowsNoneOfTheObdChoices() {

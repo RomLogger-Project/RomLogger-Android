@@ -62,6 +62,8 @@ data class VehicleCallbacks(
     val definitionSources: () -> String? = { null },
     /** Expected cycles per second of these ECU items; null when unknown. */
     val expectedHzOf: (List<String>) -> Double? = { null },
+    /** Usual look of an item on the meter; null when the definition does not have it. */
+    val widgetOf: (String) -> io.github.zawa356.romlogger.core.config.display.DisplayWidget? = { null },
 )
 
 /** The read-only conditions the owner confirms once before the first vehicle use. */
@@ -94,8 +96,7 @@ internal fun sourceModeLabel(m: VehicleSourceMode): String = when (m) {
 
 /** One-line summary of the active definition (no addresses, no ROM IDs). */
 internal fun definitionSummary(d: DefinitionUi): String =
-    "版 ${d.version ?: "不明"} / 指紋 ${d.fingerprintShort} / 読取可能 ${d.mappedParameters}/${d.totalParameters}項目" +
-        (if (d.skippedEntries > 0) " / 読み飛ばし ${d.skippedEntries}件" else "")
+    "読取可能 ${d.mappedParameters}/${d.totalParameters}項目" + (d.version?.let { "、版 $it" } ?: "")
 
 /** What the owner can do about the definition registered on the Server. */
 internal fun serverDefinitionText(s: ServerDefinitionStatus, hasDefinition: Boolean): String = when (s.state) {
@@ -131,7 +132,6 @@ fun VehicleSafetyCard(callbacks: VehicleCallbacks, modifier: Modifier = Modifier
     ) {
         Text("実車で使う前の確認（初回のみ）", color = MeterColors.Caution, fontSize = 18.sp, fontWeight = FontWeight.Bold)
         for (c in SAFETY_CONDITIONS) Text("・$c", color = MeterColors.Text)
-        Text("確認するまで実車（OpenPort）からの記録は開始できません。", color = MeterColors.Dim, fontSize = 13.sp)
         Button(onClick = callbacks.onAcknowledgeSafety) { Text("上記を確認しました") }
     }
 }
@@ -145,10 +145,6 @@ fun VehicleSection(ui: VehicleUi, logging: Boolean, callbacks: VehicleCallbacks,
     var showParams by remember { mutableStateOf(false) }
     val idle = !logging && !ui.busy
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
-            if (ui.safetyAcknowledged) "安全確認: 確認済み（読み取り専用）" else "安全確認: 未確認",
-            color = if (ui.safetyAcknowledged) MeterColors.Ok else MeterColors.Caution,
-        )
         if (ui.debugMode) {
             Text("取得元", color = MeterColors.Text, fontWeight = FontWeight.Bold)
             for (m in listOf(VehicleSourceMode.OPENPORT, VehicleSourceMode.SYNTHETIC_SSM)) {
@@ -162,47 +158,12 @@ fun VehicleSection(ui: VehicleUi, logging: Boolean, callbacks: VehicleCallbacks,
                     Text(sourceModeLabel(m), color = MeterColors.Text, modifier = Modifier.padding(start = 8.dp))
                 }
             }
-            if (logging) Text("記録中は取得元を変更できません", color = MeterColors.Dim, fontSize = 13.sp)
+            if (logging) Text("記録中は取得元を変更できません", color = MeterColors.GaugeText, fontSize = 15.sp)
         }
 
         AdapterSection(ui, logging, callbacks)
 
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("高速読み取り", color = MeterColors.Text, modifier = Modifier.weight(1f))
-            Switch(checked = ui.fastReads, onCheckedChange = callbacks.onSetFastReads, enabled = idle)
-        }
-        Text("1回の要求でECUに応答をくり返させ、連続した番地はまとめて読みます（読み取りのみ）。うまくいかないときは自動で1回ずつの要求に戻ります。" +
-            "通常はONのままにしてください。周期を固定した計測では使いません。", color = MeterColors.Dim, fontSize = 13.sp)
-
-        Text("定義XML", color = MeterColors.Text, fontWeight = FontWeight.Bold)
-        val d = ui.definition
-        if (d == null) {
-            Text("定義: 未読込（ECU項目は取得できません）", color = MeterColors.Caution)
-        } else {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (d.synthetic) {
-                    Text("合成", color = MeterColors.Background, fontWeight = FontWeight.Bold, fontSize = 13.sp,
-                        modifier = Modifier.background(MeterColors.Synthetic, RoundedCornerShape(4.dp)).padding(horizontal = 6.dp))
-                }
-                Text("定義: ${d.fileLabel}", color = MeterColors.Text)
-            }
-            Text(definitionSummary(d), color = MeterColors.Dim, fontSize = 14.sp)
-            Text("読込: ${dateText(d.importedAtMs)}", color = MeterColors.Dim, fontSize = 13.sp)
-        }
-        ui.definitionError?.let { Text("定義の読込に失敗しました（前の定義を使い続けます）: $it", color = MeterColors.Warn) }
-        val server = ui.serverDefinition
-        Text(serverDefinitionText(server, hasDefinition = d != null), color = if (server.state in SERVER_DEFINITION_PROBLEMS) MeterColors.Caution else MeterColors.Dim, fontSize = 14.sp)
-        if (server.state != ServerDefinitionState.NOT_PAIRED) {
-            val working = server.state == ServerDefinitionState.CHECKING || server.state == ServerDefinitionState.DOWNLOADING
-            Button(onClick = callbacks.onFetchServerDefinition, enabled = idle && !working) { Text("Serverから取り込む") }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedButton(onClick = callbacks.onPickDefinition, enabled = idle) { Text("定義XMLを選択") }
-            if (ui.debugMode) OutlinedButton(onClick = callbacks.onLoadSyntheticDefinition, enabled = idle) { Text("合成デモ定義を読込（合成）") }
-        }
-        Text("選択した定義XMLは検証してから端末内に保存します。" +
-            if (ui.debugMode) "合成デモ定義は試験用で、値はすべて合成として扱います。" else "",
-            color = MeterColors.Dim, fontSize = 13.sp)
+        if (!ui.mode.obd) SsmSettings(ui, idle, callbacks)
         if (ui.busy) Text("処理中…", color = MeterColors.Caution)
 
         if (ui.startBlockers.isNotEmpty()) {
@@ -220,9 +181,46 @@ fun VehicleSection(ui: VehicleUi, logging: Boolean, callbacks: VehicleCallbacks,
                 val shown = ui.params.filter { it.onThisEcu != false }
                 for (p in shown.take(MAX_PARAM_ROWS)) VehicleParamRow(p)
                 val more = ui.params.size - minOf(shown.size, MAX_PARAM_ROWS)
-                if (more > 0) Text("ほか${more}項目は、計測プリセットの「項目を選ぶ」で検索できます。", color = MeterColors.Dim, fontSize = 13.sp)
+                if (more > 0) Text("ほか${more}項目は「計測と表示」の「項目を選ぶ」で検索できます。", color = MeterColors.GaugeText, fontSize = 15.sp)
             }
         }
+    }
+}
+
+/** Only the K-Line path uses these. */
+@Composable
+private fun SsmSettings(ui: VehicleUi, idle: Boolean, callbacks: VehicleCallbacks) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("高速読み取り", color = MeterColors.Text, modifier = Modifier.weight(1f))
+        Switch(checked = ui.fastReads, onCheckedChange = callbacks.onSetFastReads, enabled = idle)
+    }
+    Hint("通常はONのままにしてください。")
+
+    SectionTitle("定義XML")
+    val d = ui.definition
+    if (d == null) {
+        Text("定義: 未読込（ECU項目は取得できません）", color = MeterColors.Caution)
+    } else {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (d.synthetic) {
+                Text("合成", color = MeterColors.Background, fontWeight = FontWeight.Bold, fontSize = 13.sp,
+                    modifier = Modifier.background(MeterColors.Synthetic, RoundedCornerShape(4.dp)).padding(horizontal = 6.dp))
+            }
+            Text("定義: ${d.fileLabel}", color = MeterColors.Text)
+        }
+        Text(definitionSummary(d), color = MeterColors.GaugeText, fontSize = 15.sp)
+        Text("読込: ${dateText(d.importedAtMs)}", color = MeterColors.GaugeText, fontSize = 15.sp)
+    }
+    ui.definitionError?.let { Text("定義の読込に失敗しました（前の定義を使い続けます）: $it", color = MeterColors.Warn) }
+    val server = ui.serverDefinition
+    Text(serverDefinitionText(server, hasDefinition = d != null), color = if (server.state in SERVER_DEFINITION_PROBLEMS) MeterColors.Caution else MeterColors.GaugeText, fontSize = 15.sp)
+    if (server.state != ServerDefinitionState.NOT_PAIRED) {
+        val working = server.state == ServerDefinitionState.CHECKING || server.state == ServerDefinitionState.DOWNLOADING
+        Button(onClick = callbacks.onFetchServerDefinition, enabled = idle && !working) { Text("Serverから取り込む") }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        OutlinedButton(onClick = callbacks.onPickDefinition, enabled = idle) { Text("定義XMLを選択") }
+        if (ui.debugMode) OutlinedButton(onClick = callbacks.onLoadSyntheticDefinition, enabled = idle) { Text("合成デモ定義を読込（合成）") }
     }
 }
 
@@ -236,11 +234,7 @@ fun DebugModeSection(ui: VehicleUi, logging: Boolean, callbacks: VehicleCallback
         Text("デバッグモード", color = MeterColors.Text, modifier = Modifier.weight(1f))
         Switch(checked = ui.debugMode, onCheckedChange = callbacks.onSetDebugMode, enabled = !logging && !ui.busy)
     }
-    Text(
-        "開発・試験用です。ONにすると、車両の設定に合成データの取得元とデモ定義が表示されます。" +
-            "デモ定義を読み込むと、読み込み済みの定義XMLは置き換わります。OFFにすると取得元は実車に戻り、デモ定義は使いません。",
-        color = MeterColors.Dim, fontSize = 13.sp,
-    )
+    Hint("合成データで動作を試します。デモ定義を読み込むと、今の定義XMLと置き換わります。")
 }
 
 internal fun paramKindLabel(p: VehicleParamUi): String = p.kindLabel ?: if (p.ecuSpecific) "ECU固有" else "標準"

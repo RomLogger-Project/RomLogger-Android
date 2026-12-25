@@ -61,8 +61,8 @@ fun DiagnosticsScreen(
     onBack: () -> Unit,
     onShare: (String) -> Unit,
     modifier: Modifier = Modifier,
-    /** Cautions and details of the meter header, listed here in full (the header has a fixed size). */
-    header: HeaderItems? = null,
+    /** Everything about the run; the meter shows only the most important message. */
+    header: List<HeaderItem>? = null,
 ) {
     // The previewed text is what gets shared, also when the state behind the dialog moves on.
     var preview by rememberSaveable { mutableStateOf<String?>(null) }
@@ -119,7 +119,7 @@ fun DiagnosticsScreen(
 private fun Heading(text: String) = Text(text, color = MeterColors.Value, fontSize = 16.sp, fontWeight = FontWeight.Bold)
 
 @Composable
-private fun ConnectionPart(ui: DiagnosticsUi, header: HeaderItems?, modifier: Modifier = Modifier) {
+private fun ConnectionPart(ui: DiagnosticsUi, header: List<HeaderItem>?, modifier: Modifier = Modifier) {
     val d = ui.connection
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Heading("現在の接続状況" + if (d.synthetic) "（合成データ）" else "")
@@ -135,8 +135,8 @@ private fun ConnectionPart(ui: DiagnosticsUi, header: HeaderItems?, modifier: Mo
         for (s in d.stages) StageRow(s)
         Text("Server未登録や圏外でも、記録は端末内に保存されます。", color = MeterColors.Dim, fontSize = 13.sp)
         if (header != null) {
-            Heading("メーター上部の表示")
-            for (c in header.cautions + header.details) {
+            Heading("詳細")
+            for (c in header) {
                 Text(c.text, color = c.color, fontSize = 14.sp, fontWeight = if (c.bold) FontWeight.Bold else FontWeight.Normal)
             }
         }

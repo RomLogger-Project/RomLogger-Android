@@ -46,8 +46,9 @@ display_delivery_checks() {
   sleep 8
   check display_default_off 0 "$(server_get display_claims)" "display claims without the owner's permission"
   open_settings
-  slow_find exact "遠隔からの計測・表示の変更を許可" >/dev/null || { record display_setup FAIL "permission row not found"; return; }
-  pos=$(find_switch "遠隔からの計測・表示の変更を許可") || { record display_setup FAIL "permission switch not found"; return; }
+  open_page "自動開始・AI"
+  slow_find exact "AIからの操作を許可" >/dev/null || { record display_setup FAIL "permission row not found"; return; }
+  pos=$(find_switch "AIからの操作を許可") || { record display_setup FAIL "permission switch not found"; return; }
   adb shell input tap ${pos% *}; sleep 1
   scroll_top; to_meter
   sleep 8; before=$(display_shape)

@@ -3,6 +3,7 @@ package io.github.zawa356.romlogger.ui
 import android.net.Uri
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -117,33 +118,35 @@ class ProductUiComposeTest {
         )
     }
 
+    private val saved = mutableListOf<AppSettings>()
+    private fun open(page: SettingsPage) = compose.onNodeWithText(page.label).performScrollTo().performClick()
+
     private fun settings(vehicle: VehicleUi?, callbacks: VehicleCallbacks = VehicleCallbacks(), logger: LoggerState = LoggerState.STOPPED) =
         compose.setContent {
             RomLoggerTheme {
                 SettingsScreen(AppSettings(), false, BuiltInDisplayPresets.all.map { it.presetId to it }, listOf("standard", "engine"), logger,
-                    onSaveSettings = {}, onSaveToken = {}, onStart = {}, onStop = {}, onBack = {},
+                    onSaveSettings = { saved += it }, onSaveToken = {}, onBack = {},
                     vehicle = vehicle, vehicleCallbacks = callbacks, sync = meterState().sync)
             }
         }
 
     @Test fun vehicleSectionsHiddenWithoutTheFeature() {
         settings(vehicle = null)
-        compose.onNodeWithText("実車（ECU・読み取り専用）").assertDoesNotExist()
+        compose.onNodeWithText(SettingsPage.VEHICLE.label).assertDoesNotExist()
         compose.onNodeWithText("定義XMLを選択").assertDoesNotExist()
         compose.onNodeWithText("実車で使う前の確認（初回のみ）").assertDoesNotExist()
         compose.onNodeWithText("アダプターを確認").assertDoesNotExist()
         // Normal settings still offer what exists in every build.
-        compose.onNodeWithText("計測プリセット").assertExists()
-        compose.onNodeWithText("表示プリセット").assertExists()
-        compose.onNodeWithText("位置情報（GNSS）をServerへ送信").assertExists()
+        compose.onNodeWithText("画面に出す項目").assertExists()
+        compose.onNodeWithText("記録する項目").assertExists()
+        compose.onNodeWithText("Server URL（手動）").assertDoesNotExist()
+        open(SettingsPage.AUTOMATION)
         compose.onNodeWithText("USB接続で記録を自動開始").assertExists()
-        compose.onNodeWithText("同期状態").assertExists()
+        open(SettingsPage.SERVER)
+        compose.onNodeWithText("位置情報（GNSS）をServerへ送信").assertExists()
         compose.onNodeWithText("未送信: 12件").assertExists()
         compose.onNodeWithText("端末登録").assertExists()
-        // Developer items are collapsed.
-        compose.onNodeWithText("Server URL（手動）").assertDoesNotExist()
-        compose.onNodeWithText("ACK済みデータ保持日数").assertDoesNotExist()
-        compose.onNodeWithText("▶ 詳細設定（開発者向け）").performScrollTo().performClick()
+        open(SettingsPage.ADVANCED)
         compose.onNodeWithText("Server URL（手動）").assertExists()
         compose.onNodeWithText("USB: 接続なし").assertExists()
     }
@@ -183,13 +186,14 @@ class ProductUiComposeTest {
     @Test fun syntheticChoicesAppearOnlyInDebugMode() {
         val fake = FakeVehicleFeature(VehicleUi())
         settings(fake.ui.value, fake.callbacks {})
+        open(SettingsPage.VEHICLE)
         compose.onNodeWithText("定義XMLを選択").assertExists()
         compose.onNodeWithText("アダプターを確認").assertExists()
         compose.onNodeWithText("取得元").assertDoesNotExist()
         assertEquals(0, compose.onAllNodesWithText("合成", substring = true).fetchSemanticsNodes().size)
         assertEquals(0, compose.onAllNodesWithText("デモ", substring = true).fetchSemanticsNodes().size)
         compose.onNodeWithText("デバッグモード").assertDoesNotExist() // only in the developer settings
-        compose.onNodeWithText("▶ 詳細設定（開発者向け）").performScrollTo().performClick()
+        open(SettingsPage.ADVANCED)
         compose.onNodeWithText("デバッグモード").assertExists()
     }
 
@@ -217,23 +221,23 @@ class ProductUiComposeTest {
     @Test fun acknowledgedSafetyHidesTheCardAndLoggingLocksTheSource() {
         settings(syntheticVehicle.copy(safetyAcknowledged = true, definitionError = "XMLの構文エラー"), logger = LoggerState.LOGGING)
         compose.onNodeWithText("実車で使う前の確認（初回のみ）").assertDoesNotExist()
-        compose.onNodeWithText("安全確認: 確認済み（読み取り専用）").assertExists()
+        open(SettingsPage.VEHICLE)
         compose.onNodeWithText("記録中は取得元を変更できません").assertExists()
         compose.onNodeWithText("前の定義を使い続けます", substring = true).assertExists()
     }
 
     @Config(qualifiers = "w1280dp-h720dp-land")
-    @Test fun statusStripShowsRunProfileRateSyncAndVehicleLink() {
+    @Test fun statusLineShowsOnlyStateTimeAndOneMessage() {
         compose.setContent {
             RomLoggerTheme { MeterScreen(meterState(vehicle = syntheticVehicle.copy(linkLine = "読取中", startBlockers = emptyList())), onOpenSettings = {}) }
         }
         compose.onNodeWithText("記録中").assertIsDisplayed()
-        compose.onNodeWithText("経過 01:05").assertIsDisplayed()
-        compose.onNodeWithText("プロファイル: Standard").assertIsDisplayed()
-        compose.onNodeWithText("9.8Hz").assertIsDisplayed()
-        compose.onNodeWithText("未送信 12").assertIsDisplayed()
-        compose.onNodeWithText("計測: 端末設定").assertIsDisplayed()
-        compose.onNodeWithText("ECU接続: 読取中").assertIsDisplayed()
+        compose.onNodeWithText("01:05").assertIsDisplayed()
+        compose.onNodeWithText("ECU 読取中 ›").assertIsDisplayed() // the ECU source of this state is not running
+        for (detail in listOf("プロファイル: Standard", "9.8Hz", "未送信 12", "計測: 端末設定")) {
+            compose.onNodeWithText(detail).assertDoesNotExist()
+            assertTrue(detail, headerItems(meterState()).any { it.text == detail })
+        }
         compose.onNodeWithText("記録停止").assertIsDisplayed()
         compose.onNodeWithText("設定").assertIsDisplayed()
     }
@@ -247,9 +251,8 @@ class ProductUiComposeTest {
                     onOpenSettings = {}, onStart = { started++ })
             }
         }
-        compose.onNodeWithText("開始前に必要: 安全確認が未完了").assertIsDisplayed()
-        compose.onNodeWithText("定義XMLを読み込んでください").assertExists()
-        compose.onNodeWithText("経過", substring = true).assertDoesNotExist() // not logging
+        compose.onNodeWithText("開始前に必要: 安全確認が未完了 ›").assertIsDisplayed()
+        compose.onNodeWithText("01:05").assertDoesNotExist() // not logging
         compose.onNodeWithText("記録開始").performClick()
         assertEquals(1, started)
     }
@@ -257,7 +260,7 @@ class ProductUiComposeTest {
     @Test fun meterDistinguishesMissingStaleAndSynthetic() {
         compose.setContent { RomLoggerTheme { MeterScreen(meterState(), onOpenSettings = {}) } }
         compose.onNodeWithText("合成").assertExists() // synthetic rpm
-        compose.onNodeWithText("実測").assertExists() // measured coolant
+        compose.onNodeWithText("実測").assertDoesNotExist() // the normal case has no mark
         compose.onNodeWithText("古い", substring = true).assertExists() // coolant 60 s old
         // boost, IAM, knock...: no value from the unsupported ECU source -> reason shown, never 0
         assertTrue(compose.onAllNodesWithText("欠測: ECU非対応").fetchSemanticsNodes().isNotEmpty())
@@ -270,14 +273,14 @@ class ProductUiComposeTest {
         }
         compose.onNodeWithText("記録開始").assertIsDisplayed()
         compose.onNodeWithText("設定").assertIsDisplayed()
-        compose.onNodeWithText("SYNTHETIC / 合成データ").assertIsDisplayed()
+        compose.onNodeWithText("合成データ").assertIsDisplayed()
     }
 
     @Config(qualifiers = "w411dp-h891dp-port")
     @Test fun portraitSettingsRenders() {
         settings(syntheticVehicle)
         compose.onNodeWithText("← メーター").assertIsDisplayed()
-        compose.onNodeWithText("記録開始").assertIsDisplayed()
+        compose.onNodeWithText(SettingsPage.VEHICLE.label).assertIsDisplayed()
     }
 
     @Config(qualifiers = "w960dp-h540dp-land")
@@ -287,5 +290,44 @@ class ProductUiComposeTest {
         }
         compose.onNodeWithText("記録停止").assertIsDisplayed()
         compose.onNodeWithText("設定").assertIsDisplayed()
+    }
+
+    @Test fun aChoiceIsSavedAtOnce() {
+        settings(vehicle = null)
+        compose.onNodeWithText("Monitor").performScrollTo().performClick()
+        assertEquals("monitor", saved.single().activeDisplayPresetId)
+        compose.onNodeWithText("engine").performScrollTo().performClick()
+        assertEquals("engine", saved.last().activeMeasurementProfileId)
+    }
+
+    @Config(qualifiers = "w1280dp-h720dp-land")
+    @Test fun theDisplayIsChangedOnTheMeter() {
+        val calls = mutableListOf<String>()
+        compose.setContent {
+            RomLoggerTheme {
+                MeterScreen(meterState(), onOpenSettings = {},
+                    display = DisplayMenu(listOf("standard" to "Standard", "monitor" to "Monitor"), "standard", { calls += it }, { calls += "clear" }))
+            }
+        }
+        compose.onNodeWithText("Standard").performClick()
+        compose.onNodeWithText("Monitor").performClick()
+        compose.onNodeWithText("Standard").performClick()
+        compose.onNodeWithText("最大・最小をリセット").performClick()
+        assertEquals(listOf("monitor", "clear"), calls)
+    }
+
+    @Test fun orderAndLookOfOwnItemsAreSaved() {
+        var result: Pair<List<String>, Map<String, String>>? = null
+        val plain = BuiltInDisplayPresets.resolve("monitor").widgets.first { it.parameterId == "ecu.iam" }
+        compose.setContent {
+            RomLoggerTheme {
+                ItemArrangeDialog(listOf("a", "b"), emptyMap(), { plain.copy(parameterId = it, label = "項目$it") }, { it }, {}, { o, s -> result = o to s })
+            }
+        }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("項目b").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("項目b を上へ").performClick()
+        compose.onAllNodesWithText("丸メーター")[0].performClick()
+        compose.onNodeWithText("保存").performClick()
+        assertEquals(listOf("b", "a") to mapOf("b" to "ANALOG"), result)
     }
 }

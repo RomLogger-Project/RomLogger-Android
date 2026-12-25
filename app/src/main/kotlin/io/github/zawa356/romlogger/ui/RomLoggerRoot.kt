@@ -23,6 +23,7 @@ data class RomLoggerCallbacks(
     val onEnroll: (url: String, code: String) -> Unit = { _, _ -> },
     /** S8: the user confirmed exactly this previewed text; hand it to the Android share sheet. */
     val onShareDiagnostics: (text: String) -> Unit = {},
+    val onClearPeaks: () -> Unit = {},
 )
 
 private val BUILT_IN_CHOICES = BuiltInDisplayPresets.all.map { it.presetId to it }
@@ -55,6 +56,8 @@ fun RomLoggerRoot(
                 meter, onOpenSettings = { screen = RomLoggerScreen.SETTINGS },
                 onStart = callbacks.onStart, onStop = callbacks.onStop,
                 onOpenDiagnostics = { screen = RomLoggerScreen.DIAGNOSTICS },
+                display = DisplayMenu(displayPresets.map { (id, p) -> id to displayPresetLabel(id, p) }, settings.activeDisplayPresetId,
+                    onSelect = { callbacks.onSaveSettings(settings.copy(activeDisplayPresetId = it)) }, onClearPeaks = callbacks.onClearPeaks),
             )
             RomLoggerScreen.DIAGNOSTICS -> {
                 BackHandler { screen = RomLoggerScreen.METER }
@@ -72,8 +75,6 @@ fun RomLoggerRoot(
                     loggerState = meter.loggerState,
                     onSaveSettings = callbacks.onSaveSettings,
                     onSaveToken = callbacks.onSaveToken,
-                    onStart = callbacks.onStart,
-                    onStop = callbacks.onStop,
                     onBack = { screen = RomLoggerScreen.METER },
                     runtime = runtime,
                     runtimeCallbacks = runtimeCallbacks,

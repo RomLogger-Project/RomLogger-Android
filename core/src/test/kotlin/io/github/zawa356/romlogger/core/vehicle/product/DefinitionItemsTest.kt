@@ -156,6 +156,9 @@ class DefinitionItemsTest {
         assertIs<PresetValidation.Accepted>(DisplayPresetValidator.validate(d))
         assertEquals(listOf("Fine Learning Knock degrees 2", "Air g/s 2", "RPM rpm 0"), d.widgets.map { "${it.label} ${it.unit} ${it.decimals}" })
         assertEquals(0.0 to 300.0, d.widgets[1].min to d.widgets[1].max)
+        // The user's look is used where the item has a scale; ecu.E2 has none and stays a number.
+        val looks = SelectedItems.display(s.copy(selectedDisplayStyles = mapOf("ecu.P2" to "BAR", "ecu.E2" to "ANALOG", "ecu.engine_speed" to "DIGITAL")), c.vocabulary()::find, c::gauge)!!
+        assertEquals(listOf("DIGITAL", "BAR", "DIGITAL"), looks.widgets.map { it.style })
         assertNull(SelectedItems.display(s.copy(selectedDisplayParameters = listOf("ecu.gone")), c.vocabulary()::find, c::gauge))
     }
 }

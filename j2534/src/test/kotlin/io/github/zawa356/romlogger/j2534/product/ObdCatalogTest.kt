@@ -40,7 +40,7 @@ class ObdCatalogTest {
         for (set in ObdProduct.makerSets()) for (i in ObdProduct.catalog(set.id).items.filter { it.parameterId.startsWith("ecu.mfr_") }) {
             val mark = if (i.confidence == DefinitionConfidence.PREDICTED) "予測 " else "未確認 "
             val label = SelectedItems.widget(i.parameterId, ObdProduct.catalog(set.id).vocabulary::find) { null }!!.label
-            assertTrue(label.startsWith(mark) && label.length in mark.length + 1..24, label)
+            assertTrue(label.startsWith(mark) && label.length in mark.length + 1..48, label)
             assertTrue("実車未確認" in i.name)
             checked++
         }
