@@ -18,10 +18,22 @@ import io.github.zawa356.romlogger.j2534.can.VirtualCanBus
 import io.github.zawa356.romlogger.j2534.device.BackendFactory
 import io.github.zawa356.romlogger.j2534.device.PassThruDevice
 import io.github.zawa356.romlogger.j2534.device.TransmitPolicyProvider
+import io.github.zawa356.romlogger.j2534.elm327.Elm327ManufacturerSource
+import io.github.zawa356.romlogger.j2534.elm327.Elm327MeasurementSource
+import io.github.zawa356.romlogger.j2534.elm327.Elm327Obd2Transport
+import io.github.zawa356.romlogger.j2534.elm327.Elm327Policies
+import io.github.zawa356.romlogger.j2534.elm327.Elm327Protocol
+import io.github.zawa356.romlogger.j2534.elm327.Elm327Quirks
+import io.github.zawa356.romlogger.j2534.elm327.Elm327Session
+import io.github.zawa356.romlogger.j2534.elm327.VirtualElm327
+import io.github.zawa356.romlogger.j2534.elm327.VirtualElmEcu
 import io.github.zawa356.romlogger.j2534.kline.VirtualClock
 import io.github.zawa356.romlogger.j2534.kline.VirtualKLineBackend
 import io.github.zawa356.romlogger.j2534.kline.VirtualSsmEcu
 import io.github.zawa356.romlogger.j2534.kline.VirtualSsmEcu.Fault
+import io.github.zawa356.romlogger.j2534.maker.ManufacturerDefinition
+import io.github.zawa356.romlogger.j2534.maker.SyntheticManufacturerVehicle
+import io.github.zawa356.romlogger.j2534.measure.MissingReason
 import io.github.zawa356.romlogger.j2534.obd.Obd2Client
 import io.github.zawa356.romlogger.j2534.obd.Obd2ReadOnlyPolicy
 import io.github.zawa356.romlogger.j2534.obd.Obd2Result
@@ -32,6 +44,7 @@ import io.github.zawa356.romlogger.j2534.obd.VirtualObd2Ecu
 import io.github.zawa356.romlogger.j2534.ssm.SsmJ2534Init
 import io.github.zawa356.romlogger.j2534.ssm.SsmJ2534MissingReasons
 import io.github.zawa356.romlogger.j2534.ssm.SsmOverJ2534
+import io.github.zawa356.romlogger.j2534.vehicle.ReviewedAllowlist
 
 /** Outcome of one synthetic case. [detail] is short, safe-to-log text (synthetic data only). */
 data class CaseResult(val name: String, val pass: Boolean, val millis: Double, val detail: String) {
@@ -67,6 +80,9 @@ data class SuiteResult(val cases: List<CaseResult>, val totalMillis: Double, val
  * - CAN: PassThruDevice + VirtualCanBackend (+ read-only OBD-II policy) + VirtualObd2Ecu,
  *   driven by Obd2Client over PassThruObd2Transport (mode 01 / mode 09 over ISO15765) and
  *   allowlist refusals (mode 04, UDS 0x27).
+ * - ELM327: Elm327Session over VirtualElm327: OBD-II reads on CAN and K-line, a clone's quirks,
+ *   the echo check against lost input characters, damaged and missing answers.
+ * - Manufacturer reads (0x22 / 0x21) over the same: several units, multi-frame record, refusal.
  * - Device: refused-by-design calls (programming voltage, periodic messages).
  */
 class SyntheticSuite(private val runtime: String = System.getProperty("java.vm.name") ?: "unknown") {
@@ -254,6 +270,68 @@ class SyntheticSuite(private val runtime: String = System.getProperty("java.vm.n
             "refused=${refused.joinToString("+")} ecu_requests_unchanged"
         },
 
+        // ---- ELM327 / manufacturer reads ---------------------------------------------------------
+
+        "elm327.obd_read_can_and_kline" to {
+            for (p in listOf(Elm327Protocol.CAN_11BIT_500K, Elm327Protocol.CAN_29BIT_500K, Elm327Protocol.ISO14230_FAST)) elmCase(VirtualElm327(p)) { elm, src ->
+                check(src.refreshSupport() is Obd2Result.Ok) { "$p bitmap" }
+                check(elmRead(src, 0x0C, 0x0D, 0x05) == listOf(1726.0, 60.0, 83.0)) { "$p values" }
+                check(elm.busRequests.all { it[0].toInt() == 1 }) { "$p sent something else than mode 01" }
+            }
+            "rpm=1726 speed=60 coolant=83 on 3 protocols"
+        },
+        "elm327.clone_single_byte_delivery" to {
+            val quirks = Elm327Quirks(identity = "ELM327 v1.5", spacesStuckOn = true, linefeedsStuckOn = true, chunk = 1, unknownCommands = listOf("ATST", "ATAT", "ATCRA"))
+            elmCase(VirtualElm327(quirks = quirks)) { _, src -> check(elmRead(src, 0x0C, 0x42) == listOf(1726.0, 14.0)) { "values" } }
+            "rpm=1726 voltage=14"
+        },
+        "elm327.lost_input_character_is_not_executed" to {
+            elmCase(VirtualElm327()) { elm, src ->
+                var armed = true
+                // 0142 without its 1 would be service 04 (clear) with a response count.
+                elm.inputFilter = { b -> if (armed && String(b, Charsets.US_ASCII).startsWith("0142")) "042".toByteArray().also { armed = false } else b }
+                val r = src.poll(listOf(src.keyOf(0x42)), 0).single()
+                check(r.missingReasonOrNull == MissingReason.NOT_ATTEMPTED) { "$r" }
+                check(elm.busRequests.none { it[0].toInt() == 4 }) { "a clear request reached the bus" }
+                check(elmRead(src, 0x42) == listOf(14.0)) { "no recovery" }
+            }
+            "NOT_ATTEMPTED, service 04 never executed, then voltage=14"
+        },
+        "elm327.damaged_answer_is_missing_not_zero" to {
+            elmCase(VirtualElm327()) { elm, src ->
+                fun reason(reply: String): MissingReason? {
+                    elm.replyFilter = { l, t -> if (l == "010C") reply else t }
+                    return src.poll(listOf(src.keyOf(0x0C)), 0).single().also { check(it.valueOrNull == null) { "$it" } }.missingReasonOrNull
+                }
+                check(reason("7E804410C1AF80000") == MissingReason.MALFORMED_FRAME) { "short frame" }
+                check(reason("7E804410C\rBUFFER FULL") == MissingReason.AMBIGUOUS_RESPONSE) { "buffer full" }
+                check(reason("NO DATA") == MissingReason.TIMEOUT) { "no data" }
+                elm.replyFilter = { _, t -> t }
+                check(elmRead(src, 0x0D) == listOf(60.0)) { "no recovery" }
+            }
+            "MALFORMED_FRAME, AMBIGUOUS_RESPONSE, TIMEOUT, then speed=60"
+        },
+        "maker.reads_over_elm327" to {
+            val def = SyntheticManufacturerVehicle.definition()
+            makerCase(def, def.optIn("synthetic suite")) { elm, src ->
+                val got = src.poll(def.parameters.map { it.key }, 0).associate { it.key.id.substringAfterLast('.') to it }
+                val expected = mapOf("oil_temp" to 90.0, "boost" to 180.0, "knock" to -3.0, "rpm" to 2500.0, "gear" to 3.0, "coolant_temp" to 85.0)
+                for ((k, v) in expected) check(got[k]?.valueOrNull?.let { kotlin.math.abs(it - v) < 1e-9 } == true) { "$k ${got[k]?.reading}" }
+                check(got["atf"]?.missingReasonOrNull == MissingReason.NOT_ATTEMPTED) { "29-bit unit on an 11-bit bus: ${got["atf"]?.reading}" }
+                check(elm.flowControlIds.all { it == 0x7E0 }) { "flow control ids" }
+            }
+            "6 synthetic values incl. a multi-frame record"
+        },
+        "maker.refused_without_opt_in" to {
+            val def = SyntheticManufacturerVehicle.definition()
+            makerCase(def, ReviewedAllowlist.NONE) { elm, src ->
+                val before = elm.bytesReceived
+                check(src.poll(def.parameters.map { it.key }, 0).all { it.missingReasonOrNull == MissingReason.REFUSED_BY_POLICY }) { "not refused" }
+                check(elm.bytesReceived == before) { "${elm.bytesReceived - before} bytes written" }
+            }
+            "all REFUSED_BY_POLICY, bytes=0"
+        },
+
         // ---- device layer ---------------------------------------------------------------------
 
         "device.refused_by_design" to klineCase { k ->
@@ -274,6 +352,23 @@ class SyntheticSuite(private val runtime: String = System.getProperty("java.vm.n
             "progVoltage=ERR_NOT_SUPPORTED periodic=ERR_NOT_SUPPORTED api=${ver.apiVersion} vbatt=${mv[0]}mV(virtual)"
         },
     )
+
+    // ---- ELM327 wiring ----------------------------------------------------------------------------
+
+    private fun elmCase(elm: VirtualElm327, body: (VirtualElm327, Elm327MeasurementSource) -> Unit) = Elm327Session(elm).use { s ->
+        val info = s.start()
+        body(elm, Elm327MeasurementSource(Elm327Obd2Transport(s), info.protocol, synthetic = true))
+    }
+
+    private fun elmRead(src: Elm327MeasurementSource, vararg pids: Int): List<Double?> = src.poll(pids.map { src.keyOf(it) }, 0).map { it.valueOrNull }
+
+    private fun makerCase(def: ManufacturerDefinition, optIn: ReviewedAllowlist, body: (VirtualElm327, Elm327ManufacturerSource) -> Unit) {
+        val elm = VirtualElm327(ecus = listOf(VirtualElmEcu(0x7E8, records = SyntheticManufacturerVehicle.engineRecords())))
+        Elm327Session(elm, policy = Elm327Policies.obdAnd(def, optIn)).use { s ->
+            s.start()
+            body(elm, Elm327ManufacturerSource(s, def, synthetic = true, optIn = optIn))
+        }
+    }
 
     // ---- CAN wiring -----------------------------------------------------------------------------
 

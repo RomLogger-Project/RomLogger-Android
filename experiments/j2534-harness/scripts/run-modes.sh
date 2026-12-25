@@ -2,11 +2,14 @@
 # Runs harness modes on ONE device and checks the J2534LAB summary lines.
 #   run-modes.sh <harness.apk|-> <out-dir> [mode...]      (default modes: synthetic enumerate)
 # Device: set ANDROID_SERIAL (adb -s) when more than one device is attached.
+# Extra `am start` arguments for every mode: HARNESS_EXTRAS="--ei scan_s 8" (split on spaces).
+# bt-connect and elm-read need a bt-list of the same app process, so name both in one call.
 # Touches only the harness package: `adb install -r` of the given APK ("-" = skip install),
 # `am start` with explicit component, `am force-stop` of the harness at the end.
 # Never uninstalls anything, never clears the device-wide logcat buffer (lines are matched
 # by a per-run tag passed as --es run).
-# Exit 0 when synthetic (if run) is PASS and every other mode produced a summary line.
+# Exit 0 when synthetic (if run) is PASS and every other mode produced a summary line
+# (for bt-* and elm-read: one that is not CRASH or UNKNOWN_MODE).
 set -euo pipefail
 APK="$1"; OUT="$2"; shift 2
 if [ $# -eq 0 ]; then MODES=(synthetic enumerate); else MODES=("$@"); fi
@@ -25,7 +28,8 @@ echo "| --- | --- | --- |" >> "$OUT/summary.md"
 
 for mode in "${MODES[@]}"; do
   run="h$(date +%s)$RANDOM"
-  adb shell am start -W -n "$COMP" --es mode "$mode" --es run "$run" > "$OUT/am-start-$mode.txt" 2>&1 || true
+  # shellcheck disable=SC2086
+  adb shell am start -W -n "$COMP" --es mode "$mode" --es run "$run" ${HARNESS_EXTRAS:-} > "$OUT/am-start-$mode.txt" 2>&1 || true
   T0=$SECONDS
   summary=""
   while [ $((SECONDS - T0)) -lt "$TIMEOUT_S" ]; do
@@ -49,6 +53,7 @@ for mode in "${MODES[@]}"; do
   echo "| $mode | $result | \`$short\` |" >> "$OUT/summary.md"
   case "$mode" in
     synthetic) [ "$result" = "PASS" ] || rc=1 ;;
+    bt-*|elm-read) case "$result" in CRASH|UNKNOWN_MODE|NO_SUMMARY*) rc=1 ;; esac ;;
     *) [ -n "$summary" ] || rc=1 ;;
   esac
 done

@@ -16,7 +16,18 @@ package io.github.zawa356.romlogger.j2534.measure
  */
 
 /** Vehicle protocol family a parameter is read with. */
-enum class VehicleProtocol { SSM2_KLINE, OBD2_ISO15765, OBD2_KLINE, SYNTHETIC_OTHER }
+enum class VehicleProtocol {
+    SSM2_KLINE,
+    OBD2_ISO15765,
+    OBD2_KLINE,
+
+    /** Manufacturer specific read services (UDS 0x22, KWP 0x21…) over ISO-TP. */
+    MANUFACTURER_ISO15765,
+
+    /** The same kind of services over K-Line (ISO 14230). */
+    MANUFACTURER_KLINE,
+    SYNTHETIC_OTHER,
+}
 
 /** Where a parameter definition comes from. */
 enum class DataOrigin {
@@ -28,6 +39,37 @@ enum class DataOrigin {
 
     /** Made-up definition that exists only for synthetic fixtures. */
     SYNTHETIC_FIXTURE,
+}
+
+/**
+ * How far a parameter *definition* (identifier, length, formula, unit) can be trusted. This is
+ * about the definition, not about one reading: a [Reading.Value] decoded with a [PREDICTED]
+ * definition is still a guess, and must be shown as such.
+ */
+enum class DefinitionConfidence {
+    /** Published standard (SAE J1979 / ISO 15031-5). */
+    STANDARD,
+
+    /** Compared with a reference on a real vehicle of the stated kind. */
+    VEHICLE_VERIFIED,
+
+    /** Stated by a public source for the stated vehicles; never tried by this project. */
+    PUBLISHED_UNVERIFIED,
+
+    /** Extended by us from related vehicles or partial sources; may be wrong altogether. */
+    PREDICTED,
+
+    /** Made-up definition of a synthetic fixture. */
+    SYNTHETIC;
+
+    companion object {
+        /** The most a definition of [origin] can claim when nothing else is stated. */
+        fun defaultFor(origin: DataOrigin): DefinitionConfidence = when (origin) {
+            DataOrigin.STANDARD_OBD -> STANDARD
+            DataOrigin.MANUFACTURER_SPECIFIC -> PUBLISHED_UNVERIFIED
+            DataOrigin.SYNTHETIC_FIXTURE -> SYNTHETIC
+        }
+    }
 }
 
 /** What a statement about "the ECU supports this parameter" rests on. */
@@ -99,6 +141,8 @@ data class ParameterKey(
     val origin: DataOrigin,
     val name: String,
     val unit: String,
+    /** Travels with every sample, so that an unverified definition is never shown as a confirmed one. */
+    val confidence: DefinitionConfidence = DefinitionConfidence.defaultFor(origin),
 )
 
 /** Result of trying to read one parameter once. */

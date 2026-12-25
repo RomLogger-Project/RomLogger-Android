@@ -1,7 +1,7 @@
 # J2534 互換レイヤー 設計と評価（Issue #50、夜間研究のまとめ）
 
 研究成果の入口。各論は同じディレクトリの文書を参照:
-[互換マトリクス](compat-matrix.md) / [先行事例](prior-art.md) / [ライセンス](licenses.md) / [RomRaider 再利用評価](romraider-reuse.md) / [CAN・ISO-TP・OBD-II](can-isotp-obd.md) / [デバイス層メモ](jb-notes.md) / [ハーネス](harness.md) / [Lab 結果](lab-results.md)。
+[互換マトリクス](compat-matrix.md) / [先行事例](prior-art.md) / [ライセンス](licenses.md) / [RomRaider 再利用評価](romraider-reuse.md) / [CAN・ISO-TP・OBD-II](can-isotp-obd.md) / [デバイス層メモ](jb-notes.md) / [ハーネス](harness.md) / [ELM327 系の物理接続](links.md) / [Lab 結果](lab-results.md)。
 台帳: `docs/progress/J2534-overnight.md`。
 
 ## 1. 到達点（区別して書く）
@@ -74,7 +74,7 @@ Android には J2534 .so を読み込むクライアントがない。arm64 で�
    ↑ 切り分け          diag/      OutcomeClassifier / SupportTracker / AttributionGuard
 車種別プロトコル       ssm/（Subaru SSM2）   obd/（標準 OBD-II Mode 01）   vehicle/（定義契約、SSM 橋渡し）
 J2534 互換 API         api/ device/ client/（最小読み取りクライアント）
-backend（SPI）         kline/（仮想・OpenPort K-Line）  can/（仮想 CAN）  openportcan/（候補、fake のみ）
+backend（SPI）         kline/（仮想・OpenPort K-Line）  can/（仮想 CAN）  openportcan/（候補。USB コーデックあり、実機未確認）
 ```
 
 - 車種定義・デコード（`obd/Obd2Pids`、`vehicle/VehicleDefinition`）は通信層を知らない。新しい標準 PID・メーカー定義・アダプターの追加手順と通すべき契約試験は `extending.md`。
@@ -85,17 +85,17 @@ backend（SPI）         kline/（仮想・OpenPort K-Line）  can/（仮想 CAN
 
 1. **標準 OBD-II（Mode 01）** は 28 PID まで拡充し、対応判定を「ECU が宣言（bitmap）／定義のみ／応答を観測／根拠なし」に分けた。他メーカー車で標準項目が取れる見込みは高いが、どの車種も実車対応済みではない（`multi-vehicle.md` のメーカー表は全行 NOT RUN）。
 2. **欠測の切り分け**: 無応答だけでは「非対応」と断定しない。ECU の宣言（bitmap、NRC 0x11/0x12/0x31）だけが確定で、健全なリンク上での孤立した無応答の繰り返しは「非対応の可能性」に留める（`diagnostics.md`）。J2-A の `sync_uncertain` は `AMBIGUOUS_RESPONSE` に対応する。
-3. **OpenPort の CAN**: 公開資料は「ISO-TP の分割・再組立・フロー制御はアダプター側」で一致。これを前提にした backend 候補と fake アダプターは合成で動くが、USB レベルのコーデックは出典不一致と出所判断（licenses.md D1）のため **BLOCKED**。アダプターは常に能動ノード（ACK を返す）で、誤ったビットレートで実バスに繋ぐ危険があるという単一出典の指摘があり、実車 CAN 接続は別途の安全審査が要る（`openport-can.md`）。
+3. **OpenPort の CAN**: 公開資料は「ISO-TP の分割・再組立・フロー制御はアダプター側」で一致。これを前提にした backend 候補は合成で動く。USB レベルのコーデックは出典不一致と出所判断（licenses.md D1）のため止めていたが、2026-12-25 の所有者判断を受けて実装した（合成試験のみ、アダプター・実車は **NOT RUN**）。アダプターは常に能動ノード（ACK を返す）で、誤ったビットレートで実バスに繋ぐ危険があるという単一出典の指摘があり、実車 CAN 接続は別途の安全審査が要る（`openport-can.md`）。
 4. **API 互換**: 14 関数の意味を 54 項目で監査し、差異 6・未モデル化 7 を明記した（`api-compat-s2.md`）。SAE 認証・ネイティブ ABI 互換は目標にしない。
 
 ### 9.3 所有者の判断が必要な事項（S2 分）
 
-- S2-D1: 逆解析由来資料を事実の参照として使い続けてよいか（licenses.md D1 と同じ。OpenPort CAN コーデックはこれ待ち）。
-- S2-D2: 車両未接続アダプターの観測（`openport-can.md` §8 (a)）と、CAN 車両での読み取り試験 (b) の可否と対象車両（BP5 は K-Line のため (b) の対象にならない）。
-- S2-D3: 製品・Server のレコードに「欠測理由の細分・対応根拠・データ由来」を持たせるか（`diagnostics.md` §7、現行の製品理由コードでは表現できない理由がある）。
-- S2-D4: メーカー固有の読み取りサービス（Mode 0x21/0x22、UDS DID）を将来検討対象にするか（現在は二重に拒否）。
-- S2-D5: 安価な汎用 OBD の代替として ELM327 経路を別スプリントで調べるか。
-- S2-D6: API の細部（Java の null ホルダーを ERR_NULL_PARAMETER にするか、timeout 0 の部分読取の戻り値、SupportTracker の既定しきい値 3周期/2秒、NRC 0x12/0x31 を確定扱いにするか）。
+- S2-D1: 逆解析由来資料を事実の参照として使い続けてよいか（licenses.md D1 と同じ。**2026-12-25 判断済み: 使ってよい。** OpenPort CAN コーデックは実装済み、実機は NOT RUN）。
+- S2-D2: 車両未接続アダプターの観測（`openport-can.md` §8 (a)）と、CAN 車両での読み取り試験 (b) の可否と対象車両（BP5 は K-Line のため (b) の対象にならない）。**2026-12-25 判断済み: (a) を 1 回だけ許可（車両へのフレーム送信なし、実施直前に機材の空きを確認）。(b) は未許可。**
+- S2-D3: 製品・Server のレコードに「欠測理由の細分・対応根拠・データ由来」を持たせるか（`diagnostics.md` §7、現行の製品理由コードでは表現できない理由がある）。**2026-12-25 判断済み: 今は研究側だけに持たせ、製品・Server は変えない。**
+- S2-D4: メーカー固有の読み取りサービス（Mode 0x21/0x22、UDS DID）を将来検討対象にするか（現在は二重に拒否）。**2026-12-25 判断済み: 調査と実装を進める（`manufacturer-data.md`）。既定では無効のままで、実車への送信は別途許可が要る。**
+- S2-D5: 安価な汎用 OBD の代替として ELM327 経路を別スプリントで調べるか。**2026-12-25 判断済み: 実装まで進める（`elm327.md`、`links.md`）。実機は NOT RUN。**
+- S2-D6: API の細部（Java の null ホルダーを ERR_NULL_PARAMETER にするか、timeout 0 の部分読取の戻り値、SupportTracker の既定しきい値 3周期/2秒、NRC 0x12/0x31 を確定扱いにするか）。**2026-12-25 担当の判断: 現在の実装のままとする。実機の観測と食い違えば見直す。**
 
 ### 9.4 実車の通信記録を受けた見直し（2026-12-22、出典: X270 USBPcap 2026-12-22）
 

@@ -1,6 +1,7 @@
 package io.github.zawa356.romlogger.j2534.vehicle
 
 import io.github.zawa356.romlogger.j2534.measure.DataOrigin
+import io.github.zawa356.romlogger.j2534.measure.DefinitionConfidence
 import io.github.zawa356.romlogger.j2534.measure.ParameterKey
 import io.github.zawa356.romlogger.j2534.measure.SupportEvidence
 import io.github.zawa356.romlogger.j2534.measure.VehicleProtocol
@@ -54,6 +55,84 @@ sealed interface DecoderRef {
             return raw * scale + offset
         }
     }
+
+    /**
+     * A field inside a longer record: [byteCount] bytes (1..4) at [byteOffset], optionally only
+     * [bitWidth] bits starting [bitShift] above the least significant one, then
+     * `raw * scale + offset`. For manufacturer records (services 0x21/0x22) that pack many
+     * values into one answer.
+     *
+     * [dataLength] is the length of the whole record. With [exactLength] any other length is
+     * refused; without it (the source only gives byte positions, not the length) the record
+     * must be at least that long. A shorter record is never padded.
+     */
+    data class RecordSlice(
+        override val dataLength: Int,
+        val exactLength: Boolean,
+        val byteOffset: Int,
+        val byteCount: Int,
+        val scale: Double,
+        val offset: Double = 0.0,
+        val signed: Boolean = false,
+        val littleEndian: Boolean = false,
+        val bitShift: Int = 0,
+        /** 0 = all bits of the byte field. */
+        val bitWidth: Int = 0,
+        /**
+         * Byte of the record whose bit [validBit] says that this field is meaningful, or -1 when
+         * the record has no such flag. Records like PID 0x78 list the fitted sensors in their
+         * first byte and fill the fields of the others with zeros, which would decode to a
+         * plausible looking value.
+         */
+        val validByte: Int = -1,
+        val validBit: Int = 0,
+    ) : DecoderRef {
+        private val width: Int get() = if (bitWidth == 0) byteCount * 8 - bitShift else bitWidth
+
+        /** Every violation of the field's own rules; empty means usable. */
+        fun errors(): List<String> = buildList {
+            if (dataLength !in 1..MAX_RECORD) add("record length $dataLength outside 1..$MAX_RECORD")
+            if (byteCount !in 1..4) add("field of $byteCount bytes, expected 1..4")
+            if (byteOffset < 0 || byteOffset + byteCount > dataLength) add("field at $byteOffset+$byteCount does not fit into $dataLength bytes")
+            if (bitShift < 0 || bitWidth < 0 || width < 1 || bitShift + width > byteCount * 8) add("bit field $bitShift+$bitWidth does not fit into $byteCount bytes")
+            if (validByte != -1 && validByte !in 0 until dataLength) add("validity flag in byte $validByte outside the record of $dataLength bytes")
+            if (validBit !in 0..7) add("validity bit $validBit outside 0..7")
+            if (validByte in byteOffset until byteOffset + byteCount && bitWidth == 0) add("validity flag lies inside the field itself")
+            if (!scale.isFinite() || scale == 0.0 || !offset.isFinite()) add("needs a finite non-zero scale and a finite offset")
+        }
+
+        /** True when a record of [length] bytes has the length this definition states. */
+        fun acceptsLength(length: Int): Boolean = if (exactLength) length == dataLength else length >= dataLength
+
+        /** False when [record] has the right length and its validity flag says that the field carries no value. */
+        fun isPresent(record: ByteArray): Boolean =
+            validByte !in record.indices || !acceptsLength(record.size) || (record[validByte].toInt() ushr validBit) and 1 == 1
+
+        /** Null when [record] has the wrong length, the field itself is invalid or flagged as not present. */
+        fun decode(record: ByteArray): Double? {
+            if (!acceptsLength(record.size) || errors().isNotEmpty() || !isPresent(record)) return null
+            var raw = 0L
+            for (i in 0 until byteCount) {
+                val at = if (littleEndian) byteOffset + byteCount - 1 - i else byteOffset + i
+                raw = (raw shl 8) or (record[at].toLong() and 0xFF)
+            }
+            raw = (raw ushr bitShift) and ((1L shl width) - 1)
+            if (signed && raw and (1L shl (width - 1)) != 0L) raw -= 1L shl width
+            return raw * scale + offset
+        }
+
+        /** Lowest and highest value the encoding can express. */
+        fun encodableRange(): ClosedFloatingPointRange<Double> {
+            val lo = (if (signed) -(1L shl (width - 1)) else 0L) * scale + offset
+            val hi = ((if (signed) 1L shl (width - 1) else 1L shl width) - 1) * scale + offset
+            return minOf(lo, hi)..maxOf(lo, hi)
+        }
+
+        companion object {
+            /** ISO-TP message limit (4095) minus service id and a one-byte identifier. */
+            const val MAX_RECORD = 4093
+        }
+    }
 }
 
 /** One loggable parameter of a definition. */
@@ -72,8 +151,9 @@ data class ParameterDefinition(
     val supportBasis: SupportBasis,
     /** Where the definition comes from (document, version, licence). Required unless standard OBD. */
     val source: String = "",
+    val confidence: DefinitionConfidence = DefinitionConfidence.defaultFor(origin),
 ) {
-    fun key(): ParameterKey = ParameterKey(id, protocol, origin, name, unit)
+    fun key(): ParameterKey = ParameterKey(id, protocol, origin, name, unit, confidence)
 
     /** Evidence before anything was exchanged with the ECU. */
     fun initialEvidence(): SupportEvidence =
@@ -123,7 +203,8 @@ object VehicleDefinitions {
         if (def.name.isBlank()) errors += "definition name is blank"
         if (def.parameters.isEmpty()) errors += "definition has no parameters"
         def.parameters.groupBy { it.id }.filterValues { it.size > 1 }.keys.forEach { errors += "duplicate parameter id '$it'" }
-        def.parameters.groupBy { it.protocol to it.address }.filterValues { it.size > 1 }.keys.forEach {
+        // Several fields of one record legitimately share its address; the same field twice does not.
+        def.parameters.groupBy { Triple(it.protocol, it.address, it.decoder as? DecoderRef.RecordSlice) }.filterValues { it.size > 1 }.keys.forEach {
             errors += "duplicate address 0x%X for %s".format(it.second, it.first)
         }
         for (p in def.parameters) {
@@ -132,7 +213,8 @@ object VehicleDefinitions {
             if (p.name.isBlank()) err("name is blank")
             if (p.unit.isBlank()) err("unit is blank (write the unit, e.g. 'ratio' or 'count' for plain numbers)")
             if (p.address < 0) err("address is negative")
-            if (p.dataLength !in 1..8) err("data length ${p.dataLength} outside 1..8")
+            if (p.decoder is DecoderRef.RecordSlice) p.decoder.errors().forEach { err("record field: $it") }
+            else if (p.dataLength !in 1..8) err("data length ${p.dataLength} outside 1..8")
             if (p.decoder.dataLength != p.dataLength) err("decoder consumes ${p.decoder.dataLength} bytes but data length is ${p.dataLength}")
             val d = p.decoder
             if (d is DecoderRef.Linear) {
@@ -153,6 +235,7 @@ object VehicleDefinitions {
                 }
                 DataOrigin.MANUFACTURER_SPECIFIC -> {
                     if (p.source.isBlank()) err("manufacturer specific parameter must name its source")
+                    if (p.confidence == DefinitionConfidence.STANDARD) err("manufacturer specific parameter cannot claim STANDARD confidence")
                     if (d is DecoderRef.StandardObdPid) err("manufacturer specific parameter cannot use a standard OBD decoder")
                     if (p.id.startsWith("obd.01.")) err("the 'obd.01.' id space is reserved for standard PIDs")
                 }

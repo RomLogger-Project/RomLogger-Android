@@ -20,12 +20,13 @@ class SyntheticSuiteTest {
         val r = SyntheticSuite("jvm-unit-test").run { lines += it.toJson() }
         val failed = r.cases.filter { !it.pass }
         assertTrue(failed.isEmpty(), failed.joinToString("\n"))
-        assertTrue(r.cases.size >= 13, "cases ${r.cases.size}")
+        assertEquals(20, r.cases.size, "harness.md states this number")
         assertTrue(r.allPass)
         assertTrue(r.summaryJson().contains("\"result\":\"PASS\""), r.summaryJson())
         assertTrue(lines.all { it.startsWith("{") && !it.contains('\n') })
         listOf("kline.ssm_init", "kline.ssm_read", "kline.allowlist_refuses_non_read_requests",
-            "can.obd_mode01_iso15765", "can.obd_mode09_vin_multiframe", "can.allowlist_refuses_mode04_and_uds")
+            "can.obd_mode01_iso15765", "can.obd_mode09_vin_multiframe", "can.allowlist_refuses_mode04_and_uds",
+            "elm327.obd_read_can_and_kline", "elm327.lost_input_character_is_not_executed", "maker.reads_over_elm327", "maker.refused_without_opt_in")
             .forEach { n -> assertTrue(r.cases.any { it.name == n }, n) }
     }
 }

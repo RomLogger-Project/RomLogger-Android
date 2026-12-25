@@ -1,0 +1,28 @@
+# The P59/P10 lists (about 2002-2007) use SAE J1850 VPW (header 6C10F1), not CAN, and are not usable here.
+source | ovms_volt | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_voltampera | MIT
+source | ovms_bolt | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_boltev | MIT
+source | asl_27215 | https://direct.forum.autosportlabs.com/viewtopic.php?p=27215 | forum post, single facts only
+source | asl_23948 | https://direct.forum.autosportlabs.com/viewtopic.php?p=23948 | forum post, single facts only
+
+set | gm_volt_bolt | GM
+scope | Chevrolet Volt / Opel Ampera (2011 on) and Chevrolet Bolt EV / Opel Ampera-e
+ecu | hv_control | 7E4 | 7EC | 1 | ids from ovms_volt and ovms_bolt
+ecu | drive_unit | 7E2 | 7EA | 1 | ids from ovms_volt and ovms_bolt
+param | drive_unit_temp | drive_unit | 22 | 1940 | 1 | 0:1 | u | 1 | -40 | °C | -40..200 | PUBLISHED_UNVERIFIED | ovms_volt,ovms_bolt | Drive unit (transmission) fluid temperature | Record length inferred
+param | hv_battery_temp | hv_control | 22 | 434F | 1 | 0:1 | u | 1 | -40 | °C | -40..80 | PUBLISHED_UNVERIFIED | ovms_volt,ovms_bolt | High voltage battery temperature | Record length inferred
+param | power_electronics_temp | hv_control | 22 | 1C43 | 1 | 0:1 | u | 1 | -40 | °C | -40..150 | PUBLISHED_UNVERIFIED | ovms_volt,ovms_bolt | Power electronics coolant temperature | Record length inferred
+param | hv_voltage | hv_control | 22 | 432D | 2 | 0:2 | u | 0.52 | 0 | V | 100..500 | PUBLISHED_UNVERIFIED | ovms_volt,ovms_bolt | High voltage battery voltage |
+
+set | gm_volt_battery | GM
+scope | Chevrolet Volt / Opel Ampera
+ecu | battery | 7E7 | 7EF | 1 | ids from ovms_volt
+param | hv_current | battery | 22 | 40D4 | 2 | 0:2 | s | 0.05 | 0 | A | -500..500 | PUBLISHED_UNVERIFIED | ovms_volt | High voltage battery current | Positive while charging according to the source
+
+set | gm_gen5_v8 | GM
+scope | LS3 / LT V8 on CAN: SS sedan / Commodore VF 2014-2017, Corvette Z06 2015
+note | Oil temperature, oil pressure and transmission temperature were logged on a 2015 Corvette Z06 (asl_23948). Knock retard (11A6) is listed there without a formula and is therefore left out.
+ecu | engine | 7E0 | 7E8 | 1 | not stated for these entries
+ecu | transmission | 7E2 | 7EA | 1 | not stated for these entries
+param | oil_temp | engine | 22 | 1154 | 1 | 0:1 | u | 1 | -40 | °C | -40..200 | PREDICTED | asl_27215,asl_23948 | Engine oil temperature | Identifier and formula published; one reader found a value 5 °C off. Request id 7E0 assumed.
+param | oil_pressure | engine | 22 | 1470 | 1 | 0:1 | u | 3.985 | 0 | kPa | 0..1016 | PREDICTED | asl_27215,asl_23948 | Engine oil pressure | Identifier and formula published (0.578 psi per count); request id 7E0 assumed
+param | atf | transmission | 22 | 1940 | 1 | 0:1 | u | 1 | -40 | °C | -40..200 | PREDICTED | asl_23948,ovms_volt | Automatic transmission fluid temperature | Identifier published for the Corvette; request id and formula taken over from the Volt/Bolt. A 2009 Commodore did not deliver it.

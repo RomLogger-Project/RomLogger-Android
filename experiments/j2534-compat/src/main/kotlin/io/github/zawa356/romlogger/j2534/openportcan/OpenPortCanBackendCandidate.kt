@@ -22,10 +22,11 @@ import java.util.concurrent.CopyOnWriteArrayList
 /**
  * Candidate [J2534Backend] for CAN / ISO15765 over an [OpenPortCanWire] (Issue #50, J2-B).
  *
- * **Research candidate — it has never talked to an adapter.** In this sprint it can only be
- * built on a [FakeOpenPortCanAdapter] ([overFake]); the constructor that takes a wire is
- * private, there is no USB implementation of the wire, and nothing here refers to the
- * product's `OpenPortSession`.
+ * **Research candidate — it has never talked to an adapter.** It is built on a
+ * [FakeOpenPortCanAdapter] ([overFake]) or on the byte-level [OpenPortUsbCanWire] ([overUsb]),
+ * which opens channels only while no vehicle is connected and brings its own write guard. The
+ * constructor that takes any wire is private, and nothing here refers to the product's
+ * `OpenPortSession`.
  *
  * Modelled choice: **segmentation is done by the adapter**, not by the host. That is what
  * the public sources say about OpenPort 2.0 (see `docs/research/j2534-compat/openport-can.md`
@@ -47,6 +48,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 class OpenPortCanBackendCandidate private constructor(
     private val wire: OpenPortCanWire,
     private val options: Options,
+    override val name: String,
 ) : J2534Backend, TransmitPolicyProvider {
 
     data class Options(
@@ -54,11 +56,7 @@ class OpenPortCanBackendCandidate private constructor(
         val supportedBitRates: Set<Int> = setOf(125_000, 250_000, 500_000),
         /** Adapter transmit budget when the caller passes timeout 0 (the adapter needs a positive one). */
         val defaultTransmitBudgetMs: Int = 1_000,
-        /** An unfinished multi-part message older than this is dropped. */
-        val partialMessageTimeoutMs: Long = 2_000L,
     )
-
-    override val name: String = "openport-can-candidate(fake wire only)"
 
     private val policy: TransmitPolicy = Obd2ReadOnlyPolicy()
     private val channels = CopyOnWriteArrayList<WireChannel>()
@@ -119,15 +117,12 @@ class OpenPortCanBackendCandidate private constructor(
         private val extended: Boolean,
     ) : BackendChannel {
         private val fcFilters = HashMap<Int, Int>() // device filter id → adapter filter id
-        private var partial: ByteArray? = null
-        private var partialSinceNs = 0L
+
+        /** Joins message parts when the wire does not; same rules as on the USB path. */
+        private val assembler = OpenPortCanAssembler(protocolId).takeIf { protocolId == J2534Protocol.ISO15765 && !wire.deliversWholeMessages }
 
         @Volatile
         private var closed = false
-
-        /** Multi-part messages dropped because parts were inconsistent or stopped coming. */
-        @Volatile
-        var discardedPartials = 0
 
         override fun transmit(msg: PassThruMsg, timeoutMs: Int) {
             checkOpen()
@@ -149,6 +144,7 @@ class OpenPortCanBackendCandidate private constructor(
                 throw J2534Exception(J2534Status.ERR_INVALID_MSG, "${if (ext) "29" else "11"}-bit message on a channel connected for ${if (extended) "29" else "11"}-bit ids")
             }
             J2534CanData.checkId(J2534CanData.readId(msg.data), ext)
+            assembler?.abandonPartials()
             wire.transmit(protocolId, msg.txFlags, msg.data, if (timeoutMs > 0) timeoutMs else options.defaultTransmitBudgetMs)
         }
 
@@ -157,65 +153,36 @@ class OpenPortCanBackendCandidate private constructor(
             val deadline = System.nanoTime() + timeoutMs.coerceAtLeast(0) * 1_000_000L
             while (true) {
                 val leftMs = ((deadline - System.nanoTime()) / 1_000_000L).coerceAtLeast(0L)
-                val r = wire.poll(protocolId, leftMs.toInt())
-                if (r == null) {
-                    dropStalePartial()
-                    return null
-                }
+                val r = wire.poll(protocolId, leftMs.toInt()) ?: return null
                 toMessage(r)?.let { return it }
                 if (System.nanoTime() >= deadline) return null
             }
         }
 
         /** One adapter record → at most one J2534 message (null while a message is still incomplete). */
-        private fun toMessage(r: OpenPortCanRecord): PassThruMsg? {
-            if (r.protocolId != protocolId || r.data.size < J2534CanData.ID_BYTES) return null
+        private fun toMessage(reported: OpenPortCanRecord): PassThruMsg? {
+            if (reported.protocolId != protocolId || reported.data.size < J2534CanData.ID_BYTES) return null
+            val r = (if (assembler == null) reported else assembler.accept(asEvent(reported))) ?: return null
             val ext = if (r.extendedId) J2534RxStatus.CAN_29BIT_ID else 0
             val ts = (r.timestampUs and 0xFFFF_FFFFL).let { if (it == 0L) 1L else it }
             fun msg(status: Int, data: ByteArray) = PassThruMsg(protocolId, status or ext, 0, ts, data)
             return when (r.kind) {
                 Kind.RAW_FRAME -> msg(0, r.data)
                 Kind.TX_DONE -> msg(J2534RxStatus.TX_MSG_TYPE or J2534RxStatus.TX_INDICATION, r.data.copyOfRange(0, J2534CanData.ID_BYTES))
-                Kind.MESSAGE_START -> {
-                    discardPartial()
-                    msg(J2534RxStatus.START_OF_MESSAGE, r.data.copyOfRange(0, J2534CanData.ID_BYTES))
-                }
-                Kind.MESSAGE_PART, Kind.MESSAGE_END -> {
-                    val soFar = partial
-                    val joined = when {
-                        soFar == null -> r.data
-                        sameId(soFar, r.data) -> soFar + J2534CanData.payload(r.data) // later parts repeat the id
-                        else -> {
-                            discardPartial() // parts of two messages mixed: keep neither half
-                            r.data
-                        }
-                    }
-                    if (r.kind == Kind.MESSAGE_PART) {
-                        if (partial == null) partialSinceNs = System.nanoTime()
-                        partial = joined
-                        null
-                    } else {
-                        partial = null
-                        msg(0, joined)
-                    }
-                }
+                Kind.MESSAGE_START -> msg(J2534RxStatus.START_OF_MESSAGE, r.data.copyOfRange(0, J2534CanData.ID_BYTES))
+                Kind.MESSAGE_END -> msg(0, r.data)
+                Kind.MESSAGE_PART -> null // never left over by the assembler
             }
         }
 
-        private fun sameId(a: ByteArray, b: ByteArray): Boolean {
-            for (i in 0 until J2534CanData.ID_BYTES) if (a[i] != b[i]) return false
-            return true
-        }
-
-        private fun discardPartial() {
-            if (partial != null) {
-                partial = null
-                discardedPartials++
+        private fun asEvent(r: OpenPortCanRecord): OpenPortCanEvent.Record {
+            val status = when (r.kind) {
+                Kind.RAW_FRAME, Kind.MESSAGE_PART -> OpenPortCanAssembler.DATA
+                Kind.TX_DONE -> OpenPortCanAssembler.TX_DONE
+                Kind.MESSAGE_START -> OpenPortCanAssembler.START
+                Kind.MESSAGE_END -> OpenPortCanAssembler.END
             }
-        }
-
-        private fun dropStalePartial() {
-            if (partial != null && (System.nanoTime() - partialSinceNs) / 1_000_000L > options.partialMessageTimeoutMs) discardPartial()
+            return OpenPortCanEvent.Record(protocolId, status or (if (r.extendedId) OpenPortCanAssembler.STATUS_29BIT else 0), r.timestampUs, r.data)
         }
 
         override fun applyConfig(parameter: Int, value: Int): Int = when (parameter) {
@@ -263,10 +230,10 @@ class OpenPortCanBackendCandidate private constructor(
 
         /** No adapter command for this is confirmed, so the host reads the channel empty (bounded). */
         override fun clearRx() {
-            partial = null
+            assembler?.abandonPartials()
             try {
                 var n = 0
-                while (n++ < MAX_DRAIN_RECORDS && wire.poll(protocolId, 0) != null) { /* drop */ }
+                while (n++ < MAX_DRAIN_RECORDS) toMessage(wire.poll(protocolId, 0) ?: break) // dropped, but still tracked
             } catch (_: J2534Exception) {
                 // link gone: the next transmit/receive reports it
             }
@@ -276,7 +243,6 @@ class OpenPortCanBackendCandidate private constructor(
             if (closed) return
             closed = true
             fcFilters.clear()
-            partial = null
             runCatching { wire.closeChannel(protocolId) }
         }
 
@@ -289,10 +255,21 @@ class OpenPortCanBackendCandidate private constructor(
         private const val MAX_ISOTP_PAYLOAD = 4095
         private const val MAX_DRAIN_RECORDS = 4096
 
-        /** The only way to build the candidate in this sprint: on the synthetic adapter. */
+        /** On the synthetic adapter. */
         @JvmStatic
         @JvmOverloads
         fun overFake(fake: FakeOpenPortCanAdapter, options: Options = Options()): OpenPortCanBackendCandidate =
-            OpenPortCanBackendCandidate(fake, options)
+            OpenPortCanBackendCandidate(fake, options, "openport-can-candidate(fake wire)")
+
+        /** On any wire of this module's tests; not public so that no other wire can reach an adapter. */
+        @JvmSynthetic
+        internal fun overParts(wire: OpenPortCanWire): OpenPortCanBackendCandidate =
+            OpenPortCanBackendCandidate(wire, Options(), "openport-can-candidate(test wire)")
+
+        /** On the USB byte form (unconfirmed on hardware). Sending also needs the wire's own mode to allow it. */
+        @JvmStatic
+        @JvmOverloads
+        fun overUsb(wire: OpenPortUsbCanWire, options: Options = Options()): OpenPortCanBackendCandidate =
+            OpenPortCanBackendCandidate(wire, options, "openport-can-candidate(usb, unconfirmed)")
     }
 }

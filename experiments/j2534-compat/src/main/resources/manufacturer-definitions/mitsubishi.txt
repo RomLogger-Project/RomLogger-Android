@@ -1,0 +1,35 @@
+source | torque_outlander | https://torque-bhp.com/community/main-forum/07-mitsubishi-outlander/ | forum post, single facts only
+source | ovms_imiev | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_mitsubishi | MIT
+source | exploroz_142056 | https://www.exploroz.com/forum/142056/obd-2-transmission-temp | forum post, single facts only
+
+set | mitsubishi_cvt | Mitsubishi
+scope | Outlander with CVT, around 2007-2012; the poster is not sure which year the list belongs to
+note | The list contains contradictory variants of some rows. The fluid temperature is only published as a raw count plus fitted polynomials, so the count is given here and not a temperature.
+ecu | cvt | 7E1 | 7E9 | 1 | request id from torque_outlander
+ecu | engine | 7E0 | 7E8 | 1 | request id from torque_outlander
+param | cvt_temp_count | cvt | 21 | 03 | 14+ | 13:1 | u | 1 | 0 | count | 0..250 | PUBLISHED_UNVERIFIED | torque_outlander | CVT fluid temperature sensor count (not a temperature) | Conversion table not published in a form that could be checked
+param | primary_speed | cvt | 21 | 03 | 14+ | 0:1 | u | 32 | 0 | rpm | 0..8160 | PUBLISHED_UNVERIFIED | torque_outlander | CVT primary pulley speed | A second row of the same list subtracts 2 counts first (64 rpm less)
+param | secondary_speed | cvt | 21 | 03 | 14+ | 1:1 | u | 64 | 0 | rpm | 0..16320 | PUBLISHED_UNVERIFIED | torque_outlander | CVT secondary pulley speed | A second row of the same list subtracts 2 counts first (128 rpm less)
+param | speed_ratio | cvt | 21 | 03 | 14+ | 4:1 | u | 0.01 | 0 | ratio | 0.3..2.5 | PUBLISHED_UNVERIFIED | torque_outlander | CVT speed ratio | Should equal primary / secondary speed: use this to check the byte positions
+param | lockup_current | cvt | 21 | 05 | 8+ | 0:2 | u | 1 | 0 | mA | 0..2000 | PUBLISHED_UNVERIFIED | torque_outlander | Lock-up solenoid current, commanded |
+param | coolant_temp | engine | 21 | 02 | 2+ | 1:1 | u | 1 | -40 | °C | -40..130 | PUBLISHED_UNVERIFIED | torque_outlander | Engine coolant temperature |
+
+set | mitsubishi_abs | Mitsubishi
+scope | Outlander, same list as mitsubishi_cvt
+ecu | abs | 784 | 785 | 1 | request id published, answer id assumed
+param | wheel_fl | abs | 21 | 01 | 8+ | 0:2 | u | 0.01 | 0 | km/h | 0..300 | PREDICTED | torque_outlander,ovms_imiev | Wheel speed front left | The answer id is not published; request + 1 is the pattern of the other Mitsubishi units (761/762, 765/766, 771/772)
+param | wheel_fr | abs | 21 | 01 | 8+ | 2:2 | u | 0.01 | 0 | km/h | 0..300 | PREDICTED | torque_outlander,ovms_imiev | Wheel speed front right | as wheel_fl: answer id assumed
+param | wheel_rl | abs | 21 | 01 | 8+ | 4:2 | u | 0.01 | 0 | km/h | 0..300 | PREDICTED | torque_outlander,ovms_imiev | Wheel speed rear left | as wheel_fl: answer id assumed
+param | wheel_rr | abs | 21 | 01 | 8+ | 6:2 | u | 0.01 | 0 | km/h | 0..300 | PREDICTED | torque_outlander,ovms_imiev | Wheel speed rear right | as wheel_fl: answer id assumed
+
+set | mitsubishi_imiev | Mitsubishi
+scope | i-MiEV, Peugeot iOn, Citroen C-Zero
+ecu | battery | 761 | 762 | 1 | ids from ovms_imiev
+param | hv_soc | battery | 21 | 01 | 33+ | 0:1 | u | 0.5 | -5 | % | 0..105 | PUBLISHED_UNVERIFIED | ovms_imiev | High voltage battery state of charge (battery unit) |
+param | hv_capacity | battery | 21 | 01 | 33+ | 27:2 | u | 0.1 | 0 | Ah | 1..100 | PUBLISHED_UNVERIFIED | ovms_imiev | High voltage battery capacity |
+
+set | mitsubishi_pajero_aisin | Mitsubishi
+scope | Pajero / Shogun with 3.2 diesel and the Aisin automatic transmission (NT onward, about 2009 on); read on a 2013/2014 NW
+note | According to the source the earlier Jatco transmission needs an offset that differs by 10 °C, so do not use this set there.
+ecu | transmission | 7E1 | 7E9 | 1 | request id from exploroz_142056
+param | atf | transmission | 21 | 02 | 6+ | 5:1 | u | 1 | -50 | °C | -40..180 | PUBLISHED_UNVERIFIED | exploroz_142056 | Automatic transmission fluid temperature | Two notations from two posters (byte F, ScanGauge bit offset in the second frame) give the same byte. The gauge version uses -48; two gauges side by side agreed within 2 °C.

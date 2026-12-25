@@ -1,0 +1,11 @@
+source | vcmtuner | https://www.vcmtuner.com/pages/torque-pro-app-enhanced-honda-pids-for-vcmtuner-and-vcmtuner-ii | vendor page, single facts only
+source | obdlink_atf | https://support.obdlink.com/support/solutions/articles/43000708843 | vendor support article, single facts only
+source | opendbc | https://github.com/commaai/opendbc (b60b030) | MIT, control unit addresses only
+
+set | honda_odyssey | Honda/Acura
+scope | Odyssey: 2022 Elite (vcmtuner), 2011 (obdlink_atf); both say other models may differ
+note | Neither source names the control unit; they send to all units. This project does not broadcast, so the ids below are assumptions.
+ecu | transmission | 18DA1EF1 | 18DAF11E | 1 | opendbc lists 18DA1EF1 as Honda transmission unit
+ecu | engine | 18DA10F1 | 18DAF110 | 1 | opendbc lists 18DA10F1 as Honda engine unit
+param | atf | transmission | 22 | 2201 | 27+ | 26:1 | u | 1 | -40 | °C | -40..200 | PREDICTED | vcmtuner,obdlink_atf,opendbc | Automatic transmission fluid temperature | Identifier, byte and formula agree in two independent sources; that the transmission unit answers it is assumed
+param | active_cylinders | engine | 22 | 2615 | 51+ | 50:1 | u | 1 | 0 | count | 0..6 | PREDICTED | vcmtuner,opendbc | Active cylinders (variable cylinder management) | Identifier and byte from one source; that the engine unit answers it is assumed

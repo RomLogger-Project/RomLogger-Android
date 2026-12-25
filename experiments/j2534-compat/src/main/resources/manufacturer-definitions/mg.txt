@@ -1,0 +1,7 @@
+source | ovms_mg | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_mgev | MIT
+
+set | mg_ev | MG (SAIC)
+scope | MG ZS EV (first generation) and MG5
+ecu | battery | 781 | 789 | 1 | ids from ovms_mg
+param | hv_voltage | battery | 22 | B042 | 2 | 0:2 | u | 0.25 | 0 | V | 100..500 | PUBLISHED_UNVERIFIED | ovms_mg | High voltage battery voltage |
+param | hv_current | battery | 22 | B043 | 2 | 0:2 | u | 0.025 | -1000 | A | -500..500 | PUBLISHED_UNVERIFIED | ovms_mg | High voltage battery current | Sign convention as delivered by the ECU, not checked
