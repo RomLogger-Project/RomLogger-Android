@@ -242,7 +242,7 @@ fun StatusBar(
 @Composable
 private fun RunPart(state: MeterUiState) {
     BarText(loggerLabel(state.loggerState), loggerColor(state.loggerState), 26.dp)
-    state.runElapsedMs?.let { BarText(elapsedText(it), MeterColors.Text, 26.dp, family = FontFamily.Monospace) }
+    state.runElapsedMs?.let { BarText(elapsedText(it), MeterColors.Text, 26.dp) }
 }
 
 /** Only this part opens the details; a stray tap on a gauge never hides the gauges. */

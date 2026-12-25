@@ -42,7 +42,7 @@ Lab は共有の実験環境なので暫定保管とする。同じユーザー�
 [README.md](README.md) §5「初回設定」の Environment を作って保護を確認してから行う。GitHub の Secrets は読み出せないので、バックアップにはならない。
 
 ```
-D=$HOME/.config/romlogger-signing; R=zawa356/RomLogger_AndroidApp
+D=$HOME/.config/romlogger-signing; R=RomLogger-Project/RomLogger-Android
 base64 -w0 "$D/romlogger-release.jks" | gh secret set ROMLOGGER_KEYSTORE_BASE64 --env android-release --repo $R
 tr -d '\n' < "$D/credentials/keystore-password.txt" | gh secret set ROMLOGGER_KEYSTORE_PASSWORD --env android-release --repo $R
 gh secret list --env android-release --repo $R

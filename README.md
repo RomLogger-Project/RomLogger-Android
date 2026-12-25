@@ -2,8 +2,8 @@
 
 RomLogger のAndroid車載クライアント用リポジトリ。車両の読み取り計測・Androidセンサー観測・データ蓄積／送信および利用者向け表示を行う。
 
-- Server: [RomRaiderServer](https://github.com/zawa356/RomRaiderServer)
-- Windows Agent: [RomRaider_agent](https://github.com/zawa356/RomRaider_agent)
+- Server: [RomLogger-Server](https://github.com/RomLogger-Project/RomLogger-Server)
+- Windows Agent: [RomLogger-Windows](https://github.com/RomLogger-Project/RomLogger-Windows)
 
 ## インストールと更新
 
@@ -37,6 +37,6 @@ RomLogger のAndroid車載クライアント用リポジトリ。車両の読み
 
 ## ライセンス
 
-このリポジトリのコードと文書は [MIT License](LICENSE)（2026-12-25 決定）。依存ライブラリはそれぞれのライセンスに従う。RomRaider の Logger 定義 XML は同梱しておらず、このライセンスの対象ではない。
+このリポジトリのコードと文書は [MIT License](LICENSE)（2026-12-25 決定）。依存ライブラリはそれぞれのライセンスに従う。メーターの数字の書体 Barlow Semi Condensed は SIL Open Font License 1.1 で、無改変で同梱する（全文は `app/src/main/assets/licenses/Barlow-OFL.txt`）。RomRaider の Logger 定義 XML は同梱しておらず、このライセンスの対象ではない。
 
 公開リポジトリ。実車の識別情報、位置履歴、認証秘密、非公開ログは格納しない。外部OSSのソースは、ライセンスが MIT と両立することを確認し、取り込みの可否が決まるまで転載しない。GPL のコードは取り込まない。

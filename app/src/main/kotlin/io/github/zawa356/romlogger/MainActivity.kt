@@ -94,7 +94,7 @@ class MainActivity : ComponentActivity() {
 
         val settingsFlow = graph.settings.settings
         // The user's own items need the loaded definition: the meter stays empty until it has been read.
-        val firstPreset = if (settingsFlow.value.activeDisplayPresetId != SelectedItems.ID) graph.displayReceiver.displayed()
+        val firstPreset = if (settingsFlow.value.activeDisplayPresetId != SelectedItems.ID) graph.asShown(graph.displayReceiver.displayed())
             else io.github.zawa356.romlogger.core.config.display.DisplayPreset(1, SelectedItems.ID, 1, SelectedItems.NAME, emptyList())
         val definitionShown = (graph.vehicle?.ui ?: MutableStateFlow<io.github.zawa356.romlogger.vehicle.VehicleUi?>(null))
             .map { it?.let { v -> Triple(v.definition?.fingerprintShort, v.mode.obd, v.obd.makerSetId) } }.distinctUntilChanged()
