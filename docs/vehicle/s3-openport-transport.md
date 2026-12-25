@@ -168,7 +168,7 @@ K-Line の時間の大半は要求の送信なので、要求を減らす方法�
 ## 4. 試験（`core/src/test/.../vehicle/openport/`、合成のみ）
 
 `OpenPortTransportTest`、`FakeOpenPortDevice`（公開記述から自作した合成アダプタ。実装は参照していない）:
-- 符号化: 8 コマンドのバイト列、`TransmitSsm` が書込み系 SSM・ASCII・空・budget 0 を拒否、コマンド集合が閉じていること。
+- 符号化: 9 コマンドのバイト列（2026-12-25 に故障コードの消去 `ClearFaultMemory` を追加。`att3 10` と固定の1フレーム、引数なし。[仕様](../progress/fault-codes.md)）、`TransmitSsm` が書込み系 SSM・ASCII・空・budget 0 を拒否、コマンド集合が閉じていること。
 - 復号: 1/3/7/64 バイト分割での応答とレコードの分離、payload 中の "ar"、ゴミ、過長行・非印字行、K-line レコードの選別（loopback / START / END / 送信通知 / 他チャネル / 空）。
 - セッション: identify はチャネルを開かない、エコー・`aro` 前のデータ・3 バイト分割レコード・START/END・5 バイト USB パケットでも SsmReader の init/read が正しい値を返す、**送信された全行が allowlist の正規表現に一致**。
 - 安全: VBATT 12.4 V や読取不可でチャネルを開かない、`ati` 無応答で停止、`ato3` 失敗で送信しない、`atf3` 失敗でチャネル解放。

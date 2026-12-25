@@ -88,6 +88,8 @@ class SsmEcuSource(
     private val rebindAfterInit: ((SsmInitResponse) -> Map<String, SsmParameterAddress>)? = null,
     /** S10: wait before the next reconnect, decided by the owner of the reconnect budget; null = [config]. */
     private val reconnectDelay: (() -> Long)? = null,
+    /** Runs once, on the first link that answered, before its first cycle (trouble codes). A failure changes nothing for the measurement. */
+    private val beforeFirstCycle: ((SsmReader) -> Unit)? = null,
 ) : AcquisitionSource {
     override val channel: ChannelKind = ChannelKind.ECU
 
@@ -141,6 +143,7 @@ class SsmEcuSource(
         sink: ObservationSink,
     ) {
         var defined = initialDefined
+        var first = beforeFirstCycle
         fun notRead(ids: List<String>, init: SsmInitResponse?) = ids.map {
             MissingValue(it, if (init?.transmission == null && catalog[it]?.module == SsmModule.TRANSMISSION) SsmMissingReasons.TCU_NO_RESPONSE else SsmMissingReasons.NOT_DEFINED)
         }
@@ -229,6 +232,10 @@ class SsmEcuSource(
                         finalStop = true
                         return
                     }
+                }
+                first?.let { action ->
+                    first = null
+                    try { action(reader) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
                 }
                 val cycles = if (periodMs == null) SsmCycleReader(reader, defined, config.slowParameters, fastReadHealth)
                     else SsmCycleReader(reader, defined, emptySet())

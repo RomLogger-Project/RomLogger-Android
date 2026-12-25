@@ -11,6 +11,7 @@ import io.github.zawa356.romlogger.core.vehicle.SsmParameterAddress
 import io.github.zawa356.romlogger.core.vehicle.UnsupportedEcuSource
 import io.github.zawa356.romlogger.core.vehicle.VehicleTransport
 import io.github.zawa356.romlogger.core.vehicle.VehicleTransportFactory
+import io.github.zawa356.romlogger.core.vehicle.faults.FaultClearPermit
 import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortEcuTransportFactory
 import io.github.zawa356.romlogger.core.vehicle.openport.UsbBulkIo
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmDirection
@@ -137,6 +138,8 @@ class AllowlistedSsmTransport(private val delegate: VehicleTransport) : VehicleT
     }
 
     override fun read(buffer: ByteArray, timeoutMs: Int): Int = delegate.read(buffer, timeoutMs)
+
+    override fun clearFaultMemory(permit: FaultClearPermit) = delegate.clearFaultMemory(permit)
 
     override fun linkFacts() = delegate.linkFacts()
 

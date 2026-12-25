@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- SYNTHETIC logger definition for RomLogger tests and the daily build's synthetic mode.
-     Self-made for this project: IDs (S*, X*), addresses (0x0E1xxx), conversions, ECU ID
+     Self-made for this project: IDs (S*, X*), addresses (0x0E1xxx), conversions, trouble codes, ECU ID
      5E5E5E5E5E and capability bits are invented. Not derived from RomRaider definition
      files and not valid for any vehicle. Data read through it is SYNTHETIC. -->
 <logger version="synthetic-s6-1">
@@ -35,6 +35,11 @@
       <ecuparams>
         <ecuparam id="SE1" name="Feedback Knock Correction*" desc="synthetic ECU-specific"><ecu id="5E5E5E5E5E"><address>0x0E1100</address></ecu><conversions><conversion units="degrees" expr="(x-128)/4" format="0.00"/></conversions></ecuparam>
       </ecuparams>
+      <dtcodes>
+        <dtcode id="SD1" name="P0101 SYNTHETIC MAF RANGE" desc="synthetic" tmpaddr="0x0E1300" memaddr="0x0E1310" bit="0"/>
+        <dtcode id="SD2" name="P0420 SYNTHETIC CATALYST EFFICIENCY" desc="synthetic" tmpaddr="0x0E1301" memaddr="0x0E1311" bit="1"/>
+        <dtcode id="SD3" name="P0700 SYNTHETIC NOT IN THIS ECU" desc="synthetic" tmpaddr="0x0E1302" memaddr="0x0E1312" bit="0"/>
+      </dtcodes>
     </protocol>
   </protocols>
 </logger>

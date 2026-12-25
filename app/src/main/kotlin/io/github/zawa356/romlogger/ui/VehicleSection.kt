@@ -53,6 +53,10 @@ data class VehicleCallbacks(
     val onSetSourceMode: (VehicleSourceMode) -> Unit = {},
     val onSetDebugMode: (Boolean) -> Unit = {},
     val onSetFastReads: (Boolean) -> Unit = {},
+    val onReadFaults: () -> Unit = {},
+    /** The codes the owner confirmed. */
+    val onClearFaults: (Set<String>) -> Unit = {},
+    val onSetRiskyAllowed: (Boolean) -> Unit = {},
     /** rc.7, [AdapterSection]: opens the system dialog for the Bluetooth permission. */
     val onRequestBluetoothPermission: () -> Unit = {},
     val onScanBluetooth: () -> Unit = {},

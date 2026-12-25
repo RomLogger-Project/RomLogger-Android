@@ -78,6 +78,27 @@ class SsmEcuSourceTest {
         src.stop()
     }
 
+    @Test
+    fun theHookRunsOnceBeforeTheFirstCycleAndItsFailureChangesNothing() = runTest {
+        val clock = ManualClock()
+        val transports = mutableListOf<FakeVehicleTransport>()
+        var calls = 0
+        val got = mutableListOf<RawObservation>()
+        val src = SsmEcuSource({ FakeVehicleTransport(clock).also { TestParams.fill(it); transports += it } }, catalog, backgroundScope, clock,
+            SsmEcuSourceConfig(maxConsecutiveFailedCycles = 3, reconnectDelayMs = 500),
+            beforeFirstCycle = { r -> calls++; assertTrue(got.isEmpty()); r.readBytes(listOf(0x10)); throw IllegalStateException("x") })
+        src.start(AcquisitionRequest(listOf("ecu.coolant_temp"), 5.0)) { got += it }
+        runCurrent()
+        assertEquals(SourceStatus.RUNNING, src.state.value.status)
+        assertTrue(got.isNotEmpty())
+        transports.single().silentWhen = { true }
+        advanceTimeBy(900)
+        runCurrent()
+        assertEquals(2, transports.size)
+        assertEquals(1, calls)
+        src.stop()
+    }
+
     /** Cars with a manual gearbox: the engine items are recorded as without the item of the transmission. */
     @Test
     fun anItemOfTheTransmissionIsReadWhereThereIsOneAndMissingElsewhere() = runTest {

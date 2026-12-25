@@ -18,6 +18,7 @@ data class LoggerDefinition(
     val parameters: List<DefinedParameter>,
     /** Entries skipped because they could not be read (the rest of the definition stays usable). */
     val skippedParameters: Int = 0,
+    val faultCodes: List<DefinedFaultCode> = emptyList(),
 ) {
     private val byKey = parameters.associateBy { it.protocolId to it.id }
 
@@ -28,6 +29,12 @@ data class LoggerDefinition(
     /** Catalog view over one protocol (ECU channel parameter definitions). */
     fun catalog(protocolId: String): ParameterCatalog = DefinitionCatalog(this, protocolId)
 }
+
+/**
+ * `<dtcode>`: a trouble code that is one bit (0 = least significant) of the byte at [currentAddress] (present
+ * now) and of the byte at [storedAddress] (remembered). [name] is the code and its description, e.g. "P0335 CRANKSHAFT ...".
+ */
+data class DefinedFaultCode(val protocolId: String, val name: String, val currentAddress: Long, val storedAddress: Long, val bit: Int)
 
 /** [skipped]: entries of this protocol that could not be read. */
 data class DefinedProtocol(val id: String, val parameterCount: Int, val skipped: Int = 0)
