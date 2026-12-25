@@ -5,6 +5,7 @@ source | ford_60 | https://www.ford-trucks.com/forums/1692085-torque-pro-custom-
 source | ford_73_p7 | https://www.ford-trucks.com/forums/1322163-updated-torque-pids-7.html | forum post, single facts only
 source | taurus_2175 | https://ecoboostownerforums.com/topic/2175-torque-pids-for-taurus | forum post, single facts only
 source | f150_20273 | https://www.f150gen14.com/forum/threads/pid-experimenting.20273/post-391198 | forum post, single facts only
+source | iternio_mache | https://github.com/iternio/ev-obd-pids (1cb4f34) ford/MachE | Apache-2.0
 
 set | ford_escape_2013 | Ford
 scope | Escape 2013 (the example vehicle of the source; it offers the entry for Ford in general)
@@ -37,3 +38,16 @@ set | ford_f150_2021 | Ford
 scope | F-150 2021 with 2.7 l EcoBoost; also reported on a 2022 3.5 l PowerBoost
 ecu | engine | 7E0 | 7E8 | 1 | not stated by the source
 param | oil_pressure | engine | 22 | 0415 | 2 | 0:2 | u | 1 | 0 | kPa | 0..1200 | PREDICTED | f150_20273 | Engine oil pressure | Identifier and unit published and compared with FORScan by the poster; request id 7E0 assumed
+
+set | ford_mach_e | Ford
+scope | Mustang Mach-E
+ecu | battery | 7E4 | 7EC | 1 | request id from iternio_mache; answer = request + 8
+ecu | powertrain | 7E0 | 7E8 | 1 | request id from iternio_mache; answer = request + 8
+ecu | charger | 7E2 | 7EA | 1 | request id from iternio_mache; answer = request + 8
+param | hv_current | battery | 22 | 48F9 | 2 | 0:2 | s | 0.1 | 0 | A | -1000..1000 | PUBLISHED_UNVERIFIED | iternio_mache | High voltage battery current | Sign convention not stated
+param | hv_temp | battery | 22 | 4800 | 1 | 0:1 | u | 1 | -50 | °C | -40..80 | PUBLISHED_UNVERIFIED | iternio_mache | High voltage battery temperature |
+param | hv_soh | battery | 22 | 490C | 1 | 0:1 | u | 0.5 | 0 | % | 1..110 | PUBLISHED_UNVERIFIED | iternio_mache | High voltage battery state of health |
+param | soc_display | battery | 22 | 4845 | 1 | 0:1 | u | 0.5 | 0 | % | 0..100 | PUBLISHED_UNVERIFIED | iternio_mache | High voltage battery state of charge |
+param | hv_voltage | battery | 22 | 480D | 2 | 0:2 | u | 0.01 | 0 | V | 100..500 | PREDICTED | iternio_mache | High voltage battery voltage | The source contradicts itself: it assigns the value to 7E4 but lists the request under 7E2. 7E4 is assumed because the neighbouring identifiers are read there.
+param | outside_temp | charger | 22 | DD05 | 1 | 0:1 | u | 1 | -40 | °C | -39..60 | PUBLISHED_UNVERIFIED | iternio_mache | Outside temperature |
+param | vehicle_speed | powertrain | 22 | 1505 | 2 | 0:2 | u | 0.0078125 | 0 | km/h | 0..250 | PUBLISHED_UNVERIFIED | iternio_mache | Vehicle speed |

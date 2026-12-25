@@ -1,11 +1,16 @@
 package io.github.zawa356.romlogger.j2534.product
 
+import io.github.zawa356.romlogger.core.util.SystemClock
+import io.github.zawa356.romlogger.core.vehicle.product.SyntheticSsmEcu
+import io.github.zawa356.romlogger.core.vehicle.ssm.SsmProtocol
 import io.github.zawa356.romlogger.j2534.elm327.Elm327Protocol
+import io.github.zawa356.romlogger.j2534.elm327.Elm327Quirks
 import io.github.zawa356.romlogger.j2534.elm327.VirtualElm327
 import io.github.zawa356.romlogger.j2534.elm327.VirtualElmEcu
 import io.github.zawa356.romlogger.j2534.maker.ManufacturerDefinition
 import io.github.zawa356.romlogger.j2534.maker.ManufacturerEcu
 import io.github.zawa356.romlogger.j2534.obd.Obd2VehicleProfile
+import io.github.zawa356.romlogger.j2534.ssmcan.SsmCanReads
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -13,14 +18,45 @@ import kotlin.math.sin
 internal object SyntheticObdCar {
     private const val PERIOD_S = 20.0
 
-    fun link(maker: ManufacturerDefinition?): VirtualElm327 {
+    fun link(maker: ManufacturerDefinition?, quirks: Elm327Quirks = Elm327Quirks()): VirtualElm327 {
         val extended = maker != null && maker.ecus.all { it.extended }
         val protocol = if (extended) Elm327Protocol.CAN_29BIT_500K else Elm327Protocol.CAN_11BIT_500K
         val engine = VirtualElm327.defaultAddress(protocol)
         val units = maker?.ecus.orEmpty().filter { it.extended == extended }
-        val engineRecords = units.firstOrNull { it.responseId == engine }?.let { records(maker!!, it) }.orEmpty()
-        val others = units.filter { it.responseId != engine }.map { VirtualElmEcu(it.responseId, null, it.requestId, records(maker!!, it)) }
-        return VirtualElm327(protocol, ecus = listOf(VirtualElmEcu(engine, Obd2VehicleProfile(Moving(), Obd2VehicleProfile.SYNTHETIC_VIN), records = engineRecords)) + others)
+        val engineRecords = units.firstOrNull { it.responseId == engine && it.target == null }?.let { records(maker!!, it) }.orEmpty()
+        val others = units.filter { it.responseId != engine }.map { VirtualElmEcu(it.responseId, null, it.requestId, records(maker!!, it), it.target) }
+        return VirtualElm327(protocol, quirks, listOf(VirtualElmEcu(engine, Obd2VehicleProfile(Moving(), Obd2VehicleProfile.SYNTHETIC_VIN), records = engineRecords)) + others)
+    }
+
+    /** The core's made-up SSM ECU behind the CAN form of its requests. */
+    fun ssmOverCan(): VirtualElm327 {
+        val ecu = SyntheticSsmEcu(SystemClock, echo = false)
+        val buffer = ByteArray(512)
+        return VirtualElm327(ecus = listOf(VirtualElmEcu(0x7E8, other = { request ->
+            if (SsmCanReads.refusal(0x7E0, request) != null) null else {
+                val body = if (request.size == 1) byteArrayOf(SsmProtocol.CMD_INIT.toByte()) else request
+                val frame = byteArrayOf(SsmProtocol.HEADER.toByte(), SsmProtocol.ADDR_ECU.toByte(), SsmProtocol.ADDR_TESTER.toByte(), body.size.toByte()) + body
+                ecu.write(frame + SsmProtocol.checksum(frame).toByte(), 100)
+                val n = ecu.read(buffer, 1)
+                // Header and checksum do not exist on CAN, and the identification has another number.
+                buffer.copyOfRange(4, n - 1).also { if (request.size == 1) it[0] = 0xEA.toByte() }
+            }
+        })))
+    }
+
+    /** Every parameter group at a constant, invented value. */
+    fun truck(quirks: Elm327Quirks = Elm327Quirks()) = VirtualElm327(quirks = quirks, ecus = emptyList()).apply {
+        broadcasts = mapOf(
+            0xF004 to intArrayOf(0xFF, 0xFF, 0xFF, 0x80, 0x25, 0xFF, 0xFF, 0xFF), // 1200 rpm
+            0xF003 to intArrayOf(0xFF, 100, 45, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF),
+            0xFEF1 to intArrayOf(0xFF, 0x00, 0x50, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF), // 80 km/h
+            0xFEEE to intArrayOf(125, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF),
+            0xFEEF to intArrayOf(0xFF, 0xFF, 0xFF, 100, 0xFF, 0xFF, 0xFF, 0xFF),
+            0xFEF2 to intArrayOf(0x90, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF),
+            0xFEF6 to intArrayOf(0xFF, 60, 70, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF),
+            0xFEF7 to intArrayOf(0xFF, 0xFF, 0xFF, 0xFF, 0x30, 0x02, 0xFF, 0xFF),
+            0xFEF5 to intArrayOf(202, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF),
+        ).mapValues { (_, v) -> ByteArray(8) { v[it].toByte() } }
     }
 
     /** Mode 01 data that follow the time. No PID beyond a turbo petrol engine's usual ones. */

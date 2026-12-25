@@ -64,7 +64,12 @@ class ObdCatalogTest {
             0x0A to "fuel_pressure", 0x0B to "manifold_pressure", 0x1F to "run_time", 0x21 to "distance_with_mil", 0x2F to "fuel_level",
             0x33 to "barometric_pressure", 0x43 to "absolute_load", 0x44 to "commanded_lambda", 0x45 to "relative_throttle", 0x46 to "ambient_temp",
             0x49 to "accelerator_d", 0x4A to "accelerator_e", 0x4C to "commanded_throttle", 0x5C to "oil_temp", 0x5E to "fuel_rate",
-        ).mapValues { "ecu.obd_${it.value}" }
+            0x14 to "o2_voltage_b1s1", 0x15 to "o2_voltage_b1s2", 0x22 to "rail_pressure_relative", 0x23 to "rail_pressure", 0x24 to "lambda_b1s1",
+            0x25 to "lambda_b1s2", 0x2C to "commanded_egr", 0x2D to "egr_error", 0x2E to "evap_purge", 0x34 to "lambda_b1s1_current",
+            0x35 to "lambda_b1s2_current", 0x3C to "catalyst_temp_b1s1", 0x3D to "catalyst_temp_b2s1", 0x3E to "catalyst_temp_b1s2", 0x3F to "catalyst_temp_b2s2",
+            0x47 to "throttle_b", 0x52 to "ethanol", 0x59 to "rail_pressure_absolute", 0x5A to "relative_accelerator", 0x5B to "hybrid_battery",
+            0x5D to "injection_timing", 0x61 to "demanded_torque", 0x62 to "actual_torque", 0x63 to "reference_torque",
+        ).toSortedMap().mapValues { "ecu.obd_${it.value}" }
         val extra = plain.items.drop(12)
         assertEquals(expected.entries.map { it.value to Recipe.Pid(it.key) }, extra.map { it.parameterId to recipe(it.parameterId) })
         // Every PID the client decodes is covered, once.
@@ -72,7 +77,8 @@ class ObdCatalogTest {
     }
 
     @Test fun `ids of all sets are unique, within the limits, and names carry the mark`() {
-        val sets = ObdProduct.makerSets()
+        assertEquals(listOf(ObdProduct.SSM_OVER_CAN, ObdProduct.J1939), ObdProduct.makerSets().take(2).map { it.id })
+        val sets = ObdProduct.makerSets().drop(2)
         assertEquals(ManufacturerCatalog.loadAll().map { it.id }, sets.map { it.id })
         val seen = HashSet<String>()
         for (set in sets) {

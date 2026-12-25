@@ -4,23 +4,29 @@ import io.github.zawa356.romlogger.j2534.api.J2534Status
 import io.github.zawa356.romlogger.j2534.measure.MissingReason
 
 /** How the hex lines of a reply are laid out (headers on). */
-enum class Elm327Framing { CAN_11BIT, CAN_29BIT, ISO9141, KWP }
+enum class Elm327Framing { CAN_11BIT, CAN_29BIT, ISO9141, KWP, J1850_PWM, J1850_VPW, J1939 }
 
 /**
  * Bus protocols this layer can use, with the adapter's own protocol number (`AT TP` /
- * `AT DPN`). J1850 (1, 2) and J1939 (A) exist on the adapter but are not supported here:
- * a session that ends up on one of them fails instead of guessing the frame layout.
+ * `AT DPN`). [J1939] is for listening only ([Elm327Config.listenOnly]) and never the result of a search.
  */
 enum class Elm327Protocol(val number: Char, val framing: Elm327Framing) {
+    J1850_PWM('1', Elm327Framing.J1850_PWM),
+    J1850_VPW('2', Elm327Framing.J1850_VPW),
     ISO9141_2('3', Elm327Framing.ISO9141),
     ISO14230_SLOW('4', Elm327Framing.KWP),
     ISO14230_FAST('5', Elm327Framing.KWP),
     CAN_11BIT_500K('6', Elm327Framing.CAN_11BIT),
     CAN_29BIT_500K('7', Elm327Framing.CAN_29BIT),
     CAN_11BIT_250K('8', Elm327Framing.CAN_11BIT),
-    CAN_29BIT_250K('9', Elm327Framing.CAN_29BIT);
+    CAN_29BIT_250K('9', Elm327Framing.CAN_29BIT),
+    J1939('A', Elm327Framing.J1939);
 
+    /** A bus for requests with ISO-TP answers. */
     val isCan: Boolean get() = framing == Elm327Framing.CAN_11BIT || framing == Elm327Framing.CAN_29BIT
+
+    /** The adapter may keep such a bus awake with messages of its own. */
+    val isKLine: Boolean get() = framing == Elm327Framing.ISO9141 || framing == Elm327Framing.KWP
 
     companion object {
         fun ofNumber(c: Char): Elm327Protocol? = values().firstOrNull { it.number == c }

@@ -19,7 +19,7 @@ object Elm327Policies {
         val policy = ManufacturerReadOnlyPolicy(definition, optIn)
         return Elm327RequestPolicy { payload, destination ->
             val id = destination.requestId
-            val ecu = if (destination.functional || destination.protocol?.isCan != true) null else definition.ecus.firstOrNull { it.requestId == id }
+            val ecu = if (destination.functional || destination.protocol?.isCan != true) null else definition.ecus.firstOrNull { it.requestId == id && it.target == destination.target }
             if (ecu == null) "not addressed to a control unit of definition '${definition.id}'" else policy.checkPayload(ecu, payload)
         }
     }
@@ -34,10 +34,10 @@ object Elm327Policies {
         }
     }
 
-    /** Standard OBD-II next to the opted-in reads of [definition]. */
+    /** Generic OBD-II, over UDS too, next to the opted-in reads of [definition]. */
     @JvmStatic
     fun obdAnd(definition: ManufacturerDefinition, optIn: ReviewedAllowlist): Elm327RequestPolicy =
-        anyOf(Elm327RequestPolicy.STANDARD_OBD, manufacturer(definition, optIn))
+        anyOf(Elm327RequestPolicy.OBD, manufacturer(definition, optIn))
 }
 
 /**

@@ -57,6 +57,21 @@ class Obd2PidCatalogTest {
         V(0x5C, "00", -40.0), V(0x5C, "FF", 215.0),
         // fuel rate: (256A+B)/20
         V(0x5E, "0000", 0.0), V(0x5E, "0014", 1.0), V(0x5E, "FFFF", 3276.75),
+        // oxygen sensor voltage: A/200, B ignored
+        V(0x14, "5AFF", 0.45), V(0x15, "FF00", 1.275),
+        // rail pressure: *0.079, *10
+        V(0x22, "03E8", 79.0), V(0x23, "2710", 100000.0), V(0x59, "0001", 10.0),
+        // measured lambda: (256A+B)*2/65536, C and D ignored
+        V(0x24, "8000FFFF", 1.0), V(0x25, "80000000", 1.0), V(0x34, "6B85FFFF", 0.839996337890625), V(0x35, "80000000", 1.0),
+        // EGR, its error, purge
+        V(0x2C, "33", 20.0), V(0x2D, "80", 0.0), V(0x2D, "FF", 99.21875), V(0x2E, "FF", 100.0),
+        // catalyst: (256A+B)/10-40
+        V(0x3C, "0190", 0.0), V(0x3D, "1770", 560.0), V(0x3E, "0000", -40.0), V(0x3F, "0190", 0.0),
+        V(0x47, "33", 20.0), V(0x52, "D9", 85.09803921568627), V(0x5A, "33", 20.0), V(0x5B, "33", 20.0),
+        // injection timing: (256A+B)/128-210
+        V(0x5D, "6900", 0.0), V(0x5D, "6980", 1.0),
+        // torque: A-125; reference in Nm
+        V(0x61, "7D", 0.0), V(0x62, "FF", 130.0), V(0x63, "015E", 350.0),
     )
 
     @Test
@@ -76,6 +91,7 @@ class Obd2PidCatalogTest {
             setOf(
                 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x1F, 0x21, 0x2F, 0x33,
                 0x42, 0x43, 0x44, 0x45, 0x46, 0x49, 0x4A, 0x4C, 0x5C, 0x5E,
+                0x14, 0x15, 0x22, 0x23, 0x24, 0x25, 0x2C, 0x2D, 0x2E, 0x34, 0x35, 0x3C, 0x3D, 0x3E, 0x3F, 0x47, 0x52, 0x59, 0x5A, 0x5B, 0x5D, 0x61, 0x62, 0x63,
             ),
             Obd2Pids.ALL.keys,
         )
@@ -83,7 +99,7 @@ class Obd2PidCatalogTest {
             val label = "PID 0x%02X".format(pid)
             assertEquals(pid, def.pid, label)
             assertTrue(!Obd2Pids.isBitmapPid(pid), "$label is a bitmap PID")
-            assertTrue(def.length in 1..2 && def.name.isNotBlank() && def.unit.isNotBlank() && def.note.isNotBlank(), label)
+            assertTrue(def.length in setOf(1, 2, 4) && def.name.isNotBlank() && def.unit.isNotBlank() && def.note.isNotBlank(), label)
             // The documented range is exactly what the encoding can express: nothing is clamped or invented.
             assertEquals(def.min, def.decode(ByteArray(def.length)), 1e-9, "$label min")
             assertEquals(def.max, def.decode(ByteArray(def.length) { 0xFF.toByte() }), 1e-9, "$label max")

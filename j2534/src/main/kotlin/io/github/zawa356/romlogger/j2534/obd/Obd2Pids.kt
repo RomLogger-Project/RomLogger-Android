@@ -93,12 +93,49 @@ object Obd2Pids {
     val ENGINE_OIL_TEMP = temperature(0x5C, "Engine oil temperature", "Availability varies by vehicle.")
     val ENGINE_FUEL_RATE = PidDef(0x5E, "Engine fuel rate", "L/h", 2, 0.0, 3276.75, "uint16, (256A+B)/20. Availability varies by vehicle.") { u16(it) * 0.05 }
 
+    // Added from public tables of SAE J1979; never compared with a vehicle by this project.
+    private fun lambda(pid: Int, name: String) = PidDef(pid, name, "ratio", 4, 0.0, 65535 * 2.0 / 65536.0, "uint16, (256A+B)*2/65536; C and D are the sensor's voltage or current and not used here. Measured value of a wideband sensor.") {
+        u16(it) * 2.0 / 65536.0
+    }
+
+    private fun catalyst(pid: Int, name: String) =
+        PidDef(pid, name, "°C", 2, -40.0, 6513.5, "uint16, (256A+B)/10-40.") { u16(it) / 10.0 - 40.0 }
+
+    private fun torque(pid: Int, name: String) =
+        PidDef(pid, name, "%", 1, -125.0, 130.0, "uint8, A-125. Percent of the reference torque (PID 63).") { u(it, 0) - 125.0 }
+
+    val O2_B1S1 = PidDef(0x14, "Oxygen sensor voltage, bank 1 sensor 1", "V", 2, 0.0, 1.275, "A/200; B is a fuel trim and not used here.") { u(it, 0) / 200.0 }
+    val O2_B1S2 = PidDef(0x15, "Oxygen sensor voltage, bank 1 sensor 2", "V", 2, 0.0, 1.275, "A/200; B is a fuel trim and not used here.") { u(it, 0) / 200.0 }
+    val FUEL_RAIL_RELATIVE = PidDef(0x22, "Fuel rail pressure relative to manifold vacuum", "kPa", 2, 0.0, 65535 * 0.079, "uint16, (256A+B)*0.079.") { u16(it) * 0.079 }
+    val FUEL_RAIL_GAUGE = PidDef(0x23, "Fuel rail gauge pressure", "kPa", 2, 0.0, 655350.0, "uint16, (256A+B)*10. Direct injection and diesel.") { u16(it) * 10.0 }
+    val LAMBDA_B1S1_V = lambda(0x24, "Air-fuel equivalence ratio, bank 1 sensor 1 (voltage type)")
+    val LAMBDA_B1S2_V = lambda(0x25, "Air-fuel equivalence ratio, bank 1 sensor 2 (voltage type)")
+    val COMMANDED_EGR = percent(0x2C, "Commanded EGR", "Target.")
+    val EGR_ERROR = trim(0x2D, "EGR error")
+    val EVAP_PURGE = percent(0x2E, "Commanded evaporative purge", "Target.")
+    val LAMBDA_B1S1_C = lambda(0x34, "Air-fuel equivalence ratio, bank 1 sensor 1 (current type)")
+    val LAMBDA_B1S2_C = lambda(0x35, "Air-fuel equivalence ratio, bank 1 sensor 2 (current type)")
+    val CATALYST_TEMP_B1S1 = catalyst(0x3C, "Catalyst temperature, bank 1 sensor 1")
+    val CATALYST_TEMP_B2S1 = catalyst(0x3D, "Catalyst temperature, bank 2 sensor 1")
+    val CATALYST_TEMP_B1S2 = catalyst(0x3E, "Catalyst temperature, bank 1 sensor 2")
+    val CATALYST_TEMP_B2S2 = catalyst(0x3F, "Catalyst temperature, bank 2 sensor 2")
+    val ABSOLUTE_THROTTLE_B = percent(0x47, "Absolute throttle position B", "Second throttle sensor.")
+    val ETHANOL = percent(0x52, "Ethanol fuel percentage", "Flex-fuel vehicles.")
+    val FUEL_RAIL_ABSOLUTE = PidDef(0x59, "Fuel rail absolute pressure", "kPa", 2, 0.0, 655350.0, "uint16, (256A+B)*10.") { u16(it) * 10.0 }
+    val RELATIVE_ACCELERATOR = percent(0x5A, "Relative accelerator pedal position", "Relative to the learned released position.")
+    val HYBRID_BATTERY = percent(0x5B, "Hybrid battery pack remaining life", "Used as state of charge by hybrids and some electric cars.")
+    val INJECTION_TIMING = PidDef(0x5D, "Fuel injection timing", "°", 2, -210.0, 301.9921875, "uint16, (256A+B)/128-210. Degrees before top dead centre; diesel.") { u16(it) / 128.0 - 210.0 }
+    val DEMANDED_TORQUE = torque(0x61, "Driver's demand engine torque")
+    val ACTUAL_TORQUE = torque(0x62, "Actual engine torque")
+    val REFERENCE_TORQUE = PidDef(0x63, "Engine reference torque", "Nm", 2, 0.0, 65535.0, "uint16, 256A+B. 100 % of PIDs 61 and 62.") { u16(it).toDouble() }
+
     val ALL: Map<Int, PidDef> = listOf(
         CALCULATED_LOAD, ENGINE_COOLANT_TEMP, SHORT_FUEL_TRIM_1, LONG_FUEL_TRIM_1, SHORT_FUEL_TRIM_2, LONG_FUEL_TRIM_2,
         FUEL_PRESSURE, INTAKE_MANIFOLD_PRESSURE, ENGINE_RPM, VEHICLE_SPEED, TIMING_ADVANCE, INTAKE_AIR_TEMP, MAF_RATE,
         THROTTLE_POSITION, RUN_TIME, DISTANCE_WITH_MIL, FUEL_LEVEL, BAROMETRIC_PRESSURE, CONTROL_MODULE_VOLTAGE,
         ABSOLUTE_LOAD, COMMANDED_EQUIVALENCE_RATIO, RELATIVE_THROTTLE, AMBIENT_AIR_TEMP, ACCELERATOR_PEDAL_D,
         ACCELERATOR_PEDAL_E, COMMANDED_THROTTLE, ENGINE_OIL_TEMP, ENGINE_FUEL_RATE,
+        O2_B1S1, O2_B1S2, FUEL_RAIL_RELATIVE, FUEL_RAIL_GAUGE, LAMBDA_B1S1_V, LAMBDA_B1S2_V, COMMANDED_EGR, EGR_ERROR, EVAP_PURGE, LAMBDA_B1S1_C, LAMBDA_B1S2_C, CATALYST_TEMP_B1S1, CATALYST_TEMP_B2S1, CATALYST_TEMP_B1S2, CATALYST_TEMP_B2S2, ABSOLUTE_THROTTLE_B, ETHANOL, FUEL_RAIL_ABSOLUTE, RELATIVE_ACCELERATOR, HYBRID_BATTERY, INJECTION_TIMING, DEMANDED_TORQUE, ACTUAL_TORQUE, REFERENCE_TORQUE,
     ).associateBy { it.pid }
 
     /** Logger-wide id of a mode 01 PID: "obd.01.XX" (two upper-case hex digits). */

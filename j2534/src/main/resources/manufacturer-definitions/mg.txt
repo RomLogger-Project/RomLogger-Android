@@ -1,7 +1,20 @@
 source | ovms_mg | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_mgev | MIT
+source | iternio_mgzs | https://github.com/iternio/ev-obd-pids (1cb4f34) mg/mgzsev | Apache-2.0
 
 set | mg_ev | MG (SAIC)
 scope | MG ZS EV (first generation) and MG5
 ecu | battery | 781 | 789 | 1 | ids from ovms_mg
-param | hv_voltage | battery | 22 | B042 | 2 | 0:2 | u | 0.25 | 0 | V | 100..500 | PUBLISHED_UNVERIFIED | ovms_mg | High voltage battery voltage |
-param | hv_current | battery | 22 | B043 | 2 | 0:2 | u | 0.025 | -1000 | A | -500..500 | PUBLISHED_UNVERIFIED | ovms_mg | High voltage battery current | Sign convention as delivered by the ECU, not checked
+param | hv_voltage | battery | 22 | B042 | 2 | 0:2 | u | 0.25 | 0 | V | 100..500 | PUBLISHED_UNVERIFIED | ovms_mg,iternio_mgzs | High voltage battery voltage |
+param | hv_current | battery | 22 | B043 | 2 | 0:2 | u | 0.025 | -1000 | A | -500..500 | PUBLISHED_UNVERIFIED | ovms_mg,iternio_mgzs | High voltage battery current | Sign convention as delivered by the ECU, not checked
+ecu | vehicle_control | 7E3 | 7EB | 1 | ids from ovms_mg
+param | hv_soc | battery | 22 | B046 | 2 | 0:2 | u | 0.1 | 0 | % | 0..100 | PUBLISHED_UNVERIFIED | ovms_mg,iternio_mgzs | High voltage battery state of charge (battery unit) | The sources disagree about the factor: 0.1 in ovms_mg (used here; it works with raw limits of 25 and 930), 0.01 in iternio_mgzs
+param | hv_soh | battery | 22 | B061 | 2 | 0:2 | u | 0.01 | 0 | % | 1..110 | PUBLISHED_UNVERIFIED | ovms_mg,iternio_mgzs | High voltage battery state of health |
+param | hv_temp | battery | 22 | B056 | 1 | 0:1 | u | 0.5 | -40 | °C | -39..80 | PUBLISHED_UNVERIFIED | ovms_mg,iternio_mgzs | High voltage battery temperature |
+param | hv_coolant_temp | battery | 22 | B05C | 1 | 0:1 | u | 0.5 | -40 | °C | -39..80 | PUBLISHED_UNVERIFIED | ovms_mg | High voltage battery coolant temperature |
+param | cell_max | battery | 22 | B058 | 2 | 0:2 | u | 0.001 | 0 | V | 2..5 | PUBLISHED_UNVERIFIED | ovms_mg | Highest cell voltage |
+param | cell_min | battery | 22 | B059 | 2 | 0:2 | u | 0.001 | 0 | V | 2..5 | PUBLISHED_UNVERIFIED | ovms_mg | Lowest cell voltage |
+param | vehicle_speed | vehicle_control | 22 | BA00 | 2 | 0:2 | u | 0.01 | -200 | km/h | -50..250 | PUBLISHED_UNVERIFIED | ovms_mg,iternio_mgzs | Vehicle speed |
+param | motor_rpm | vehicle_control | 22 | B402 | 2 | 0:2 | u | 1 | -32767 | rpm | -16000..16000 | PUBLISHED_UNVERIFIED | ovms_mg | Drive motor speed |
+param | motor_torque | vehicle_control | 22 | B401 | 2 | 0:2 | u | 1 | -32767 | Nm | -500..500 | PUBLISHED_UNVERIFIED | ovms_mg | Drive motor torque | Unit taken from the metric of the source
+param | motor_temp | vehicle_control | 22 | B405 | 1 | 0:1 | u | 1 | -40 | °C | -39..200 | PUBLISHED_UNVERIFIED | ovms_mg | Drive motor temperature |
+param | motor_coolant_temp | vehicle_control | 22 | B309 | 1 | 0:1 | u | 1 | -40 | °C | -39..150 | PUBLISHED_UNVERIFIED | ovms_mg | Drive coolant temperature |

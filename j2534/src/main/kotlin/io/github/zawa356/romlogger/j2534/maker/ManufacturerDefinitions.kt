@@ -40,6 +40,11 @@ data class ManufacturerEcu(
     /** Most identifiers per 0x22 request; 1 unless a source says that several are safe. */
     val maxIdentifiers: Int,
     val note: String,
+    /**
+     * Extended addressing (BMW): all requests share one id and carry this unit address as first data
+     * byte; the unit answers on its own id with the tester address first. Null = the id says it all.
+     */
+    val target: Int? = null,
 ) {
     val extended: Boolean get() = requestId > 0x7FF
 
@@ -210,16 +215,19 @@ object ManufacturerDefinitionParser {
         }
 
         private fun ecu(b: Builder, f: List<String>) {
-            val req = hex(f[2], "request id") ?: return
+            // "6F1/07": extended addressing, id / address of the unit.
+            val req = hex(f[2].substringBefore('/'), "request id") ?: return
+            val target = if ('/' in f[2]) hex(f[2].substringAfter('/'), "unit address") ?: return else null
             val resp = hex(f[3], "response id") ?: return
             val max = f[4].toIntOrNull()
             if (!NAME.matches(f[1])) err("ecu name '${f[1]}' must match ${NAME.pattern}")
             if (max == null || max !in 1..ManufacturerReadOnlyPolicy.MAX_IDENTIFIERS) {
                 return err("identifiers per request '${f[4]}' outside 1..${ManufacturerReadOnlyPolicy.MAX_IDENTIFIERS}")
             }
-            ManufacturerReadOnlyPolicy.addressRefusal(req, resp)?.let { return err(it) }
-            if (b.ecus.values.any { it.requestId == req }) err("two ecus use request id ${f[2]}")
-            if (b.ecus.put(f[1], ManufacturerEcu(f[1], req, resp, max, f[5])) != null) err("duplicate ecu '${f[1]}'")
+            ManufacturerReadOnlyPolicy.addressRefusal(req, resp, target)?.let { return err(it) }
+            if (target != null && max > ManufacturerReadOnlyPolicy.MAX_IDENTIFIERS_EXTENDED) return err("extended addressing leaves room for ${ManufacturerReadOnlyPolicy.MAX_IDENTIFIERS_EXTENDED} identifiers")
+            if (b.ecus.values.any { it.requestId == req && it.target == target }) err("two ecus use request id ${f[2]}")
+            if (b.ecus.put(f[1], ManufacturerEcu(f[1], req, resp, max, f[5], target)) != null) err("duplicate ecu '${f[1]}'")
         }
 
         /** param | name | ecu | service | identifier | record length | field | u/s | scale | offset | unit | range | confidence | sources | label | note */
@@ -334,18 +342,19 @@ object ManufacturerDefinitionParser {
 
     /**
      * `ParameterDefinition.address` of a record: request id, service and identifier in one
-     * number (`request << 24 | service << 16 | identifier`), so that equal identifiers of
+     * number (`unit << 56 | request << 24 | service << 16 | identifier`), so that equal identifiers of
      * different control units stay different addresses.
      */
     fun address(record: RecordRef): Long =
-        (record.ecu.requestId.toLong() shl 24) or (record.service.sid.toLong() shl 16) or record.identifier.toLong()
+        ((record.ecu.target ?: 0).toLong() shl 56) or (record.ecu.requestId.toLong() shl 24) or (record.service.sid.toLong() shl 16) or record.identifier.toLong()
 }
 
 /** The definition files shipped with this module. */
 object ManufacturerCatalog {
     /** One file per maker group. A resource directory cannot be listed from a jar, hence the index. */
     val FILES: List<String> = listOf(
-        "byd", "chrysler", "ford", "gm", "honda", "hyundai_kia", "isuzu", "jaguar", "mazda", "mercedes", "mg", "mitsubishi", "nissan", "renault", "subaru", "toyota", "vag",
+        "aiways", "bmw", "byd", "chrysler", "fiat", "ford", "gm", "honda", "hyundai_kia", "isuzu", "jaguar", "maxus", "mazda", "mercedes", "mg",
+        "mitsubishi", "nissan", "renault", "smart", "subaru", "toyota", "vag",
     )
 
     const val RESOURCE_DIRECTORY = "/manufacturer-definitions"
