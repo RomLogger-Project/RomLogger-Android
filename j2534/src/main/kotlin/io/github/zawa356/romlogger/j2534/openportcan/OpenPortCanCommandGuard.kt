@@ -7,6 +7,7 @@ import io.github.zawa356.romlogger.j2534.api.J2534Protocol
 import io.github.zawa356.romlogger.j2534.api.J2534TxFlags
 import io.github.zawa356.romlogger.j2534.api.PassThruMsg
 import io.github.zawa356.romlogger.j2534.api.TransmitPolicy
+import io.github.zawa356.romlogger.j2534.maker.ManufacturerReadOnlyPolicy
 import io.github.zawa356.romlogger.j2534.obd.Obd2ReadOnlyPolicy
 
 /**
@@ -56,7 +57,8 @@ enum class OpenPortCanDialect(
  *
  * A FLOW_CONTROL filter makes the adapter itself send flow-control frames, without passing a
  * transmit policy. It is therefore limited to one exact OBD-II response id and the matching
- * physical request id (0x7E8+n / 0x7E0+n, or 0x18DAF1xx / 0x18DAxxF1).
+ * physical request id (0x7E8+n / 0x7E0+n, or 0x18DAF1xx / 0x18DAxxF1), or to an id pair of the
+ * manufacturer definition the owner chose.
  *
  * `att` is refused outright unless [allowTransmit]. When allowed, the payload must pass
  * [policy] **and** a fixed floor that no policy can lift ([FORBIDDEN_SERVICES]; on raw CAN also
@@ -66,7 +68,15 @@ class OpenPortCanCommandGuard @JvmOverloads constructor(
     private val dialect: OpenPortCanDialect = OpenPortCanDialect.NUMBERED,
     val allowTransmit: Boolean = false,
     private val policy: TransmitPolicy = Obd2ReadOnlyPolicy(),
+    /** Vehicle connected: ISO15765 at 500 kbit/s with 11-bit ids only, no raw CAN channel. */
+    vehicle: Boolean = false,
+    /** (request id, response id) of a chosen manufacturer definition that may get a flow control filter besides the OBD-II pairs. */
+    private val makerPairs: Set<Pair<Int, Int>> = emptySet(),
 ) {
+    init {
+        makerPairs.forEach { (tx, rx) -> require(ManufacturerReadOnlyPolicy.addressRefusal(tx, rx) == null) { "not a diagnostic id pair" } }
+    }
+
     sealed interface Verdict {
         /** [verb] names the command without its arguments, e.g. "ato6". */
         data class Allowed(val verb: String) : Verdict
@@ -74,11 +84,14 @@ class OpenPortCanCommandGuard @JvmOverloads constructor(
     }
 
     private val seq = if (dialect.numbersCommands) " ([1-9]\\d{2,4})" else "()"
-    private val plain = Regex("^(?:atr 16|ata|ato[56] (?:0|256) (?:500000|250000) 0|atc[56]|atk[56] (?:0|[1-9]\\d{0,8})|atg6 (?:$SETTING_IDS))$seq$")
+    private val ch = if (vehicle) "6" else "[56]"
+    private val connect = if (vehicle) "ato6 0 500000 0" else "ato[56] (?:0|256) (?:500000|250000) 0"
+    private val flags = if (vehicle) "0|64" else "0|64|256|320"
+    private val plain = Regex("^(?:atr 16|ata|$connect|atc$ch|atk$ch (?:0|[1-9]\\d{0,8})|atg6 (?:$SETTING_IDS))$seq$")
     private val setting = Regex("^ats6 ($SETTING_IDS) (0|[1-9]\\d{0,4})$")
-    private val canFilter = Regex("^atf5 [${J2534Filter.PASS_FILTER}${J2534Filter.BLOCK_FILTER}] (?:0|256) 4$seq$")
-    private val flowFilter = Regex("^atf6 ${J2534Filter.FLOW_CONTROL_FILTER} (0|64|256|320) 4$seq$")
-    private val transmit = Regex("^att([56]) ([1-9]\\d{0,3}) (0|64|256|320)" + (if (dialect.transmitBudget) " ([1-9]\\d{0,6})" else "()") + "$seq$")
+    private val canFilter = Regex("^atf${if (vehicle) "(?!)" else "5"} [${J2534Filter.PASS_FILTER}${J2534Filter.BLOCK_FILTER}] (?:0|256) 4$seq$")
+    private val flowFilter = Regex("^atf6 ${J2534Filter.FLOW_CONTROL_FILTER} ($flags) 4$seq$")
+    private val transmit = Regex("^att($ch) ([1-9]\\d{0,3}) ($flags)" + (if (dialect.transmitBudget) " ([1-9]\\d{0,6})" else "()") + "$seq$")
 
     fun check(write: ByteArray): Verdict {
         if (write.contentEquals(RESYNC)) return Verdict.Allowed("resync")
@@ -145,7 +158,9 @@ class OpenPortCanCommandGuard @JvmOverloads constructor(
         val pattern = id(p, 4)
         val fc = id(p, 8)
         val allIdBits = if (ext) 0x1FFFFFFF else 0x7FF
-        if (id(p, 0) and allIdBits != allIdBits || !Obd2ReadOnlyPolicy.isPhysical(fc, ext)) return false
+        if (id(p, 0) and allIdBits != allIdBits) return false
+        if (fc to pattern in makerPairs && (fc > 0x7FF) == ext) return true
+        if (!Obd2ReadOnlyPolicy.isPhysical(fc, ext)) return false
         return pattern == if (ext) 0x18DAF100 or ((fc ushr 8) and 0xFF) else fc + 8
     }
 

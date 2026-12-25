@@ -1,7 +1,6 @@
 package io.github.zawa356.romlogger.j2534.kline
 
 import io.github.zawa356.romlogger.core.util.Clock
-import io.github.zawa356.romlogger.core.vehicle.adapter.SsmRequestAllowlist
 import io.github.zawa356.romlogger.j2534.api.BackendChannel
 import io.github.zawa356.romlogger.j2534.api.J2534Backend
 import io.github.zawa356.romlogger.j2534.api.J2534Config
@@ -31,7 +30,7 @@ import io.github.zawa356.romlogger.j2534.device.TransmitPolicyProvider
  * matter too (P4_MIN=0 alone: 63.7 ms; with P1_MAX=1 and P3_MIN=1: 34.1 ms for 16 bytes);
  * that part is NOT reproduced here.
  *
- * Transmit policy defaults to the product [SsmRequestAllowlist]; [permissive] exists only
+ * Transmit policy defaults to [SsmSingleReadAllowlist]; [permissive] exists only
  * to push malformed requests into the virtual ECU in tests.
  */
 class VirtualKLineBackend @JvmOverloads constructor(
@@ -109,7 +108,7 @@ class VirtualKLineBackend @JvmOverloads constructor(
     override fun transmitPolicy(protocolId: Int): TransmitPolicy = when {
         protocolId != J2534Protocol.ISO9141 -> TransmitPolicies.DENY_ALL
         permissive -> TransmitPolicies.PERMISSIVE_VIRTUAL_ONLY
-        else -> TransmitPolicy { SsmRequestAllowlist.check(it.data) }
+        else -> TransmitPolicy { SsmSingleReadAllowlist.check(it.data) }
     }
 
     override fun connect(protocolId: Int, flags: Int, baudRate: Int): BackendChannel {

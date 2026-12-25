@@ -4,8 +4,13 @@ import io.github.zawa356.romlogger.core.definitions.ParameterCatalog
 import io.github.zawa356.romlogger.core.util.Clock
 import io.github.zawa356.romlogger.core.vehicle.openport.UsbBulkIo
 import io.github.zawa356.romlogger.core.vehicle.openport.VehicleOpenAuthorization
+import io.github.zawa356.romlogger.j2534.elm327.Elm327Config
+import io.github.zawa356.romlogger.j2534.elm327.Elm327Exception
+import io.github.zawa356.romlogger.j2534.elm327.Elm327Session
+import io.github.zawa356.romlogger.j2534.maker.ManufacturerCatalog
 import io.github.zawa356.romlogger.j2534.measure.DefinitionConfidence
 import io.github.zawa356.romlogger.j2534.stream.ByteStreamLink
+import java.io.IOException
 
 /**
  * What the app uses to record over an adapter other than OpenPort/SSM (rc.7): generic OBD-II
@@ -37,7 +42,18 @@ interface ObdCatalog {
     val makerSetId: String?
 }
 
-/** One open link to the vehicle. [read] blocks; one result per id, in order, never an older value. */
+/**
+ * One open link to the vehicle. [read] blocks; one result per id, in order, never an older value.
+ *
+ * Reading slow items less often is the caller's choice of ids per call ([ObdReadSchedule]). As in
+ * SsmEcuSource, an item that was not asked for in a turn is neither a value nor missing, it is left
+ * out of that observation; missing means that reading it was wanted and failed.
+ *
+ * [alive] is about the link, not the ECU: with the ignition off every value is missing and the
+ * session stays alive. The caller counts such reads (SsmEcuSource: maxConsecutiveFailedCycles).
+ *
+ * [read] and the other members are for one thread, [close] for any; it ends a blocked [read].
+ */
 interface ObdSession : AutoCloseable {
     /** Adapter/protocol facts for the UI, no identifiers of adapter or vehicle. */
     val info: String
@@ -59,20 +75,53 @@ fun interface ObdSessionFactory {
 }
 
 object ObdProduct {
-    fun makerSets(): List<MakerSet> = TODO()
+    private val sets by lazy { ManufacturerCatalog.loadAll() }
+
+    fun makerSets(): List<MakerSet> = sets.map { d ->
+        val predicted = d.parameters.count { it.definition.confidence == DefinitionConfidence.PREDICTED }
+        MakerSet(d.id, d.make, d.scope, d.parameters.size - predicted, predicted)
+    }
 
     /** Throws IllegalArgumentException for an unknown [makerSetId]. */
-    fun catalog(makerSetId: String?): ObdCatalog = TODO()
+    fun catalog(makerSetId: String?): ObdCatalog = definedCatalog(makerSetId)
+
+    private fun definedCatalog(makerSetId: String?) = DefinedObdCatalog(
+        makerSetId?.let { id -> requireNotNull(sets.firstOrNull { it.id == id }) { "unknown manufacturer set" } },
+    )
+
+    private fun ObdCatalog.defined() = this as? DefinedObdCatalog ?: definedCatalog(makerSetId)
 
     /** [openLink] opens the Bluetooth link and is called once per session; [authorization] stops all sending once revoked. */
-    fun elm327(catalog: ObdCatalog, authorization: VehicleOpenAuthorization, openLink: () -> ByteStreamLink): ObdSessionFactory = TODO()
+    fun elm327(catalog: ObdCatalog, authorization: VehicleOpenAuthorization, openLink: () -> ByteStreamLink): ObdSessionFactory =
+        elm327(catalog.defined(), authorization, synthetic = false, openLink = openLink)
 
-    /** OpenPort 2.0, CAN, vehicle connected: pin 16 inside the vehicle window before opening and before every request. */
-    fun openPortCan(catalog: ObdCatalog, authorization: VehicleOpenAuthorization, clock: Clock, openUsb: () -> UsbBulkIo): ObdSessionFactory = TODO()
+    internal fun elm327(
+        catalog: DefinedObdCatalog,
+        authorization: VehicleOpenAuthorization,
+        synthetic: Boolean,
+        config: Elm327Config = Elm327Config(),
+        openLink: () -> ByteStreamLink,
+    ) = ObdSessionFactory { Elm327ObdSession.open(catalog, authorization, synthetic, config, openLink) }
+
+    /**
+     * OpenPort 2.0, CAN, vehicle connected: pin 16 inside the vehicle window before opening and before every request.
+     *
+     * Revoking [authorization] stops even the commands that close the channel, and the adapter then
+     * stays on the bus until it is opened again or loses power. So close the session first, then revoke.
+     */
+    fun openPortCan(catalog: ObdCatalog, authorization: VehicleOpenAuthorization, clock: Clock, openUsb: () -> UsbBulkIo): ObdSessionFactory =
+        catalog.defined().let { c -> ObdSessionFactory { OpenPortObdSession.open(c, authorization, clock, openUsb) } }
 
     /** In-process ELM327 with a made-up car, for debug mode and tests; values are SYNTHETIC. */
-    fun synthetic(catalog: ObdCatalog): ObdSessionFactory = TODO()
+    fun synthetic(catalog: ObdCatalog): ObdSessionFactory = catalog.defined().let { c ->
+        val always = object : VehicleOpenAuthorization { override val isRevoked = false }
+        elm327(c, always, synthetic = true) { SyntheticObdCar.link(c.maker) }
+    }
 
     /** Identifies an ELM327 adapter (`ATZ`/`ATI`), nothing sent to the vehicle. Returns its version text; closes [link]. */
-    fun identifyElm327(link: ByteStreamLink): String = TODO()
+    fun identifyElm327(link: ByteStreamLink): String = try {
+        displayText(Elm327Session(link).identify())
+    } catch (e: Elm327Exception) {
+        throw IOException("ELM327 ${e.error.name}: ${e.message}")
+    }
 }

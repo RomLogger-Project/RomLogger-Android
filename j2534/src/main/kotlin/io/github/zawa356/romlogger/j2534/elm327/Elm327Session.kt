@@ -192,6 +192,33 @@ class Elm327Session @JvmOverloads constructor(
         }
     }
 
+    /**
+     * Instead of [start]: restarts the adapter chip and returns its version text. Writes `ATZ` and
+     * `ATI` only, besides the characters that interrupt or cancel what an earlier user left in the
+     * adapter's input; nothing reaches the vehicle. The link is closed in any case.
+     */
+    @Throws(Elm327Exception::class)
+    fun identify(): String {
+        check(state == State.NEW) { "the session is in use" }
+        state = State.STARTING
+        try {
+            interrupt()
+            if (!(1..2).any { restart() }) throw Down(Elm327Error.NO_PROMPT, "no prompt after reset; not an ELM327-like adapter?")
+            drain(config.quietMs)
+            return (1..2).firstNotNullOfOrNull {
+                plain("ATI", config.commandTimeoutMs)?.let { t -> Elm327ReplyParser.lines(t, "ATI").lastOrNull() }?.takeIf { l -> l != "?" }
+            } ?: throw Down(Elm327Error.NO_PROMPT, "the adapter does not identify itself")
+        } catch (e: Down) {
+            fail(e.error)
+            throw Elm327Exception(e.error, e.message ?: "identification failed")
+        } catch (e: IOException) {
+            fail(Elm327Error.LINK_LOST)
+            throw Elm327Exception(Elm327Error.LINK_LOST, "link lost while identifying")
+        } finally {
+            close()
+        }
+    }
+
     private fun doStart(): Elm327Info {
         interrupt()
         // The first line may be spoiled by what an earlier user left in the adapter's input.

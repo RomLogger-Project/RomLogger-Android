@@ -24,7 +24,8 @@ import java.util.concurrent.CopyOnWriteArrayList
  *
  * **Research candidate — it has never talked to an adapter.** It is built on a
  * [FakeOpenPortCanAdapter] ([overFake]) or on the byte-level [OpenPortUsbCanWire] ([overUsb]),
- * which opens channels only while no vehicle is connected and brings its own write guard. The
+ * which brings its own write guard and opens channels only while no vehicle is connected, or in
+ * its vehicle mode ([overVehicle], used by the product) only inside the voltage window. The
  * constructor that takes any wire is private, and nothing here refers to the product's
  * `OpenPortSession`.
  *
@@ -49,6 +50,7 @@ class OpenPortCanBackendCandidate private constructor(
     private val wire: OpenPortCanWire,
     private val options: Options,
     override val name: String,
+    private val policy: TransmitPolicy = Obd2ReadOnlyPolicy(),
 ) : J2534Backend, TransmitPolicyProvider {
 
     data class Options(
@@ -58,7 +60,6 @@ class OpenPortCanBackendCandidate private constructor(
         val defaultTransmitBudgetMs: Int = 1_000,
     )
 
-    private val policy: TransmitPolicy = Obd2ReadOnlyPolicy()
     private val channels = CopyOnWriteArrayList<WireChannel>()
     private var identification = ""
 
@@ -252,6 +253,13 @@ class OpenPortCanBackendCandidate private constructor(
     }
 
     companion object {
+        /** Product path: [wire] in vehicle mode; [policy] must be the one the wire was given. */
+        @JvmSynthetic
+        internal fun overVehicle(wire: OpenPortUsbCanWire, policy: TransmitPolicy): OpenPortCanBackendCandidate {
+            require(wire.mode == OpenPortUsbCanWire.Mode.VEHICLE_READ_ONLY) { "not a vehicle wire" }
+            return OpenPortCanBackendCandidate(wire, Options(supportedBitRates = setOf(OpenPortUsbCanWire.VEHICLE_BIT_RATE)), "openport-can(vehicle)", policy)
+        }
+
         private const val MAX_ISOTP_PAYLOAD = 4095
         private const val MAX_DRAIN_RECORDS = 4096
 

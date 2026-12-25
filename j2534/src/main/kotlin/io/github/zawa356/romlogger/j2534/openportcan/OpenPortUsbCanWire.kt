@@ -1,10 +1,12 @@
 package io.github.zawa356.romlogger.j2534.openportcan
 
 import io.github.zawa356.romlogger.core.util.Clock
+import io.github.zawa356.romlogger.core.vehicle.field.FieldVehicleLimits
 import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortCloseAck
 import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortSession
 import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortTimeouts
 import io.github.zawa356.romlogger.core.vehicle.openport.UsbBulkIo
+import io.github.zawa356.romlogger.core.vehicle.openport.VehicleOpenAuthorization
 import io.github.zawa356.romlogger.j2534.api.J2534Exception
 import io.github.zawa356.romlogger.j2534.api.J2534Protocol
 import io.github.zawa356.romlogger.j2534.api.J2534Status as S
@@ -26,11 +28,17 @@ import kotlin.concurrent.withLock
  *   zero bytes written.
  * - [Mode.NO_TRANSMIT] (the default) has no way to send a message. A CAN controller on a live
  *   bus still acknowledges frames, so this is not a listen-only mode.
- * - Adapter only, in both modes: pin 16 is read right before **every** channel open and **every**
+ * - Adapter only, in these two modes: pin 16 is read right before **every** channel open and **every**
  *   transmit (no interval: a reading is one short command). Above
  *   [OpenPortSession.VEHICLE_ABSENT_MAX_MV], or unreadable, nothing is sent and all channels are
- *   closed; so is any other reading above the limit. A vehicle mode needs the owner's approval
- *   and does not exist.
+ *   closed; so is any other reading above the limit.
+ * - [Mode.VEHICLE_READ_ONLY] is for a connected vehicle and needs a [VehicleOpenAuthorization].
+ *   The adapter firmware must be an accepted one, and pin 16 must read inside the window of
+ *   [FieldVehicleLimits] at the same moments; otherwise nothing is sent, the channels are closed
+ *   and [vehicleRefusal] says why. Only ISO15765 at 500 kbit/s with 11-bit ids can be opened: the
+ *   adapter does not check the bit rate, and a wrong one can hang it (D7), so none is tried.
+ *   Once the authorization is revoked not a single byte is written, the cleanup of [close]
+ *   included: close first and revoke afterwards to leave the adapter off the bus.
  * - Not covered: a vehicle plugged in while the host only listens is noticed at the next reading.
  *   Until then the adapter acknowledges frames, and with a flow control filter it answers a first
  *   frame from that ECU id by itself. Such a frame normally follows only our own request.
@@ -52,7 +60,15 @@ class OpenPortUsbCanWire @JvmOverloads constructor(
     policy: TransmitPolicy = Obd2ReadOnlyPolicy(),
     val dialect: OpenPortCanDialect = OpenPortCanDialect.NUMBERED,
     private val timeouts: OpenPortTimeouts = OpenPortTimeouts(),
+    private val authorization: VehicleOpenAuthorization? = null,
+    /** (request id, response id) pairs of the chosen manufacturer definition, see [OpenPortCanCommandGuard]. */
+    makerPairs: Set<Pair<Int, Int>> = emptySet(),
 ) : OpenPortCanWire {
+    private val vehicle = mode == Mode.VEHICLE_READ_ONLY
+
+    init {
+        require(vehicle == (authorization != null)) { "the vehicle mode, and only it, takes an authorization" }
+    }
 
     enum class Mode {
         /** No message can be sent: `att` is refused at byte level. For the adapter-only check. */
@@ -60,6 +76,17 @@ class OpenPortUsbCanWire @JvmOverloads constructor(
 
         /** Messages that pass the policy and the guard's fixed floor may be sent. */
         READ_ONLY_REQUESTS,
+
+        /** As [READ_ONLY_REQUESTS], with a vehicle connected; see the class description. */
+        VEHICLE_READ_ONLY,
+    }
+
+    /** Why the vehicle mode stopped. Only [VOLTAGE_LOW] (cranking) is worth another try. */
+    enum class VehicleRefusal(val text: String) {
+        VOLTAGE_LOW("pin 16 below the vehicle window"),
+        VOLTAGE_HIGH("pin 16 above the vehicle window"),
+        VOLTAGE_UNREADABLE("pin 16 voltage unreadable"),
+        FIRMWARE("adapter firmware not accepted"),
     }
 
     /** Counters of the current or last session; no message content. */
@@ -96,8 +123,8 @@ class OpenPortUsbCanWire @JvmOverloads constructor(
         val queue = ArrayDeque<OpenPortCanRecord>()
     }
 
-    private val guard = OpenPortCanCommandGuard(dialect, mode == Mode.READ_ONLY_REQUESTS, policy)
-    
+    private val guard = OpenPortCanCommandGuard(dialect, mode != Mode.NO_TRANSMIT, policy, vehicle, makerPairs)
+
     /** Fair: a poll that takes it again for its next slice queues behind whoever is waiting. */
     private val lock = ReentrantLock(true)
     private val inBuf = ByteArray(4096)
@@ -125,6 +152,11 @@ class OpenPortUsbCanWire @JvmOverloads constructor(
     /** A pin 16 reading of this session was above the adapter-only limit. */
     @Volatile
     var vehicleSuspected = false
+        private set
+
+    /** Vehicle mode: why this session stopped, or null. */
+    @Volatile
+    var vehicleRefusal: VehicleRefusal? = null
         private set
 
     /**
@@ -160,10 +192,12 @@ class OpenPortUsbCanWire @JvmOverloads constructor(
             throw J2534Exception(S.ERR_DEVICE_NOT_CONNECTED, "USB open failed: ${e.javaClass.simpleName}: ${e.message}")
         }
         resetSession()
-        io = OpenPortCanGuardIo(pipe, guard)
+        // Below the guard: the authorization is the last thing looked at before the pipe.
+        io = OpenPortCanGuardIo(if (authorization == null) pipe else RevocableBulkIo(pipe, authorization), guard)
         try {
             write(RESYNC)
             val firmware = execute(Command("ati", 'i', values = null, numbered = false, waitMs = timeouts.identifyMs)).joinToString(" ")
+            if (vehicle && !FieldVehicleLimits.isAcceptedFirmware(firmware)) throw refuse(VehicleRefusal.FIRMWARE)
             readPin16()
             execute(CLOSE_ALL)
             firmware
@@ -182,6 +216,7 @@ class OpenPortUsbCanWire @JvmOverloads constructor(
         outOfSync = false
         numbersReplies = false
         vehicleSuspected = false
+        vehicleRefusal = null
         strayReplies = 0
         staleReplies = 0
         foreignRecords = 0
@@ -227,7 +262,10 @@ class OpenPortUsbCanWire @JvmOverloads constructor(
             throw J2534Exception(S.ERR_INVALID_PROTOCOL_ID, "${J2534Protocol.name(protocolId)}: CAN and ISO15765 only")
         }
         if (baudRate !in BIT_RATES) throw J2534Exception(S.ERR_INVALID_BAUDRATE, "$baudRate not in $BIT_RATES")
-        requireNoVehicle()
+        if (vehicle && (protocolId != J2534Protocol.ISO15765 || flags != 0 || baudRate != VEHICLE_BIT_RATE)) {
+            throw J2534Exception(S.ERR_NOT_SUPPORTED, "vehicle mode: ISO15765 at $VEHICLE_BIT_RATE bit/s with 11-bit ids only")
+        }
+        requireVoltage()
         execute(Command("ato$protocolId $flags $baudRate 0", 'o'))
         channels.getOrPut(protocolId) { Channel(protocolId) }
         Unit
@@ -267,7 +305,7 @@ class OpenPortUsbCanWire @JvmOverloads constructor(
         val wait = (if (dialect.transmitBudget) budget else maxOf(budget, ADAPTER_BUDGET_MS)) + timeouts.transmitGraceMs
         val command = Command(line, 'o', payload = data.copyOf(), waitMs = wait)
         requirePermitted(encode(command, OpenPortCanCommandGuard.FIRST_SEQ)) // a forbidden message costs no command at all
-        requireNoVehicle()
+        requireVoltage()
         execute(command, beforeWrite = { ch.assembler.abandonPartials() })
         Unit
     }
@@ -318,15 +356,24 @@ class OpenPortUsbCanWire @JvmOverloads constructor(
      */
     private fun readPin16(): Int? {
         val mv = request(Command("atr 16", 'r', listOf("16"), 1)).values?.first()?.toIntOrNull()?.takeIf { it in 0..MAX_PLAUSIBLE_MV }
-        if (mv != null && mv > OpenPortSession.VEHICLE_ABSENT_MAX_MV) {
-            vehicleSuspected = true
+        if (mv != null && if (vehicle) !FieldVehicleLimits.isVehicleVoltage(mv) else mv > OpenPortSession.VEHICLE_ABSENT_MAX_MV) {
+            if (!vehicle) vehicleSuspected = true
             closeChannelsForSafety()
         }
         return mv
     }
 
-    /** Passes only when pin 16 reads low right now; otherwise all channels are closed and it throws. */
-    private fun requireNoVehicle() {
+    /** Records why the vehicle mode stops; the exception is for the operation at hand. */
+    private fun refuse(why: VehicleRefusal): J2534Exception {
+        vehicleRefusal = why
+        return J2534Exception(S.ERR_FAILED, "${why.text}; not sent")
+    }
+
+    /**
+     * Passes only when pin 16 reads right now what [mode] demands: low without a vehicle, inside
+     * the vehicle window with one. Otherwise all channels are closed and it throws.
+     */
+    private fun requireVoltage() {
         requireLink() // already stopped: only [close] may still send
         val mv = try {
             readPin16()
@@ -336,7 +383,13 @@ class OpenPortUsbCanWire @JvmOverloads constructor(
         }
         if (mv == null) {
             closeChannelsForSafety()
+            if (vehicle) throw refuse(VehicleRefusal.VOLTAGE_UNREADABLE)
             throw J2534Exception(S.ERR_FAILED, "pin 16 voltage unreadable; not sent, channels closed (adapter only)")
+        }
+        if (vehicle) {
+            if (mv < FieldVehicleLimits.MIN_VEHICLE_MV) throw refuse(VehicleRefusal.VOLTAGE_LOW)
+            if (!FieldVehicleLimits.isVehicleVoltage(mv)) throw refuse(VehicleRefusal.VOLTAGE_HIGH)
+            return
         }
         if (mv > OpenPortSession.VEHICLE_ABSENT_MAX_MV) {
             throw J2534Exception(S.ERR_FAILED, "pin 16 reads $mv mV: a vehicle may be connected; not sent, channels closed (adapter only)")
@@ -529,6 +582,9 @@ class OpenPortUsbCanWire @JvmOverloads constructor(
         /** The adapter does not check the bit rate; a wrong one disturbs the bus (D7). */
         @JvmField
         val BIT_RATES: Set<Int> = setOf(500_000, 250_000)
+
+        /** The only one the vehicle mode opens. */
+        const val VEHICLE_BIT_RATE = 500_000
         private const val ID_BYTES = 4
         private const val ADAPTER_BUDGET_MS = 1_000
         private const val MAX_PLAUSIBLE_MV = 60_000
@@ -537,4 +593,11 @@ class OpenPortUsbCanWire @JvmOverloads constructor(
         private val RESYNC = "\r\n\r\n".toByteArray(Charsets.US_ASCII)
         private val CLOSE_ALL = Command("ata", 'o')
     }
+}
+
+/** Behaves like an unplugged adapter from the moment [authorization] is revoked: no byte out, none in. */
+private class RevocableBulkIo(private val inner: UsbBulkIo, private val authorization: VehicleOpenAuthorization) : UsbBulkIo {
+    override fun bulkOut(bytes: ByteArray, timeoutMs: Int): Int = if (authorization.isRevoked) -1 else inner.bulkOut(bytes, timeoutMs)
+    override fun bulkIn(buffer: ByteArray, timeoutMs: Int): Int = if (authorization.isRevoked) -1 else inner.bulkIn(buffer, timeoutMs)
+    override fun close() = inner.close()
 }

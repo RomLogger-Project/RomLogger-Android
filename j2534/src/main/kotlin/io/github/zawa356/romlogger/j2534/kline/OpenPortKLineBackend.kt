@@ -5,7 +5,6 @@ import io.github.zawa356.romlogger.core.vehicle.AdapterSetting
 import io.github.zawa356.romlogger.core.vehicle.AdapterSettingResult
 import io.github.zawa356.romlogger.core.vehicle.EcuLinkFacts
 import io.github.zawa356.romlogger.core.vehicle.VehicleTransport
-import io.github.zawa356.romlogger.core.vehicle.adapter.SsmRequestAllowlist
 import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortCloseReport
 import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortDiagnostics
 import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortException
@@ -37,8 +36,8 @@ fun interface UsbBulkIoFactory {
  *
  * - Only ISO9141 at 4800 bps 8N1 with ISO9141_NO_CHECKSUM (the product always opens
  *   `ato3` with NO_CHECKSUM; the product decides the adapter flags). Any other protocol/baud/flags is refused.
- * - Transmit policy is the product [SsmRequestAllowlist] (0xBF init, 0xA8 single read),
- *   always; [OpenPortSession] checks it a second time. There is no way to relax it.
+ * - Transmit policy is [SsmSingleReadAllowlist] (0xBF init, 0xA8 single read, engine ECU only),
+ *   always; [OpenPortSession] applies the wider product rule on top. There is no way to relax it.
  * - The product adapter-only guard stays: the K-line channel is refused when pin 16 reads
  *   more than [OpenPortSession.VEHICLE_ABSENT_MAX_MV] mV (surfaced as ERR_FAILED text).
  * - READ_VBATT returns the pin 16 value from identify (the product exposes no separate
@@ -196,7 +195,7 @@ class OpenPortKLineBackend @JvmOverloads constructor(
                 throw failure(S.ERR_NOT_SUPPORTED, "WAIT_P3_MIN_ONLY cannot be honoured by the OpenPort product transport")
             }
             // Defence in depth: the device already applied the same policy.
-            SsmRequestAllowlist.check(msg.data)?.let { throw J2534Exception(S.ERR_INVALID_MSG, it) }
+            SsmSingleReadAllowlist.check(msg.data)?.let { throw J2534Exception(S.ERR_INVALID_MSG, it) }
             try {
                 transport.write(msg.data, timeoutMs)
             } catch (e: IOException) {
@@ -316,6 +315,6 @@ class OpenPortKLineBackend @JvmOverloads constructor(
         const val CLEAR_MAX_MS = 500
         private const val CLEAR_DRAIN_SLICE_MS = 10
         private const val CLEAR_MAX_READS = 1000
-        private val SSM_READ_ONLY = TransmitPolicy { SsmRequestAllowlist.check(it.data) }
+        private val SSM_READ_ONLY = TransmitPolicy { SsmSingleReadAllowlist.check(it.data) }
     }
 }

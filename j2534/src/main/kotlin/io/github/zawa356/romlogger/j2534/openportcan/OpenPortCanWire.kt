@@ -20,7 +20,7 @@ import io.github.zawa356.romlogger.j2534.api.J2534Exception
  *   parts that the host concatenates.
  *
  * Implementations: [FakeOpenPortCanAdapter] (synthetic) and [OpenPortUsbCanWire] (USB byte form,
- * adapter only; it refuses to open a channel while a vehicle seems connected).
+ * by default adapter only: it refuses to open a channel while a vehicle seems connected).
  *
  * Every method throws [J2534Exception] carrying the J2534 status the adapter (or the
  * transport) reported, e.g. ERR_DEVICE_NOT_CONNECTED once the adapter is gone.

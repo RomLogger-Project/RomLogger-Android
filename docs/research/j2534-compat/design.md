@@ -106,3 +106,13 @@ rc.1 の実車確認で、製品アプリは init に成功しながら値を 1 
 - 対応済み（2026-12-22、main `51a9a81`＝PR #83 を取り込み後）: OpenPort backend は P1_MAX=1 / P3_MIN=1 / P4_MIN=0 の要求を、製品 transport が開設時に送りアダプターが受理した場合だけ成功にする。別の値は ERR_INVALID_IOCTL_VALUE、アダプターが拒否・無応答だった設定は ERR_FAILED。backend 自身は `ats` を送らず、送信コマンドは製品と同じまま。§4 と `romraider-reuse.md` の「RomRaider over OpenPort は不可」の理由だった SET_CONFIG の拒否は解消したが、`clearLine()` の拒否は残り、RomRaider 実体での通しは NOT RUN。製品 `:core` はこのブランチでは main の取り込みでしか変わらない。
 - 車両接続ガード（pin16）と 0xBF / 0xA8 だけの allowlist は変えていない。
 
+## 10. 製品向けの接続口（rc.7、2026-12-25）
+
+`j2534/product/ObdProduct` が :app から見える入口。合成PASS、実機・実車は NOT RUN。
+
+- **項目 ID**: 標準 12 項目は core の ID。残りは `ecu.obd_<名前>`、メーカー定義は `ecu.mfr_<セット>_<項目>`。記録に残るので変更・再利用しない（試験で固定）。長さは 64 文字以内（core の上限。Server は 120）。IAM・ノック補正・A/F は標準 OBD に無いので常に欠測。
+- **ブースト**: 吸気管圧力（0B）−大気圧（33）。同じ呼び出しで両方読めたときだけ。
+- **遅い項目**: 順番に読む規則は `SsmReadSchedule` と同じで、`ObdReadSchedule` が 1 回ごとに読む ID を返す。順番でない項目は観測に載せない（欠測にもしない）。`ObdSession.read` は渡された ID を必ず全部扱い、前の値は返さない。
+- **欠測理由**: 新しい文字列は作らず `SsmMissingReasons` の 4 種に寄せる。未対応・方針による拒否は `not_in_ecu_definition`、否定応答は `ecu_bad_response`、リンク断・未実行は `ecu_no_response`。
+- **無応答の扱い**: 3 回続けて無応答の項目は 20 回に 1 回だけ問い合わせる。最初の要求群が全部無応答なら、その回の残りは送らない。
+- **K-Line の J2534 バックエンド**: 製品の許可リストは 0xA0・連続応答・変速機も通すようになったため、`SsmSingleReadAllowlist` で 0xBF と単発の 0xA8（エンジン ECU 宛て）だけに絞る。
