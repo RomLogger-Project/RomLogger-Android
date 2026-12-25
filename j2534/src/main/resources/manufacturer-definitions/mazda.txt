@@ -1,0 +1,28 @@
+source | mazdas247_5961484 | https://mazdas247.com/forum/goto/post?id=5961484 | forum post, single facts only
+source | obdlink_atf | https://support.obdlink.com/support/solutions/articles/43000708843 | vendor support article, single facts only
+source | racechrono_2094 | https://racechrono.com/forum/discussion/2094/setting-up-data-channels-for-nd2-miata | forum post, single facts only
+source | mazdas247_6819338 | https://mazdas247.com/forum/goto/post?id=6819338 | forum post, single facts only
+source | ovms_ipace | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_jaguaripace | MIT
+
+set | mazda_skyactiv_at | Mazda
+scope | Cars with automatic transmission: Mazda3 2014 and 2022, CX-5 2016.5, CX-9 2011-2014
+ecu | transmission | 7E1 | 7E9 | 1 | request id from mazdas247_5961484
+param | atf | transmission | 22 | 1E1C | 2 | 0:2 | s | 0.0625 | 0 | °C | -40..200 | PUBLISHED_UNVERIFIED | mazdas247_5961484,obdlink_atf | Automatic transmission fluid temperature | Two sources give raw/16, two round it to raw*0.063. A fourth post dividing by 80 is an arithmetic slip (it would read 20 °C at operating temperature).
+
+set | mazda_mx5_nd2 | Mazda
+scope | MX-5 ND2 (2019 on)
+ecu | engine | 7E0 | 7E8 | 1 | the source uses the application default
+param | accelerator | engine | 22 | 032B | 2 | 1:1 | u | 0.5 | 0 | % | 0..100 | PREDICTED | racechrono_2094 | Accelerator pedal position | Byte and scale published; request id 7E0 assumed because the source uses the default address
+
+set | mazda_cx5_tpms | Mazda
+scope | CX-5 2022 (2.5 petrol); other owners in the thread also see values
+note | Which number is which wheel is not settled in the source; it follows the wheel sensor, so it changes when wheels are swapped.
+ecu | tpms | 720 | 728 | 1 | request id from mazdas247_6819338; answer = request + 8 as for the other Mazda units
+param | tyre_1_pressure | tpms | 22 | 2A05 | 1+ | 0:1 | u | 1.373 | 0 | kPa | 1..350 | PUBLISHED_UNVERIFIED | mazdas247_6819338 | Tyre pressure, wheel 1 | Whether absolute or gauge pressure is not stated. A list for the MX-5 ND2 uses the second byte instead.
+param | tyre_2_pressure | tpms | 22 | 2A06 | 1+ | 0:1 | u | 1.373 | 0 | kPa | 1..350 | PUBLISHED_UNVERIFIED | mazdas247_6819338 | Tyre pressure, wheel 2 | as tyre_1_pressure
+param | tyre_3_pressure | tpms | 22 | 2A07 | 1+ | 0:1 | u | 1.373 | 0 | kPa | 1..350 | PUBLISHED_UNVERIFIED | mazdas247_6819338 | Tyre pressure, wheel 3 | as tyre_1_pressure
+param | tyre_4_pressure | tpms | 22 | 2A08 | 1+ | 0:1 | u | 1.373 | 0 | kPa | 1..350 | PUBLISHED_UNVERIFIED | mazdas247_6819338 | Tyre pressure, wheel 4 | as tyre_1_pressure
+param | tyre_1_temp | tpms | 22 | 2A0A | 1+ | 0:1 | u | 1 | -50 | °C | -40..120 | PUBLISHED_UNVERIFIED | mazdas247_6819338,ovms_ipace | Tyre temperature, wheel 1 | The Jaguar I-Pace uses the same identifiers and offset
+param | tyre_2_temp | tpms | 22 | 2A0B | 1+ | 0:1 | u | 1 | -50 | °C | -40..120 | PUBLISHED_UNVERIFIED | mazdas247_6819338,ovms_ipace | Tyre temperature, wheel 2 | as tyre_1_temp
+param | tyre_3_temp | tpms | 22 | 2A0C | 1+ | 0:1 | u | 1 | -50 | °C | -40..120 | PUBLISHED_UNVERIFIED | mazdas247_6819338,ovms_ipace | Tyre temperature, wheel 3 | as tyre_1_temp
+param | tyre_4_temp | tpms | 22 | 2A0D | 1+ | 0:1 | u | 1 | -50 | °C | -40..120 | PUBLISHED_UNVERIFIED | mazdas247_6819338,ovms_ipace | Tyre temperature, wheel 4 | as tyre_1_temp

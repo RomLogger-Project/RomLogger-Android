@@ -29,6 +29,7 @@ dependencyResolutionManagement {
 rootProject.name = "RomLoggerAndroid"
 
 include(":core")
+include(":j2534")
 
 // :app needs the Android SDK and Google Maven. Cloud dev containers without
 // the SDK can still build and test :core (pure Kotlin/JVM). CI always has it.
