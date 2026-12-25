@@ -257,7 +257,7 @@ J2534-1 04.04 のネイティブ ABI は「Windows の 32 bit DLL、`stdcall`、
 - **公開状態（2026-12-21 訂正、PR #52 レビュー P2-2）**: このリポジトリと実験ブランチは public なので、自作の interop／shim コード（`PassThruJ2534Adapter`、shim `J2534Impl` ほか）は**既に公開されています**。区別すべきは (A) 自作コード＝公開済み、(B) RomRaider のソース・jar＝コミット・同梱なし、(C) 結合したビルド成果物＝配布なし、の 3 点です。自作コードには LICENSE がなく、表記と公開継続の可否は所有者の決定待ちです（licenses.md §3.1、D2／D3）。
 - `PassThruJ2534Adapter` と shim `J2534Impl` は自作ですが、RomRaider の `J2534` インターフェースを実装し、RomRaider のクラスと同じ JVM でリンクして動きます。**この結合物（interop モジュールのビルド成果物）を配布するなら全体を GPL の条件で提供する必要がある、と扱うのが安全です。** shim の enum 名やメソッド名は RomRaider のクラスとの呼出し互換のために同じ名前にしており、数値は自前の定数表から取っています。
 - GPL-2.0 の条件は §2（派生物の配布）・§3（実行形式の配布とソース提供）で配布・公開に結び付いています（<https://opensource.org/license/GPL-2.0>）。ビルド成果物 (C) は配布しない運用にしており、本 PoC は opt-in、CI 非対象、`jar` に `DO-NOT-DISTRIBUTE-gpl-linked` を付けています。公開済みの自作ソース (A) がこれらの条件とどう関係するかについて、本書は法的結論を出しません（所有者判断）。
-- 製品（`:core` / `:app`）と `:j2534-compat` は interop モジュールに依存していません（依存は interop → `:j2534-compat` の一方向）。`PassThruApi` 自体は RomRaider のコードを含まない独立の API です。
+- 製品（`:core` / `:app`）と `:j2534`（旧 `:j2534-compat`）は interop モジュールに依存していません（依存は interop → `:j2534-compat` の一方向）。`PassThruApi` 自体は RomRaider のコードを含まない独立の API です。
 - ロガー定義 XML（RomRaider リポジトリの `definitions/` や別配布の logger 定義）は本 PoC では使っていません。利用条件は J-A の `licenses.md` の担当範囲です。
 - これは技術担当としての整理で、法的助言ではありません。採用判断の前に確認が必要なら、その旨を別途記録してください。
 

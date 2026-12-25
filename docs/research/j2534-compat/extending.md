@@ -1,6 +1,6 @@
 # J2534互換レイヤー：メーカー定義・標準PID・アダプターを追加する手順（J2-E）
 
-- 親 Issue: #50。作成日: 2026-12-21。対象は研究モジュール `experiments/j2534-compat`（製品 `:core` / `:app` への採用は別 Issue・オーナー判断）。
+- 親 Issue: #50。作成日: 2026-12-21。対象は当時の研究モジュール `experiments/j2534-compat`。rc.7 から `:j2534` として製品の `:app` が使う（[design.md](design.md) §10）。
 - 前提となる読み物: [multi-vehicle.md](multi-vehicle.md)（標準PID表と境界）、[design.md](design.md)（構成と安全設計）、[licenses.md](licenses.md)（ライセンス表）、共通契約 `j2534/measure/Measurement.kt`。
 - 本書の手順は合成環境（仮想バス・仮想ECU）で通すところまで。**実アダプター・実車に送る段階は、どの手順でも別途オーナーの承認が要る。**
 

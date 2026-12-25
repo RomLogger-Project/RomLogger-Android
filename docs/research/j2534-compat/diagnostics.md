@@ -1,6 +1,6 @@
 # 通信障害と未対応項目の切り分け（J2-D、Issue #50 第2スプリント）
 
-対象は研究モジュール `experiments/j2534-compat` の新パッケージ `j2534/diag`。製品 `:core` / `:app`、Server wire、他担当のファイルは変更していない。試験はすべて合成（仮想 CAN バス・仮想 K-Line・合成 ECU）で、実機・実車のデータは使っていない。状態の語は台帳と同じ（未実装 / 試作 / 合成PASS / NOT RUN）。
+対象は研究モジュール `experiments/j2534-compat` の新パッケージ `j2534/diag`。rc.7 から `:j2534` として製品の `:app` が使う（[design.md](design.md) §10）。Server wire は変えていない。試験はすべて合成（仮想 CAN バス・仮想 K-Line・合成 ECU）で、実機・実車のデータは使っていない。状態の語は台帳と同じ（未実装 / 試作 / 合成PASS / NOT RUN）。
 
 ## 1. 結論
 

@@ -1,7 +1,7 @@
 # J2534互換レイヤー：汎用OBD-IIと他メーカー・他車種への拡張（J2-E）
 
 - 親 Issue: #50。指示書: `docs/instructions/2026-12-21_J2534_S2_multivehicle_readonly.md` §7。作成日: 2026-12-21。
-- 対象コード: `experiments/j2534-compat` の `j2534/obd/**`、`j2534/vehicle/**`（研究用。`:core` / `:app` は無変更、APK に配線なし）。
+- 対象コード: `experiments/j2534-compat` の `j2534/obd/**`、`j2534/vehicle/**`。rc.7 から `:j2534` として製品の `:app` が使う（[design.md](design.md) §10）。
 - **本書の合格はすべて「合成PASS」**（仮想CANバス＋架空の仮想ECU）。実アダプター・実車は **NOT RUN**。特定メーカー・車種で動くことは何も保証しない。
 - 書込み・制御・DTC消去・リセット・拡張診断セッション・PID/DID の総当たりは実装していない。追加した要求は SAE J1979 モード01（現在値）だけで、既存の `Obd2ReadOnlyPolicy` は緩めていない。
 - 状態の語: 未実装 / 試作 / 合成PASS / アダプターPASS / 実車PASS / NOT RUN / BLOCKED / 未確認。

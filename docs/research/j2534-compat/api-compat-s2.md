@@ -2,7 +2,7 @@
 
 対象: `experiments/j2534-compat` の `PassThruApi` / `PassThruDevice`（14関数＋主要 IOCTL）と、新規の最小読み取りクライアント `j2534/client`。指示書 §5（`docs/instructions/2026-12-21_J2534_S2_multivehicle_readonly.md`）。
 
-**これは SAE 認証でも規格準拠の主張でもない。** すべて JVM 上の合成試験（スクリプト化 fake backend、仮想 K-Line＋合成 SSM ECU、仮想 CAN バス＋合成 OBD-II ECU）で、実アダプター・実車は NOT RUN。製品 `:core` / `:app` は無変更。
+**これは SAE 認証でも規格準拠の主張でもない。** すべて JVM 上の合成試験（スクリプト化 fake backend、仮想 K-Line＋合成 SSM ECU、仮想 CAN バス＋合成 OBD-II ECU）で、実アダプター・実車は NOT RUN。rc.7 から `:j2534` として製品の `:app` が使う（[design.md](design.md) §10）。
 
 ## 0. 前提と用語
 

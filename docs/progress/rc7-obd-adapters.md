@@ -19,6 +19,9 @@
 - Bluetooth の権限は設定画面のボタンからだけ求める。権限なし、Bluetooth オフ、未選択のときは開始しない。
 - 接続方式は自動（ペアリング済みの Classic / 両対応は Classic、ほかは BLE）。手動でも選べる。
 
+- 最高速の記録では、水温・電圧などゆっくり変わる項目を順番に読む（SSM と同じ考え方）。順番でない回の観測には載せず、欠測にもしない。周期を固定した記録では毎回すべて読む。
+- 記録の停止や安全確認の取り消しでは、先に接続を閉じ、そのあとで読取の許可を取り消す（最長 4 秒）。
+
 ## 制限
 
 - 計測する項目のうち読めないもの（IAM、ノック補正など）は欠測として記録する。0 や推定値で埋めない。
@@ -43,5 +46,5 @@
 
 ## 確認
 
-- 自動試験: `:core:test`、`:app:testDebugUnitTest`、`:app:testReleaseUnitTest --tests 'io.github.zawa356.romlogger.daily.*'`。アダプターは偽物、値は架空。
+- 自動試験: `:core:test`、`:app:testDebugUnitTest`、`:app:testReleaseUnitTest --tests 'io.github.zawa356.romlogger.daily.*'`。アダプターは偽物、値は架空。`ObdRealBackendTest` は本物の `ObdProduct` を仮想 ELM327 と合成車につないで通す。`:j2534:test` は部品の試験。
 - NOT RUN: Android 実機での Bluetooth 接続、Veepeak OBDCheck BLE、OpenPort の CAN、実車。

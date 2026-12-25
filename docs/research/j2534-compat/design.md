@@ -16,7 +16,7 @@
 
 ## 2. 構成
 ```
-experiments/j2534-compat   (:j2534-compat, 純JVM, :app から参照しない)
+experiments/j2534-compat   (:j2534-compat, 純JVM。rc.7 から j2534/ の :j2534 で、:app が使う。§10)
   api/      J2534 定数・PassThruApi（14関数、out引数は IntArray/holder）・Backend SPI・TransmitPolicy
   device/   PassThruDevice: ID/状態/設定表/フィルタ/受信バッファ/timeout/ループバック/時刻/LastError
   kline/    VirtualKLineBackend + VirtualSsmEcu（故障注入）, OpenPortKLineBackend（製品 OpenPortSession を無改変で包む）
@@ -45,7 +45,10 @@ experiments/j2534-romraider-interop (opt-in -Pj2534.romraider=true, RomRaider �
 ## 5. ネイティブ ABI / JNI を採らない理由
 Android には J2534 .so を読み込むクライアントがない。arm64 では `unsigned long` が 64bit で Windows 版と構造体レイアウトが異なる。USB アクセスは Java API（UsbDeviceConnection）しかなく、ネイティブ層を作っても JNI で Java に戻る。費用（NDK ビルド・ABI 保守）に見合う利用者がいない。SAE J2534-5（代替プラットフォーム）は本文未入手。
 
-## 6. 製品への移行案と代替案（採用は別判断）
+## 6. 製品への移行案と代替案
+
+rc.7 で、既定の SSM 経路は A のまま、汎用 OBD-II を選択式で追加した（§10）。以下の評価は研究時点のもの。
+
 | 案 | 内容 | 評価 |
 | --- | --- | --- |
 | A. 現状維持（推奨） | 製品は `:core` の OpenPort/SSM をそのまま使う。J2534 層は実験モジュールに留める | MVP・S4/S5 を阻害しない。J2534 層の利点（他クライアント互換）は現時点で製品の要件にない |
@@ -65,7 +68,7 @@ Android には J2534 .so を読み込むクライアントがない。arm64 で�
 
 ## 9. 第2スプリント（S2）: 多車種・読み取り専用ロガーの土台（2026-12-21）
 
-目的はスバル以外の車両でも読み取り専用で記録できる土台であり、J2534 を ECU プログラミング用に完成させることではない。S2 で足したものはすべて研究層（`experiments/j2534-compat`）にあり、製品 `:core` / `:app`、Server wire は無変更。**実アダプター・実車はすべて NOT RUN。**
+目的はスバル以外の車両でも読み取り専用で記録できる土台であり、J2534 を ECU プログラミング用に完成させることではない。S2 の時点では研究層（`experiments/j2534-compat`）だけの追加だった。rc.7 で製品の `:app` が使うようになった（§10）。Server wire は変えていない。**実アダプター・実車はすべて NOT RUN。**
 
 ### 9.1 層の分離
 

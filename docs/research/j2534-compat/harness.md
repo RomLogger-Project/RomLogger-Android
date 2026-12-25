@@ -18,7 +18,7 @@
 | USB attach | `USB_DEVICE_ATTACHED` の intent filter と `device_filter.xml` は**置かない**。OpenPort の既定アプリ（製品、2026-12-20 23:16 に「常に許可」）を奪わない |
 | 権限 | Bluetooth 関連だけ（`bt-*` と `elm-read` 用。内訳は [links.md](links.md) §4）。INTERNET なし。`usb.host` と Bluetooth は `required=false` |
 | ランチャー | なし。adb から明示 component で起動する（`exported=true` はそのため） |
-| 製品との関係 | `:app` は harness も `:j2534-compat` も参照しない。製品コード（`:core`/`:app`）は変更していない。harness は `:core` の `UsbBulkIo`・記述子・Clock などを変更せずに使う |
+| 製品との関係 | `:app` は harness を参照しない。rc.7 から `:j2534` として製品の `:app` が使う（[design.md](design.md) §10）。harness は `:core` の `UsbBulkIo`・記述子・Clock などを変更せずに使う |
 | USB 実装 | 製品の `AndroidUsbBulkIo`（`:app`）は使わず、同等のものを harness 内に書いた（`usb/HarnessUsb.kt`）。`claimInterface(force=true)`（製品と同じ）。Beam Pro などカーネルの cdc_acm が OpenPort に付く端末（`/dev/ttyACM0`）では非強制 claim が必ず失敗するため。強制 claim は他アプリから interface を奪うので、**製品アプリが同じデバイスを使用中のときは adapter モードを実行しない**（先に製品アプリを停止する）。open 失敗時は段階（openDevice / claimInterface など）と理由を report の `open_failure` に残す |
 | Gradle | `settings.gradle.kts` で `:app` と同じ「Android SDK がある場合」だけ include。SDK のないクラウドコンテナでは構成に入らない |
 | CI ガード | `j2534-experiment.yml` の harness job が、attach filter なし・INTERNET なし・許可した Bluetooth 関連以外の権限なし・res なし・applicationId・`:app` 非参照を毎回確認する |

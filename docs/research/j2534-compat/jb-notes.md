@@ -1,6 +1,6 @@
 # J-B メモ: デバイス層 / K-Line / SSM2（Issue #50、実験ブランチ `experiment/j2534-task-b`）
 
-すべて合成（SYNTHETIC）の JVM 試験。実アダプター・実車への送信はしていない。製品コード（`:core` / `:app`）は変更していない。
+すべて合成（SYNTHETIC）の JVM 試験。実アダプター・実車への送信はしていない。rc.7 から `:j2534` として製品の `:app` が使う（[design.md](design.md) §10）。
 
 ## 構成
 | パッケージ | クラス | 役割 |
