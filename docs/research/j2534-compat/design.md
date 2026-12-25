@@ -1,7 +1,7 @@
 # J2534 互換レイヤー 設計と評価（Issue #50、夜間研究のまとめ）
 
 研究成果の入口。各論は同じディレクトリの文書を参照:
-[互換マトリクス](compat-matrix.md) / [先行事例](prior-art.md) / [ライセンス](licenses.md) / [RomRaider 再利用評価](romraider-reuse.md) / [CAN・ISO-TP・OBD-II](can-isotp-obd.md) / [デバイス層メモ](jb-notes.md) / [ハーネス](harness.md) / [Lab 結果](lab-results.md)。
+[互換マトリクス](compat-matrix.md) / [先行事例](prior-art.md) / [ライセンス](licenses.md) / [RomRaider 再利用評価](romraider-reuse.md) / [CAN・ISO-TP・OBD-II](can-isotp-obd.md) / [デバイス層メモ](jb-notes.md) / [ハーネス](harness.md) / [ELM327 系の物理接続](links.md) / [Lab 結果](lab-results.md)。
 台帳: `docs/progress/J2534-overnight.md`。
 
 ## 1. 到達点（区別して書く）

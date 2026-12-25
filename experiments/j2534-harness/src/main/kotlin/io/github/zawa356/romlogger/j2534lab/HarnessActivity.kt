@@ -15,6 +15,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import io.github.zawa356.romlogger.core.util.SystemClock
 import io.github.zawa356.romlogger.j2534.kline.UsbBulkIoFactory
+import io.github.zawa356.romlogger.j2534lab.bt.BtModes
 import io.github.zawa356.romlogger.j2534lab.usb.HarnessUsbBulkIo
 import io.github.zawa356.romlogger.j2534lab.usb.toDescriptor
 
@@ -26,6 +27,7 @@ import io.github.zawa356.romlogger.j2534lab.usb.toDescriptor
  *   ... --es mode adapter       only if this app already has USB permission; no WriteMsgs
  *   ... --es mode can-adapter   same condition; CAN channels on an adapter without a vehicle, no transmit
  *   ... --es mode grant         asks the USB permission dialog (owner present only)
+ *   ... --es mode bt-list|bt-connect|bt-grant   Bluetooth adapters, see [BtModes] (ATI/AT@1 only)
  *
  * Every result is one JSON object per line on logcat tag J2534LAB and on screen; the last
  * line of a run has "type":"summary". Optional `--es run <id>` adds "run":"<id>" to each line. Modes run on a worker thread, one at a time.
@@ -41,6 +43,8 @@ class HarnessActivity : Activity() {
     /** Caller-chosen tag (--es run <id>) copied into every JSON line so a script can pick its run. */
     @Volatile
     private var runTag: String? = null
+
+    private val btModes = BtModes(this, ::emit)
 
     private val permissionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -71,6 +75,11 @@ class HarnessActivity : Activity() {
         super.onDestroy()
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        btModes.onPermissionsResult(requestCode)
+    }
+
     private fun start(intent: Intent?) {
         val mode = intent?.getStringExtra(EXTRA_MODE) ?: MODE_SYNTHETIC
         runTag = intent?.getStringExtra(EXTRA_RUN)?.filter { it.isLetterOrDigit() || it == '-' || it == '_' }?.take(40)
@@ -86,8 +95,8 @@ class HarnessActivity : Activity() {
                     MODE_ADAPTER -> runAdapter()
                     MODE_CAN_ADAPTER -> runCanAdapter()
                     MODE_GRANT -> runOnUiThread { requestGrant() }
-                    else -> emit(Json.obj("type" to "summary", "mode" to mode, "result" to "UNKNOWN_MODE",
-                        "modes" to listOf(MODE_SYNTHETIC, MODE_ENUMERATE, MODE_ADAPTER, MODE_CAN_ADAPTER, MODE_GRANT)))
+                    else -> if (!btModes.handle(mode, intent)) emit(Json.obj("type" to "summary", "mode" to mode, "result" to "UNKNOWN_MODE",
+                        "modes" to listOf(MODE_SYNTHETIC, MODE_ENUMERATE, MODE_ADAPTER, MODE_CAN_ADAPTER, MODE_GRANT) + BtModes.MODES))
                 }
             } catch (e: Throwable) {
                 emit(Json.obj("type" to "summary", "mode" to mode, "result" to "CRASH", "error" to "${e.javaClass.name}: ${e.message}"))

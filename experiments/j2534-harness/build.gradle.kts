@@ -1,5 +1,5 @@
 // J2534 lab harness (Issue #50): an isolated debug app that runs :j2534-compat on Android ART.
-// Separate applicationId, no USB attach filter, no INTERNET, no dependency from :app.
+// Separate applicationId, no USB attach filter, no INTERNET (Bluetooth only), no dependency from :app.
 // Included only when an Android SDK is present (see settings.gradle.kts).
 plugins {
     id("com.android.application")
