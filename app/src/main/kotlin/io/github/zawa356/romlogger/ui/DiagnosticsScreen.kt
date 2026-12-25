@@ -37,8 +37,9 @@ import io.github.zawa356.romlogger.core.diagnostics.DiagStatus
 import io.github.zawa356.romlogger.core.diagnostics.DiagnosticsText
 import io.github.zawa356.romlogger.core.diagnostics.LastRun
 import io.github.zawa356.romlogger.core.diagnostics.RunSummaryText
+import io.github.zawa356.romlogger.core.i18n.tr
 
-internal const val DIAGNOSTICS_TITLE = "接続診断・記録結果"
+internal val DIAGNOSTICS_TITLE: String get() = tr("接続診断・記録結果")
 
 /** S8: everything the details screen shows (pure data, read by app/diagnostics/DiagnosticsSource). */
 data class DiagnosticsUi(
@@ -75,14 +76,14 @@ fun DiagnosticsScreen(
     }
     Column(modifier.fillMaxSize().background(MeterColors.Background).padding(horizontal = 16.dp, vertical = 8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("← メーター", fontSize = 16.sp) }
+            TextButton(onClick = onBack) { Text(tr("← メーター"), fontSize = 16.sp) }
             Text(DIAGNOSTICS_TITLE, Modifier.weight(1f), color = MeterColors.Text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Button(onClick = { preview = ui?.shareText }, enabled = ui?.shareText != null, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("診断テキストを確認")
+                Text(tr("診断テキストを確認"))
             }
         }
         if (ui == null) {
-            Text("読み込み中…", color = MeterColors.Dim)
+            Text(tr("読み込み中…"), color = MeterColors.Dim)
         } else {
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                 if (maxWidth >= maxHeight) {
@@ -102,15 +103,15 @@ fun DiagnosticsScreen(
     preview?.let { text ->
         AlertDialog(
             onDismissRequest = { preview = null },
-            title = { Text("共有する内容の確認") },
+            title = { Text(tr("共有する内容の確認")) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("下へスクロールして全文を確認してください。", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text(tr("下へスクロールして全文を確認してください。"), fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     Text(text, Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), fontSize = 13.sp)
                 }
             },
-            confirmButton = { TextButton(onClick = { preview = null; onShare(text) }) { Text("共有先を選ぶ") } },
-            dismissButton = { TextButton(onClick = { preview = null }) { Text("閉じる") } },
+            confirmButton = { TextButton(onClick = { preview = null; onShare(text) }) { Text(tr("共有先を選ぶ")) } },
+            dismissButton = { TextButton(onClick = { preview = null }) { Text(tr("閉じる")) } },
         )
     }
 }
@@ -122,7 +123,7 @@ private fun Heading(text: String) = Text(text, color = MeterColors.Value, fontSi
 private fun ConnectionPart(ui: DiagnosticsUi, header: List<HeaderItem>?, modifier: Modifier = Modifier) {
     val d = ui.connection
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Heading("現在の接続状況" + if (d.synthetic) "（合成データ）" else "")
+        Heading(tr("現在の接続状況") + if (d.synthetic) tr("（合成データ）") else "")
         val blocked = d.firstBlocked
         Column(
             Modifier.fillMaxWidth().background(MeterColors.Panel, RoundedCornerShape(6.dp)).padding(8.dp),
@@ -130,12 +131,12 @@ private fun ConnectionPart(ui: DiagnosticsUi, header: List<HeaderItem>?, modifie
         ) {
             Text(DiagnosticsText.headline(d, ui.recording), color = blocked?.let { stageColor(it.status) } ?: MeterColors.Text,
                 fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            blocked?.issue?.let { Text("次の操作: ${DiagnosticsText.action(it)}", color = MeterColors.Text, fontSize = 15.sp) }
+            blocked?.issue?.let { Text(tr("次の操作: {0}", DiagnosticsText.action(it)), color = MeterColors.Text, fontSize = 15.sp) }
         }
         for (s in d.stages) StageRow(s)
-        Text("Server未登録や圏外でも、記録は端末内に保存されます。", color = MeterColors.Dim, fontSize = 13.sp)
+        Text(tr("Server未登録や圏外でも、記録は端末内に保存されます。"), color = MeterColors.Dim, fontSize = 13.sp)
         if (header != null) {
-            Heading("詳細")
+            Heading(tr("詳細"))
             for (c in header) {
                 Text(c.text, color = c.color, fontSize = 14.sp, fontWeight = if (c.bold) FontWeight.Bold else FontWeight.Normal)
             }
@@ -155,11 +156,11 @@ private fun StageRow(s: DiagStage) {
 @Composable
 private fun LastRunPart(ui: DiagnosticsUi, modifier: Modifier = Modifier) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Heading("直近の記録の結果")
+        Heading(tr("直近の記録の結果"))
         val run = ui.lastRun
         when {
-            ui.recording -> Text("記録中です。停止すると、この記録の結果を表示します。", color = MeterColors.Text, fontSize = 15.sp)
-            run == null -> Text("読み込み中…", color = MeterColors.Dim)
+            ui.recording -> Text(tr("記録中です。停止すると、この記録の結果を表示します。"), color = MeterColors.Text, fontSize = 15.sp)
+            run == null -> Text(tr("読み込み中…"), color = MeterColors.Dim)
             else -> for ((label, value) in RunSummaryText.lines(run, ui.devicePending)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(label, Modifier.width(150.dp), color = MeterColors.Dim, fontSize = 14.sp)

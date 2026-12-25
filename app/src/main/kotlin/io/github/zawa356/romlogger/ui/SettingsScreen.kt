@@ -47,18 +47,22 @@ import io.github.zawa356.romlogger.core.config.AppSettings
 import io.github.zawa356.romlogger.core.config.SelectedItems
 import io.github.zawa356.romlogger.core.config.display.DisplayPreset
 import io.github.zawa356.romlogger.core.config.display.GaugeValueFormatter
+import io.github.zawa356.romlogger.core.i18n.tr
 import io.github.zawa356.romlogger.service.NoteLevel
 import io.github.zawa356.romlogger.vehicle.VehicleUi
 import java.util.Locale
 
 /** Pages of the settings, in the order of the menu. */
-enum class SettingsPage(val label: String) {
+enum class SettingsPage(private val japanese: String) {
     ITEMS("計測と表示"),
     VEHICLE("車両"),
     AUTOMATION("自動開始・AI"),
     SERVER("送信と登録"),
     PERMISSIONS("権限"),
     ADVANCED("詳細設定"),
+    ;
+
+    val label: String get() = tr(japanese)
 }
 
 @Composable
@@ -71,7 +75,7 @@ internal fun SectionTitle(text: String) {
 internal fun Hint(text: String) = Text(text, color = MeterColors.GaugeText, fontSize = 15.sp)
 
 /** Name of a display preset in every list. */
-internal fun displayPresetLabel(id: String, p: DisplayPreset): String = if (id == p.presetId) p.name else "受信: ${p.name}"
+internal fun displayPresetLabel(id: String, p: DisplayPreset): String = if (id == p.presetId) tr(p.name) else tr("受信: {0}", p.name)
 
 private class Choice(val id: String, val title: String, val detail: String?)
 
@@ -153,7 +157,7 @@ fun SettingsScreen(
                 SettingsPage.SERVER -> {
                     if (sync != null) SyncStateSection(sync)
                     GnssUploadSection(runtime, runtimeCallbacks)
-                    SectionTitle("端末登録")
+                    SectionTitle(tr("端末登録"))
                     EnrollmentSection(enrollment, settings.serverBaseUrl, logging, enrollmentCallbacks)
                 }
                 SettingsPage.PERMISSIONS -> PermissionSection(runtime, runtimeCallbacks)
@@ -164,8 +168,8 @@ fun SettingsScreen(
 
     Column(modifier.fillMaxSize().background(MeterColors.Background)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("← メーター", fontSize = 18.sp) }
-            Text("設定", color = MeterColors.Text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            TextButton(onClick = onBack) { Text(tr("← メーター"), fontSize = 18.sp) }
+            Text(tr("設定"), color = MeterColors.Text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             if (maxWidth >= 700.dp) {
@@ -216,27 +220,27 @@ private fun ColumnScope.ItemsPage(
 ) {
     var pickingItems by remember { mutableStateOf(false) }
     var arranging by remember { mutableStateOf(false) }
-    SectionTitle("画面に出す項目")
-    ChoiceCards(displayPresets.map { (id, p) -> Choice(id, displayPresetLabel(id, p), p.widgets.joinToString("、") { it.label }.ifEmpty { null }) },
+    SectionTitle(tr("画面に出す項目"))
+    ChoiceCards(displayPresets.map { (id, p) -> Choice(id, displayPresetLabel(id, p), p.widgets.joinToString(tr("、")) { tr(it.label) }.ifEmpty { null }) },
         settings.activeDisplayPresetId, columns, !enrolling) { onSaveSettings(settings.copy(activeDisplayPresetId = it)) }
 
-    SectionTitle("記録する項目")
+    SectionTitle(tr("記録する項目"))
     val offered = measurementProfileIds.filter { it != SelectedItems.ID || settings.selectedEcuParameters.isNotEmpty() }
     ChoiceCards(offered.map { id ->
         Choice(id, profileLabel(id), listOfNotNull(
-            if (id == SelectedItems.ID) "${settings.selectedEcuParameters.size}項目" else null,
-            vehicle?.expectedHz?.get(id)?.let { String.format(Locale.ROOT, "毎秒 約%.0f回", it) },
-        ).joinToString("、").ifEmpty { null })
+            if (id == SelectedItems.ID) tr("{0}項目", settings.selectedEcuParameters.size) else null,
+            vehicle?.expectedHz?.get(id)?.let { String.format(Locale.ROOT, tr("毎秒 約%.0f回"), it) },
+        ).joinToString(tr("、")).ifEmpty { null })
     }, settings.activeMeasurementProfileId, columns, !enrolling) { onSaveSettings(settings.copy(activeMeasurementProfileId = it)) }
-    if (logging) Hint("記録する項目の変更は、次の記録から使います。")
+    if (logging) Hint(tr("記録する項目の変更は、次の記録から使います。"))
 
     if (vehicle == null) return
-    SectionTitle("自分で選ぶ")
+    SectionTitle(tr("自分で選ぶ"))
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Button(onClick = { pickingItems = true }, enabled = vehicle.params.isNotEmpty() && !enrolling) { Text("項目を選ぶ") }
-        OutlinedButton(onClick = { arranging = true }, enabled = settings.selectedDisplayParameters.isNotEmpty() && !enrolling) { Text("順番と形を変える") }
+        Button(onClick = { pickingItems = true }, enabled = vehicle.params.isNotEmpty() && !enrolling) { Text(tr("項目を選ぶ")) }
+        OutlinedButton(onClick = { arranging = true }, enabled = settings.selectedDisplayParameters.isNotEmpty() && !enrolling) { Text(tr("順番と形を変える")) }
     }
-    if (vehicle.params.isEmpty()) Hint("定義XMLを読み込むと選べます。")
+    if (vehicle.params.isEmpty()) Hint(tr("定義XMLを読み込むと選べます。"))
     if (pickingItems) {
         ItemPickerDialog(vehicle.params, settings.selectedEcuParameters, settings.selectedDisplayParameters, vehicleCallbacks.expectedHzOf,
             onDismiss = { pickingItems = false },
@@ -251,7 +255,7 @@ private fun ColumnScope.ItemsPage(
     }
     if (arranging) {
         ItemArrangeDialog(settings.selectedDisplayParameters, settings.selectedDisplayStyles, vehicleCallbacks.widgetOf,
-            name = { id -> vehicle.params.firstOrNull { it.parameterId == id }?.name ?: id },
+            name = { id -> vehicle.params.firstOrNull { it.parameterId == id }?.let { itemName(it.name) } ?: id },
             onDismiss = { arranging = false },
             onSave = { order, styles ->
                 arranging = false
@@ -264,12 +268,12 @@ private fun ColumnScope.ItemsPage(
 @Composable
 private fun SyncStateSection(sync: SyncUi) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        SectionTitle("送信")
+        SectionTitle(tr("送信"))
         Text(syncLabel(sync.phase), color = syncColor(sync.phase))
-        Text("未送信: ${sync.pendingRecords?.let { "${it}件" } ?: "不明"}", color = MeterColors.Text)
-        if (sync.quarantined > 0) Text("送信できない記録: ${sync.quarantined}件", color = MeterColors.Caution)
-        Text("最後の送信: ${sync.lastAckAgeMs?.let { "${GaugeValueFormatter.ageText(it)}前" } ?: "なし"}", color = MeterColors.Text)
-        sync.authError?.let { Text("認証エラー: $it（登録し直してください）", color = MeterColors.Warn) }
+        Text(tr("未送信: {0}", sync.pendingRecords?.let { tr("{0}件", it) } ?: tr("不明")), color = MeterColors.Text)
+        if (sync.quarantined > 0) Text(tr("送信できない記録: {0}件", sync.quarantined), color = MeterColors.Caution)
+        Text(tr("最後の送信: {0}", sync.lastAckAgeMs?.let { tr("{0}前", GaugeValueFormatter.ageText(it)) } ?: tr("なし")), color = MeterColors.Text)
+        sync.authError?.let { Text(tr("認証エラー: {0}（登録し直してください）", it), color = MeterColors.Warn) }
     }
 }
 
@@ -306,33 +310,33 @@ private fun AdvancedPage(
 
     @Composable
     fun Result(errors: List<String>?) {
-        if (errors != null && errors.isEmpty()) Text("保存しました", color = MeterColors.Ok)
+        if (errors != null && errors.isEmpty()) Text(tr("保存しました"), color = MeterColors.Ok)
         for (e in errors.orEmpty()) Text(e, color = MeterColors.Warn)
     }
 
     if (vehicle != null) DebugModeSection(vehicle, logging, vehicleCallbacks)
     DeviceSensorSection(runtime, runtimeCallbacks)
     UsbStatusLine(runtime)
-    sync?.lastError?.let { Text("同期の最終エラー: $it", color = MeterColors.GaugeText) }
+    sync?.lastError?.let { Text(tr("同期の最終エラー: {0}", it), color = MeterColors.GaugeText) }
     if (runtime.remoteTestAvailable || runtime.remotePermissionAvailable) UnknownRemoteAckButton(runtimeCallbacks)
 
-    SectionTitle("データ保持")
-    OutlinedTextField(days, { days = it; daysResult = null }, label = { Text("送信済みデータの保持日数") }, singleLine = true,
+    SectionTitle(tr("データ保持"))
+    OutlinedTextField(days, { days = it; daysResult = null }, label = { Text(tr("送信済みデータの保持日数")) }, singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
-    Button(enabled = !enrolling, onClick = { daysResult = save(initial.copy(ackedRetentionDays = days)) }) { Text("保持日数を保存") }
+    Button(enabled = !enrolling, onClick = { daysResult = save(initial.copy(ackedRetentionDays = days)) }) { Text(tr("保持日数を保存")) }
     Result(daysResult)
 
-    SectionTitle("手動接続")
-    OutlinedTextField(url, { url = it; connectionResult = null }, label = { Text("Server URL（手動）") }, singleLine = true,
+    SectionTitle(tr("手動接続"))
+    OutlinedTextField(url, { url = it; connectionResult = null }, label = { Text(tr("Server URL（手動）")) }, singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
-    OutlinedTextField(device, { device = it; connectionResult = null }, label = { Text("端末ID (UUID)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-    OutlinedTextField(vehicleId, { vehicleId = it; connectionResult = null }, label = { Text("車両ID (UUID)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-    Button(enabled = !enrolling, onClick = { connectionResult = save(initial.copy(serverBaseUrl = url, deviceId = device, vehicleId = vehicleId)) }) { Text("手動接続設定を保存") }
+    OutlinedTextField(device, { device = it; connectionResult = null }, label = { Text(tr("端末ID (UUID)")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(vehicleId, { vehicleId = it; connectionResult = null }, label = { Text(tr("車両ID (UUID)")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    Button(enabled = !enrolling, onClick = { connectionResult = save(initial.copy(serverBaseUrl = url, deviceId = device, vehicleId = vehicleId)) }) { Text(tr("手動接続設定を保存")) }
     Result(connectionResult)
 
-    SectionTitle("端末トークン")
-    Text(if (tokenConfigured) "設定済み" else "未設定", color = if (tokenConfigured) MeterColors.Ok else MeterColors.Caution)
-    OutlinedTextField(token, { token = it }, label = { Text("新しいトークン（上書き）") }, singleLine = true,
+    SectionTitle(tr("端末トークン"))
+    Text(if (tokenConfigured) tr("設定済み") else tr("未設定"), color = if (tokenConfigured) MeterColors.Ok else MeterColors.Caution)
+    OutlinedTextField(token, { token = it }, label = { Text(tr("新しいトークン（上書き）")) }, singleLine = true,
         visualTransformation = PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
         modifier = Modifier.fillMaxWidth())
@@ -341,10 +345,10 @@ private fun AdvancedPage(
         if (err == null) {
             onSaveToken(token)
             token = ""
-            tokenMessage = "トークンを保存しました"
+            tokenMessage = tr("トークンを保存しました")
         } else {
             tokenMessage = err
         }
-    }) { Text("トークンを保存") }
+    }) { Text(tr("トークンを保存")) }
     tokenMessage?.let { Text(it, color = MeterColors.GaugeText) }
 }

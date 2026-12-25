@@ -27,6 +27,8 @@ import io.github.zawa356.romlogger.core.sync.SyncPhase
 import io.github.zawa356.romlogger.core.sync.SyncStatus
 import io.github.zawa356.romlogger.vehicle.VehicleSourceMode
 import io.github.zawa356.romlogger.vehicle.VehicleUi
+import io.github.zawa356.romlogger.core.i18n.Texts
+import io.github.zawa356.romlogger.core.i18n.tr
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -45,6 +47,7 @@ import kotlin.math.hypot
 @Config(qualifiers = "w1280dp-h800dp-land-mdpi")
 class MeterPictureTest {
     @get:Rule val compose = createComposeRule()
+    @get:Rule val japanese = LanguageRule("ja") // back to Japanese after the English test
     private val now = 1_700_000_000_000L
     private var provenance = Provenance.MEASURED
 
@@ -63,7 +66,7 @@ class MeterPictureTest {
             ),
             SpoolStats(41, 1000, 0, null), sync, preset,
             "USB接続 / 自動開始", emptyList(), now, profileName = "Vehicle Monitor", runStartedAtMs = now - 65_000,
-            vehicle = VehicleUi(mode = VehicleSourceMode.OPENPORT, linkLine = "読取中・連続"),
+            vehicle = VehicleUi(mode = VehicleSourceMode.OPENPORT, linkLine = tr("読取中") + tr("・連続")),
         )
         lateinit var view: View
         compose.setContent {
@@ -145,5 +148,12 @@ class MeterPictureTest {
         val p = BuiltInDisplayPresets.resolve("engine")
         picture("engine-synthetic", p, p.widgets.associate { it.parameterId to (it.min + it.max) / 2 }, peaks = p.widgets.associate { it.parameterId to ValuePeak(it.min, it.max) })
         compose.onNodeWithText("合成データ").assertIsDisplayed()
+    }
+
+    @Test fun english() {
+        Texts.use("en")
+        picture("standard-en", "standard", mapOf("ecu.engine_speed" to 7_250.0, "ecu.boost" to -62.0, "ecu.coolant_temp" to 88.0,
+            "ecu.iam" to 1.0, "ecu.knock_correction" to -2.81), staleId = "ecu.coolant_temp")
+        for (text in listOf("Coolant", "Old 8.0s", "▲ High", "No value", "Stop", "OK ›")) compose.onNodeWithText(text).assertIsDisplayed()
     }
 }

@@ -6,6 +6,7 @@ import io.github.zawa356.romlogger.core.acquisition.SourceStatus
 import io.github.zawa356.romlogger.core.config.display.DisplayPreset
 import io.github.zawa356.romlogger.core.config.display.WidgetDisplay
 import io.github.zawa356.romlogger.core.config.display.WidgetStateResolver
+import io.github.zawa356.romlogger.core.i18n.tr
 import io.github.zawa356.romlogger.core.model.ChannelKind
 import io.github.zawa356.romlogger.core.model.Provenance
 import io.github.zawa356.romlogger.core.remote.MeasurementChip
@@ -92,7 +93,7 @@ object MeterUiStateBuilder {
             phase = syncStatus?.phase,
             pendingRecords = spoolStats?.pendingRecords,
             quarantined = maxOf(syncStatus?.quarantined ?: 0, spoolStats?.quarantinedRecords ?: 0),
-            authError = if (syncStatus?.phase == SyncPhase.AUTH_FAILED) (syncStatus?.lastError ?: "認証失敗") else null,
+            authError = if (syncStatus?.phase == SyncPhase.AUTH_FAILED) (syncStatus?.lastError ?: tr("認証失敗")) else null,
             lastError = syncStatus?.lastError,
             lastAckAtMs = syncStatus?.lastAckAtMs,
             lastAckAgeMs = syncStatus?.lastAckAtMs?.let { (nowMs - it).coerceAtLeast(0) },
@@ -101,7 +102,7 @@ object MeterUiStateBuilder {
             loggerState = snapshot.loggerState,
             runShortId = snapshot.runId?.take(8),
             presetId = preset.presetId,
-            presetName = preset.name,
+            presetName = tr(preset.name),
             widgets = widgets,
             sources = sources,
             anySynthetic = anySynthetic,
@@ -141,9 +142,9 @@ internal fun missingReason(d: WidgetDisplay, sources: List<SourceChip>, loggerSt
     val st = sources.firstOrNull { it.channel == ch }?.status ?: return null
     return when (st) {
         SourceStatus.UNSUPPORTED, SourceStatus.UNAVAILABLE, SourceStatus.PERMISSION_DENIED, SourceStatus.ERROR ->
-            "欠測: ${channelLabel(ch)}${sourceLabel(st)}"
-        SourceStatus.CONNECTING -> "${channelLabel(ch)}接続待ち"
-        SourceStatus.RUNNING -> if (loggerState == LoggerState.LOGGING) "未受信" else null
+            tr("欠測: {0}{1}", channelLabel(ch), sourceLabel(st))
+        SourceStatus.CONNECTING -> tr("{0}接続待ち", channelLabel(ch))
+        SourceStatus.RUNNING -> if (loggerState == LoggerState.LOGGING) tr("未受信") else null
         SourceStatus.IDLE -> null
     }
 }

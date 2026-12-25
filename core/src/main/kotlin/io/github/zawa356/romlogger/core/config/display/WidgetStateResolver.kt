@@ -3,6 +3,7 @@ package io.github.zawa356.romlogger.core.config.display
 import io.github.zawa356.romlogger.core.acquisition.LatestValue
 import io.github.zawa356.romlogger.core.acquisition.ValuePeak
 import io.github.zawa356.romlogger.core.model.Provenance
+import io.github.zawa356.romlogger.core.i18n.tr
 import java.util.Locale
 import kotlin.math.roundToLong
 
@@ -76,8 +77,8 @@ object WidgetStateResolver {
         val style = widget.widgetStyle ?: WidgetStyle.DIGITAL
         if (latest == null) {
             return WidgetDisplay(
-                parameterId = widget.parameterId, label = widget.label, unit = widget.unit, style = style,
-                freshness = Freshness.NOT_RECEIVED, text = GaugeValueFormatter.NOT_RECEIVED_TEXT,
+                parameterId = widget.parameterId, label = tr(widget.label), unit = widget.unit, style = style,
+                freshness = Freshness.NOT_RECEIVED, text = tr(GaugeValueFormatter.NOT_RECEIVED_TEXT),
                 value = null, fraction = null, warning = WarningLevel.NONE, provenance = null, ageMs = null,
                 min = widget.min, max = widget.max, warnLow = widget.warnLow, warnHigh = widget.warnHigh,
             )
@@ -96,7 +97,7 @@ object WidgetStateResolver {
             else -> WarningLevel.NONE
         }
         return WidgetDisplay(
-            parameterId = widget.parameterId, label = widget.label, unit = widget.unit, style = style,
+            parameterId = widget.parameterId, label = tr(widget.label), unit = widget.unit, style = style,
             freshness = freshness, text = GaugeValueFormatter.format(v, widget.decimals), value = v,
             fraction = GaugeValueFormatter.fraction(v, widget.min, widget.max), warning = warning,
             provenance = latest.provenance, ageMs = age,

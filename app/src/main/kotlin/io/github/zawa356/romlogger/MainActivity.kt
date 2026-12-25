@@ -3,6 +3,7 @@ package io.github.zawa356.romlogger
 import android.content.Intent
 import android.hardware.usb.UsbManager
 import androidx.activity.result.contract.ActivityResultContracts
+import io.github.zawa356.romlogger.core.i18n.tr
 import io.github.zawa356.romlogger.service.PermissionSnapshot
 import io.github.zawa356.romlogger.service.NoteLevel
 import io.github.zawa356.romlogger.service.RuntimeNote
@@ -52,7 +53,7 @@ class MainActivity : ComponentActivity() {
 
     /** rc.7: only from the button in the settings, never at a start or while driving. */
     private val bluetoothPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
-        if (result.values.any { !it }) android.widget.Toast.makeText(this, "許可されていません。端末のアプリ設定からも許可できます", android.widget.Toast.LENGTH_LONG).show()
+        if (result.values.any { !it }) android.widget.Toast.makeText(this, tr("許可されていません。端末のアプリ設定からも許可できます"), android.widget.Toast.LENGTH_LONG).show()
         graph.vehicle?.refreshAdapters()
     }
 
@@ -226,17 +227,17 @@ class MainActivity : ComponentActivity() {
                         val stored = graph.runtimePrefs.setRemoteChangesAllowed(on)
                         if (on) waitForRecordingRequests()
                         if (!stored) {
-                            val msg = if (on) "遠隔変更の許可を保存できなかったため、OFFのままです"
-                                else "OFFを保存できませんでした。今は止まっていますが、アプリの再起動後にONへ戻ることがあります"
+                            val msg = if (on) tr("遠隔変更の許可を保存できなかったため、OFFのままです")
+                                else tr("OFFを保存できませんでした。今は止まっていますが、アプリの再起動後にONへ戻ることがあります")
                             android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show()
                         }
                     },
                     onRemoteTestSession = { on ->
-                        val msg = if (!on) { graph.remoteTestSession.end(); "遠隔計測変更の試験を終了しました" }
+                        val msg = if (!on) { graph.remoteTestSession.end(); tr("遠隔計測変更の試験を終了しました") }
                         else when (val r = graph.remoteTestSession.enableByOwner()) {
-                            is io.github.zawa356.romlogger.core.remote.RemoteTestSession.EnableResult.Enabled -> "遠隔計測変更の試験を開始しました（この記録のみ）"
+                            is io.github.zawa356.romlogger.core.remote.RemoteTestSession.EnableResult.Enabled -> tr("遠隔計測変更の試験を開始しました（この記録のみ）")
                             is io.github.zawa356.romlogger.core.remote.RemoteTestSession.EnableResult.Refused ->
-                                if (r.reason == "not_logging") "記録中のみ開始できます" else "このビルドでは利用できません"
+                                if (r.reason == "not_logging") tr("記録中のみ開始できます") else tr("このビルドでは利用できません")
                         }
                         android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
                     },
@@ -244,7 +245,7 @@ class MainActivity : ComponentActivity() {
                         lifecycleScope.launch(Dispatchers.IO) {
                             val ok = runCatching { graph.resumeAiChangesByOwner() }.isSuccess
                             kotlinx.coroutines.withContext(Dispatchers.Main) {
-                                android.widget.Toast.makeText(this@MainActivity, if (ok) "遠隔変更の停止を解除しました" else "解除を保存できませんでした。停止したままです",
+                                android.widget.Toast.makeText(this@MainActivity, if (ok) tr("遠隔変更の停止を解除しました") else tr("解除を保存できませんでした。停止したままです"),
                                     android.widget.Toast.LENGTH_SHORT).show()
                             }
                         }
@@ -253,7 +254,7 @@ class MainActivity : ComponentActivity() {
                         lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
                             val n = runCatching { graph.acknowledgeUnknownRemoteCommands() }.getOrDefault(0)
                             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                android.widget.Toast.makeText(this@MainActivity, "結果不明の遠隔指示 ${n}件を確認済みにしました", android.widget.Toast.LENGTH_SHORT).show()
+                                android.widget.Toast.makeText(this@MainActivity, tr("結果不明の遠隔指示 {0}件を確認済みにしました", n), android.widget.Toast.LENGTH_SHORT).show()
                             }
                         }
                     },
@@ -263,7 +264,7 @@ class MainActivity : ComponentActivity() {
                     io.github.zawa356.romlogger.ui.VehicleCallbacks(
                         onPickDefinition = {
                             runCatching { definitionPicker.launch(arrayOf("text/xml", "application/xml", "*/*")) }
-                                .onFailure { android.widget.Toast.makeText(this, "ファイル選択を開けませんでした", android.widget.Toast.LENGTH_SHORT).show() }
+                                .onFailure { android.widget.Toast.makeText(this, tr("ファイル選択を開けませんでした"), android.widget.Toast.LENGTH_SHORT).show() }
                         },
                         onFetchServerDefinition = { vehicleAction("fetchServerDefinition") { v.fetchServerDefinition() } },
                         onLoadSyntheticDefinition = { vehicleAction("loadSyntheticDefinition") { v.loadSyntheticDefinition() } },
@@ -295,12 +296,12 @@ class MainActivity : ComponentActivity() {
     /** S8: plain text only (no file, no URI grant); the user picks the target in the Android share sheet. */
     private fun shareDiagnostics(text: String) {
         val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
-        runCatching { startActivity(Intent.createChooser(send, "診断テキストを共有")) }
-            .onFailure { android.widget.Toast.makeText(this, "共有先を開けませんでした", android.widget.Toast.LENGTH_SHORT).show() }
+        runCatching { startActivity(Intent.createChooser(send, tr("診断テキストを共有"))) }
+            .onFailure { android.widget.Toast.makeText(this, tr("共有先を開けませんでした"), android.widget.Toast.LENGTH_SHORT).show() }
     }
 
     private fun profileName(id: String): String =
-        if (id == SelectedItems.ID) SelectedItems.NAME else BuiltInProfiles.byId(id)?.name ?: id
+        if (id == SelectedItems.ID) tr(SelectedItems.NAME) else BuiltInProfiles.byId(id)?.name ?: id
 
     /** Daily meter: "<in use>（記録中）" from the session's revision, else "次回 <resolved preset>". Off the main thread. */
     private fun dailyProfileName(): String {
@@ -308,10 +309,10 @@ class MainActivity : ComponentActivity() {
         val revId = snap.profileRevisionId
         if (snap.loggerState == io.github.zawa356.romlogger.core.acquisition.LoggerState.LOGGING && revId != null) {
             val rev = graph.spool.profileRevision(revId)
-            val name = rev?.profileId?.let { id -> if (id.startsWith("remote.")) "遠隔計画" else profileName(id) } ?: "不明"
-            return "$name（記録中）"
+            val name = rev?.profileId?.let { id -> if (id.startsWith("remote.")) tr("遠隔計画") else profileName(id) } ?: tr("不明")
+            return tr("{0}（記録中）", name)
         }
-        return "次回 " + graph.activeProfile().name
+        return tr("次回 {0}", tr(graph.activeProfile().name))
     }
 
     /** S5: measurement chips (journal/spool reads) once per second, off the main thread. */

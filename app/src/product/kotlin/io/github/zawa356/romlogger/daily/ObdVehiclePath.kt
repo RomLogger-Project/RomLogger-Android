@@ -18,6 +18,7 @@ import io.github.zawa356.romlogger.core.diagnostics.DefinitionFact
 import io.github.zawa356.romlogger.core.diagnostics.DiagIssue
 import io.github.zawa356.romlogger.core.diagnostics.UsbPresence
 import io.github.zawa356.romlogger.core.diagnostics.VehicleDiagFacts
+import io.github.zawa356.romlogger.core.i18n.tr
 import io.github.zawa356.romlogger.core.model.Provenance
 import io.github.zawa356.romlogger.core.model.RawObservation
 import io.github.zawa356.romlogger.core.util.SystemClock
@@ -119,8 +120,8 @@ internal class ObdVehiclePath(
                     trusted && i.parameterId in verified -> ParamSupportUi.VERIFIED
                     else -> ParamSupportUi.CANDIDATE
                 },
-                detail = if (!i.readable) "この接続では取得できません" else if (!trusted) "実車未確認" else null,
-                kindLabel = if (trusted) "OBD" else "メーカー")
+                detail = if (!i.readable) tr("この接続では取得できません") else if (!trusted) tr("実車未確認") else null,
+                kindLabel = if (trusted) "OBD" else tr("メーカー"))
         }
     }
 
@@ -169,10 +170,10 @@ internal class ObdVehiclePath(
         val chosen = address()
         val devices = ArrayList<BluetoothDeviceUi>()
         if (bt && problem == null) {
-            known.mapTo(devices) { BluetoothDeviceUi(keyOf(it.address), it.name?.takeIf(String::isNotBlank) ?: "名前のないアダプター", it.paired) }
-            if (chosen != null && known.none { it.address == chosen }) devices += BluetoothDeviceUi(keyOf(chosen), "選択中のアダプター", false)
+            known.mapTo(devices) { BluetoothDeviceUi(keyOf(it.address), it.name?.takeIf(String::isNotBlank) ?: tr("名前のないアダプター"), it.paired) }
+            if (chosen != null && known.none { it.address == chosen }) devices += BluetoothDeviceUi(keyOf(chosen), tr("選択中のアダプター"), false)
         }
-        if (bt && ui.value.debugMode) devices += BluetoothDeviceUi(SYNTHETIC_KEY, "合成アダプター（試験用）", false)
+        if (bt && ui.value.debugMode) devices += BluetoothDeviceUi(SYNTHETIC_KEY, tr("合成アダプター（試験用）"), false)
         return ObdAdapterUi(devices, if (syntheticSelected) SYNTHETIC_KEY else chosen?.let(::keyOf), linkChoice(),
             permissionMissing = problem == BtProblem.NO_PERMISSION, bluetoothOff = problem == BtProblem.OFF, scanning = scanning,
             makerSets = backend.makerSets(), makerSetId = catalog().makerSetId)
@@ -185,9 +186,9 @@ internal class ObdVehiclePath(
             var problem: String? = null
             try {
                 scanned = bluetooth.scan(SCAN_S)
-                if (scanned.isEmpty()) problem = "アダプターが見つかりません"
+                if (scanned.isEmpty()) problem = tr("アダプターが見つかりません")
             } catch (_: Exception) {
-                problem = bluetooth.problem()?.text ?: "検索できませんでした"
+                problem = bluetooth.problem()?.text ?: tr("検索できませんでした")
             } finally {
                 sequencer.endMaintenance()
                 ui.update { it.copy(busy = false, message = problem, obd = it.obd.copy(scanning = false)) }
@@ -214,22 +215,22 @@ internal class ObdVehiclePath(
 
     /** Asks the Bluetooth adapter who it is; nothing is sent to the vehicle. */
     fun checkBluetooth() {
-        if (syntheticSelected) { ui.update { it.copy(adapterLine = "合成アダプターです", adapterOk = true) }; return }
+        if (syntheticSelected) { ui.update { it.copy(adapterLine = tr("合成アダプターです"), adapterOk = true) }; return }
         val target = target()
         if (target == null) { ui.update { it.copy(adapterLine = bluetoothBlocker() ?: NOT_CHECKED, adapterOk = false) }; return }
         if (!sequencer.tryBeginMaintenance()) { message(RUN_LOCKED); return }
         checked = Seen(DiagIssue.ADAPTER_CHECKING)
-        ui.update { it.copy(busy = true, adapterLine = "確認中…", adapterOk = false) }
+        ui.update { it.copy(busy = true, adapterLine = tr("確認中…"), adapterOk = false) }
         scope.launch {
-            var line = "接続できませんでした。アダプターの電源と差し込みを確認してください"
+            var line = tr("接続できませんでした。アダプターの電源と差し込みを確認してください")
             var ok = false
             val release = access.tryAcquireAdapter(DailyVehicleLimits.LINK_HANDOVER_MS)
             try {
-                if (release == null) line = "アダプターを使用中です"
+                if (release == null) line = tr("アダプターを使用中です")
                 else {
                     val text = backend.identifyElm327(bluetooth.open(target.first, target.second, LinkGuard()))
                     val version = Regex("ELM327 v[0-9]+\\.[0-9]+[a-z]?", RegexOption.IGNORE_CASE).find(text)?.value
-                    line = "接続できました" + (version?.let { "（$it）" } ?: "")
+                    line = tr("接続できました") + (version?.let { tr("（{0}）", it) } ?: "")
                     ok = true
                 }
             } catch (_: Exception) {
@@ -254,14 +255,14 @@ internal class ObdVehiclePath(
 
     private fun bluetoothBlocker(): String? {
         bluetooth.problem()?.let { return it.text }
-        val a = address() ?: return "Bluetooth のアダプターが選ばれていません"
+        val a = address() ?: return tr("Bluetooth のアダプターが選ばれていません")
         val device = bluetooth.paired().firstOrNull { it.address == a }
-        return if (device == null && BtPolicy.linkKind(null, linkChoice()) == BtLinkKind.CLASSIC) "端末の Bluetooth 設定で、アダプターをペアリングしてください" else null
+        return if (device == null && BtPolicy.linkKind(null, linkChoice()) == BtLinkKind.CLASSIC) tr("端末の Bluetooth 設定で、アダプターをペアリングしてください") else null
     }
 
     fun startBlockers(): List<String> {
         if (syntheticSelected) return emptyList()
-        return listOfNotNull("車両読取の安全確認（初回のみ）".takeIf { !access.acknowledgement.isAcknowledged },
+        return listOfNotNull(tr("車両読取の安全確認（初回のみ）").takeIf { !access.acknowledgement.isAcknowledged },
             if (ui.value.mode == VehicleSourceMode.OPENPORT_CAN) usb.blocker() else bluetoothBlocker())
     }
 
@@ -274,19 +275,19 @@ internal class ObdVehiclePath(
         val items = cat.items.associateBy { it.parameterId }
         val limits = ProfileLimits()
         when {
-            ids.isEmpty() || ids.distinct().size != ids.size -> refuse("ECU 項目の指定が不正です")
-            ids.size > limits.maxEcuParameters -> refuse("ECU 項目が多すぎます（${ids.size} > ${limits.maxEcuParameters}）")
-            targetHz != AcquisitionRequest.FASTEST && targetHz !in limits.ecuHz -> refuse("取得周期 $targetHz Hz は使えません")
-            ids.any { it !in items } -> refuse("この接続では使えない項目があります。計測する項目を選び直してください")
-            ids.none { items.getValue(it).readable } -> refuse("この接続で読める項目がありません。計測する項目を選び直してください")
+            ids.isEmpty() || ids.distinct().size != ids.size -> refuse(tr("ECU 項目の指定が不正です"))
+            ids.size > limits.maxEcuParameters -> refuse(tr("ECU 項目が多すぎます（{0} > {1}）", ids.size, limits.maxEcuParameters))
+            targetHz != AcquisitionRequest.FASTEST && targetHz !in limits.ecuHz -> refuse(tr("取得周期 {0} Hz は使えません", targetHz))
+            ids.any { it !in items } -> refuse(tr("この接続では使えない項目があります。計測する項目を選び直してください"))
+            ids.none { items.getValue(it).readable } -> refuse(tr("この接続で読める項目がありません。計測する項目を選び直してください"))
         }
         val synthetic = syntheticSelected
         // There is no sign that a drive began, so nobody but the owner starts it.
         if (bt && !synthetic && trigger != RunStartTrigger.MANUAL && trigger != RunStartTrigger.REMOTE_REQUEST) {
-            refuse("Bluetooth では自動で開始しません。開始ボタンを押してください")
+            refuse(tr("Bluetooth では自動で開始しません。開始ボタンを押してください"))
         }
-        startBlockers().firstOrNull()?.let { refuse("開始できません: $it") }
-        val target = if (bt && !synthetic) target() ?: refuse("Bluetooth のアダプターを確認してください") else null
+        startBlockers().firstOrNull()?.let { refuse(tr("開始できません: {0}", it)) }
+        val target = if (bt && !synthetic) target() ?: refuse(tr("Bluetooth のアダプターを確認してください")) else null
         val auth = if (synthetic) null else when (val r = access.authorizeRun(trigger, usbAutoStart)) {
             is DailyVehicleAccess.Result.Authorized -> r.authorization
             is DailyVehicleAccess.Result.Refused -> refuse(r.reason)
@@ -315,7 +316,7 @@ internal class ObdVehiclePath(
             current = run
             run.watch = scope.launch { source.state.collect { if (!run.stopped && current === run) onState(run, it) } }
         }
-        ui.update { it.copy(message = null, linkLine = "接続中") }
+        ui.update { it.copy(message = null, linkLine = tr("接続中")) }
         return Bound(SourceBinding(Tapped(run, source), AcquisitionRequest(ids, targetHz)), auth)
     }
 
@@ -393,21 +394,21 @@ internal class ObdVehiclePath(
         val waiting = run.keepsWaiting(st)
         val final = SsmEcuSource.isFinal(st)
         val line = when {
-            waiting && ui.value.mode == VehicleSourceMode.OPENPORT_CAN && !usb.ready() -> "アダプター再接続待ち"
-            waiting && a!!.standingBy && st.status != SourceStatus.RUNNING -> "車両の応答待ち"
+            waiting && ui.value.mode == VehicleSourceMode.OPENPORT_CAN && !usb.ready() -> tr("アダプター再接続待ち")
+            waiting && a!!.standingBy && st.status != SourceStatus.RUNNING -> tr("車両の応答待ち")
             else -> when (st.status) {
-                SourceStatus.RUNNING -> "読取中・OBD" + if (run.synthetic) "（合成）" else ""
-                SourceStatus.CONNECTING -> if ((a?.consecutiveReconnects ?: 0) > 0) "再接続 ${reconnects(a)}" else "接続中"
-                SourceStatus.UNAVAILABLE -> "再接続待ち（${reconnects(a)}）"
-                SourceStatus.ERROR -> if (final) "停止: " + finalText(st.detail) else "再接続待ち: 車両の応答がありません"
-                else -> "停止中"
+                SourceStatus.RUNNING -> tr("読取中・OBD") + if (run.synthetic) tr("（合成）") else ""
+                SourceStatus.CONNECTING -> if ((a?.consecutiveReconnects ?: 0) > 0) tr("再接続 {0}", reconnects(a)) else tr("接続中")
+                SourceStatus.UNAVAILABLE -> tr("再接続待ち（{0}）", reconnects(a))
+                SourceStatus.ERROR -> if (final) tr("停止: ") + finalText(st.detail) else tr("再接続待ち: 車両の応答がありません")
+                else -> tr("停止中")
             }
         }
         ui.update {
             it.copy(linkLine = line, message = when {
-                final && ObdEcuSource.NOTHING_READABLE in st.detail.orEmpty() -> "選んだ項目はこの車では読めません。記録を停止して、計測する項目を選び直してください"
-                final && NO_CAN in st.detail.orEmpty() -> "この車は CAN の OBD に対応していない可能性があります。記録を停止して、アダプターの選択を確認してください"
-                final -> "車両の読み取りを止めました（GNSS/IMU の記録は続きます）。記録を停止してから開始し直してください"
+                final && ObdEcuSource.NOTHING_READABLE in st.detail.orEmpty() -> tr("選んだ項目はこの車では読めません。記録を停止して、計測する項目を選び直してください")
+                final && NO_CAN in st.detail.orEmpty() -> tr("この車は CAN の OBD に対応していない可能性があります。記録を停止して、アダプターの選択を確認してください")
+                final -> tr("車両の読み取りを止めました（GNSS/IMU の記録は続きます）。記録を停止してから開始し直してください")
                 st.status == SourceStatus.RUNNING && a?.automatic == true -> null
                 else -> it.message
             })
@@ -418,11 +419,11 @@ internal class ObdVehiclePath(
 
     private fun finalText(detail: String?): String = detail.orEmpty().let { d ->
         when {
-            ObdEcuSource.NOTHING_READABLE in d -> "選んだ項目を読めません"
-            NO_CAN in d -> "車両が CAN で応答しません"
-            "reconnect limit" in d -> "再接続できませんでした"
-            "vbatt" in d || "pin 16" in d -> "車両の電圧が範囲外か、読めません"
-            else -> "安全のため終了しました"
+            ObdEcuSource.NOTHING_READABLE in d -> tr("選んだ項目を読めません")
+            NO_CAN in d -> tr("車両が CAN で応答しません")
+            "reconnect limit" in d -> tr("再接続できませんでした")
+            "vbatt" in d || "pin 16" in d -> tr("車両の電圧が範囲外か、読めません")
+            else -> tr("安全のため終了しました")
         }
     }
 
@@ -489,9 +490,9 @@ internal class ObdVehiclePath(
     }
 
     companion object {
-        const val NOT_CHECKED = "未確認"
+        val NOT_CHECKED: String get() = tr("未確認")
         const val SYNTHETIC_KEY = "synthetic"
-        const val RUN_LOCKED = "記録中は変更できません"
+        val RUN_LOCKED: String get() = tr("記録中は変更できません")
         const val KEY_ADDRESS = "obd_bt_address"
         const val KEY_SYNTHETIC = "obd_bt_synthetic"
         const val KEY_LINK = "obd_bt_link"

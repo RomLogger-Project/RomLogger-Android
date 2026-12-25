@@ -30,7 +30,7 @@ import org.robolectric.annotation.GraphicsMode
 /** No text of a gauge is cut, leaves its tile or covers another one, for every number of items, look and screen size. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE) // real text widths
-class MeterLayoutTest {
+open class MeterLayoutTest {
     @get:Rule val compose = createComposeRule()
     private val now = 1_700_000_000_000L
     private val names = listOf("BOOST", "Fine Learning Knock Correction", "ノック補正", "Manifold Relative Pressure (Corrected)", "IAM", "スロットル開度")
@@ -100,4 +100,9 @@ val p = result.multiParagraph
         assertEquals(listOf(listOf("IAM")), lineChoices("IAM", 2))
         assertEquals(listOf(listOf("A/F Sensor")), lineChoices("A/F Sensor", 1))
     }
+}
+
+/** The English texts are longer in other places than the Japanese ones. */
+class MeterLayoutEnglishTest : MeterLayoutTest() {
+    @get:Rule val english = LanguageRule("en")
 }

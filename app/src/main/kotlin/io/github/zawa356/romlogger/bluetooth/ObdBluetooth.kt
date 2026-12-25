@@ -1,5 +1,6 @@
 package io.github.zawa356.romlogger.bluetooth
 
+import io.github.zawa356.romlogger.core.i18n.tr
 import io.github.zawa356.romlogger.j2534.stream.BleUartProfiles
 import io.github.zawa356.romlogger.j2534.stream.ByteStreamLink
 import io.github.zawa356.romlogger.vehicle.BluetoothLinkChoice
@@ -26,10 +27,13 @@ class BtDevice(val address: String, val name: String?, val radio: BtRadio, val p
 }
 
 /** What keeps Bluetooth from being used now. */
-enum class BtProblem(val text: String) {
+enum class BtProblem(private val japanese: String) {
     NO_BLUETOOTH("この端末では Bluetooth を使えません"),
     NO_PERMISSION("Bluetooth の使用が許可されていません"),
     OFF("Bluetooth がオフです"),
+    ;
+
+    val text: String get() = tr(japanese)
 }
 
 /** Without Android types, so that the vehicle path can be tested with a fake. */

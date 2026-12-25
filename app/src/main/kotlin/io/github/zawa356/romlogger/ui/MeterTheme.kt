@@ -11,6 +11,7 @@ import io.github.zawa356.romlogger.core.acquisition.SourceStatus
 import io.github.zawa356.romlogger.core.config.display.Freshness
 import io.github.zawa356.romlogger.core.config.display.WarningLevel
 import io.github.zawa356.romlogger.core.config.display.WidgetDisplay
+import io.github.zawa356.romlogger.core.i18n.tr
 import io.github.zawa356.romlogger.core.model.ChannelKind
 import io.github.zawa356.romlogger.core.sync.SyncPhase
 
@@ -62,11 +63,11 @@ internal fun valueColor(d: WidgetDisplay): Color = when {
 }
 
 internal fun loggerLabel(s: LoggerState): String = when (s) {
-    LoggerState.NOT_STARTED -> "未開始"
-    LoggerState.STARTING -> "開始中"
-    LoggerState.LOGGING -> "記録中"
-    LoggerState.STOPPED -> "停止"
-    LoggerState.ERROR -> "記録エラー"
+    LoggerState.NOT_STARTED -> tr("未開始")
+    LoggerState.STARTING -> tr("開始中")
+    LoggerState.LOGGING -> tr("記録中")
+    LoggerState.STOPPED -> tr("停止")
+    LoggerState.ERROR -> tr("記録エラー")
 }
 
 internal fun loggerColor(s: LoggerState): Color = when (s) {
@@ -77,13 +78,13 @@ internal fun loggerColor(s: LoggerState): Color = when (s) {
 }
 
 internal fun sourceLabel(s: SourceStatus): String = when (s) {
-    SourceStatus.IDLE -> "待機"
-    SourceStatus.CONNECTING -> "接続中"
-    SourceStatus.RUNNING -> "取得中"
-    SourceStatus.UNAVAILABLE -> "利用不可"
-    SourceStatus.PERMISSION_DENIED -> "権限なし"
-    SourceStatus.UNSUPPORTED -> "非対応"
-    SourceStatus.ERROR -> "エラー"
+    SourceStatus.IDLE -> tr("待機")
+    SourceStatus.CONNECTING -> tr("接続中")
+    SourceStatus.RUNNING -> tr("取得中")
+    SourceStatus.UNAVAILABLE -> tr("利用不可")
+    SourceStatus.PERMISSION_DENIED -> tr("権限なし")
+    SourceStatus.UNSUPPORTED -> tr("非対応")
+    SourceStatus.ERROR -> tr("エラー")
 }
 
 internal fun sourceColor(s: SourceStatus): Color = when (s) {
@@ -101,14 +102,14 @@ internal fun channelLabel(c: ChannelKind): String = when (c) {
 }
 
 internal fun syncLabel(p: SyncPhase?): String = when (p) {
-    null -> "同期:未構成"
-    SyncPhase.NOT_CONFIGURED -> "同期:未設定"
-    SyncPhase.IDLE -> "同期:待機"
-    SyncPhase.SENDING -> "同期:送信中"
-    SyncPhase.BACKOFF -> "同期:再試行待ち"
-    SyncPhase.AUTH_FAILED -> "同期:認証失敗"
-    SyncPhase.INCOMPATIBLE -> "同期:非互換"
-    SyncPhase.ERROR -> "同期:エラー"
+    null -> tr("同期:未構成")
+    SyncPhase.NOT_CONFIGURED -> tr("同期:未設定")
+    SyncPhase.IDLE -> tr("同期:待機")
+    SyncPhase.SENDING -> tr("同期:送信中")
+    SyncPhase.BACKOFF -> tr("同期:再試行待ち")
+    SyncPhase.AUTH_FAILED -> tr("同期:認証失敗")
+    SyncPhase.INCOMPATIBLE -> tr("同期:非互換")
+    SyncPhase.ERROR -> tr("同期:エラー")
 }
 
 internal fun syncColor(p: SyncPhase?): Color = when (p) {

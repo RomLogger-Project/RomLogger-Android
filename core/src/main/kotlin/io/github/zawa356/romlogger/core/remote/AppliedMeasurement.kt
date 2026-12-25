@@ -2,6 +2,7 @@ package io.github.zawa356.romlogger.core.remote
 
 import io.github.zawa356.romlogger.core.acquisition.LoggerState
 import io.github.zawa356.romlogger.core.acquisition.SessionSnapshot
+import io.github.zawa356.romlogger.core.i18n.tr
 import io.github.zawa356.romlogger.core.model.ChannelKind
 import io.github.zawa356.romlogger.core.model.ProfileRevision
 import io.github.zawa356.romlogger.core.model.Provenance
@@ -105,34 +106,34 @@ object MeasurementStatusText {
         val activePlan = summary?.appliedPlanRevisionId?.takeIf { summary.appliedPlanActive }
         val unverified = summary?.unverifiedPlanRevisionId?.takeIf { activePlan == null }
         out += when {
-            activePlan != null -> MeasurementChip("計測: 遠隔計画 ${activePlan.take(8)}", false)
-            unverified != null -> MeasurementChip("計測: 遠隔計画 ${unverified.take(8)}（未確認）", true)
-            else -> MeasurementChip("計測: 端末設定", false)
+            activePlan != null -> MeasurementChip(tr("計測: 遠隔計画 {0}", activePlan.take(8)), false)
+            unverified != null -> MeasurementChip(tr("計測: 遠隔計画 {0}（未確認）", unverified.take(8)), true)
+            else -> MeasurementChip(tr("計測: 端末設定"), false)
         }
         summary?.lastCommand?.takeIf { it.action == RemoteActions.APPLY_MEASUREMENT_PLAN }?.let { c ->
             val applied = c.state == CommandState.VERIFIED && c.planRevisionId == activePlan
             if (!applied) {
                 val reason = c.reason?.let { " ($it)".take(48) } ?: ""
                 // "previous settings kept" only when the failure happened before any switch.
-                val kept = if (c.state == CommandState.FAILED && c.reason in FAILED_BEFORE_SWITCH) "・旧設定を維持"
-                    else if (c.state == CommandState.FAILED && c.reason.orEmpty().endsWith(";" + ApplyMeasurementPlanHandler.RESTORED)) "・元の計測に復帰"
-                    else if (c.state == CommandState.FAILED && ";restore_" in c.reason.orEmpty()) "・元の計測に戻せずECU停止"
-                    else if (c.state == CommandState.FAILED) "・計測状態を確認"
+                val kept = if (c.state == CommandState.FAILED && c.reason in FAILED_BEFORE_SWITCH) tr("・旧設定を維持")
+                    else if (c.state == CommandState.FAILED && c.reason.orEmpty().endsWith(";" + ApplyMeasurementPlanHandler.RESTORED)) tr("・元の計測に復帰")
+                    else if (c.state == CommandState.FAILED && ";restore_" in c.reason.orEmpty()) tr("・元の計測に戻せずECU停止")
+                    else if (c.state == CommandState.FAILED) tr("・計測状態を確認")
                     // Verified earlier (e.g. in a previous run) is not the configuration in effect now.
-                    else if (c.state == CommandState.VERIFIED) "・現在は使用していません" else ""
-                out += MeasurementChip("遠隔要求 ${c.planRevisionId?.take(8) ?: "?"}: ${stateLabel(c.state)}$kept$reason",
+                    else if (c.state == CommandState.VERIFIED) tr("・現在は使用していません") else ""
+                out += MeasurementChip(tr("遠隔要求 {0}: {1}{2}{3}", c.planRevisionId?.take(8) ?: "?", stateLabel(c.state), kept, reason),
                     c.state in setOf(CommandState.REJECTED, CommandState.FAILED, CommandState.UNKNOWN, CommandState.EXPIRED))
             }
         }
-        testSessionRemainingMs?.let { out += MeasurementChip("遠隔試験中 残り${(it + 59_999) / 60_000}分", true) }
+        testSessionRemainingMs?.let { out += MeasurementChip(tr("遠隔試験中 残り{0}分", (it + 59_999) / 60_000), true) }
         if (remotePermissionActive) {
-            out += if (aiChangesSuspended) MeasurementChip("遠隔変更 停止中（Serverの停止指示）", true)
-                else MeasurementChip("遠隔変更 許可中", false)
+            out += if (aiChangesSuspended) MeasurementChip(tr("遠隔変更 停止中（Serverの停止指示）"), true)
+                else MeasurementChip(tr("遠隔変更 許可中"), false)
         }
         val missing = applied.count { it.status == AppliedValueStatus.MISSING || it.status == AppliedValueStatus.PREVIOUS_SEGMENT }
         val stale = applied.count { it.status == AppliedValueStatus.STALE }
-        if (missing > 0) out += MeasurementChip("未取得 ${missing}/${applied.size}項目", true)
-        if (stale > 0) out += MeasurementChip("古い値 ${stale}項目", true)
+        if (missing > 0) out += MeasurementChip(tr("未取得 {0}/{1}項目", missing, applied.size), true)
+        if (stale > 0) out += MeasurementChip(tr("古い値 {0}項目", stale), true)
         return out
     }
 
@@ -141,14 +142,14 @@ object MeasurementStatusText {
         "not_logging", "measured_sources_need_owner_session", "profile_switch_refused", "expired_before_apply")
 
     fun stateLabel(s: CommandState): String = when (s) {
-        CommandState.RECEIVED -> "受信"
-        CommandState.APPLYING -> "適用中"
-        CommandState.APPLIED_UNVERIFIED -> "確認中"
-        CommandState.VERIFIED -> "適用済み"
-        CommandState.REJECTED -> "拒否"
-        CommandState.FAILED -> "失敗"
-        CommandState.EXPIRED -> "期限切れ"
-        CommandState.CANCELLED -> "取消"
-        CommandState.UNKNOWN -> "結果不明（再実行しない）"
+        CommandState.RECEIVED -> tr("受信")
+        CommandState.APPLYING -> tr("適用中")
+        CommandState.APPLIED_UNVERIFIED -> tr("確認中")
+        CommandState.VERIFIED -> tr("適用済み")
+        CommandState.REJECTED -> tr("拒否")
+        CommandState.FAILED -> tr("失敗")
+        CommandState.EXPIRED -> tr("期限切れ")
+        CommandState.CANCELLED -> tr("取消")
+        CommandState.UNKNOWN -> tr("結果不明（再実行しない）")
     }
 }

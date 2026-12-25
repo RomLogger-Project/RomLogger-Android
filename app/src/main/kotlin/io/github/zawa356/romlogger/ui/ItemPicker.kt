@@ -32,11 +32,16 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.github.zawa356.romlogger.core.config.display.DisplayPresetValidator
 import io.github.zawa356.romlogger.core.config.profile.ProfileLimits
+import io.github.zawa356.romlogger.core.definitions.UnverifiedMark
+import io.github.zawa356.romlogger.core.i18n.tr
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmProtocol
 import io.github.zawa356.romlogger.vehicle.VehicleParamUi
 import java.util.Locale
 
 /** What is ticked, in the order it was ticked. A shown item is always measured. */
+/** Name of an item in the language of the app; the stored and sent name never changes. */
+internal fun itemName(name: String): String = UnverifiedMark.shown(name)
+
 internal data class ItemSelection(val measured: List<String>, val shown: List<String>) {
     val canMeasureMore: Boolean get() = measured.size < MAX_MEASURED
     fun canShow(id: String): Boolean = shown.size < DisplayPresetValidator.MAX_WIDGETS && (id in measured || canMeasureMore)
@@ -62,7 +67,7 @@ internal fun filterItems(params: List<VehicleParamUi>, query: String, onlyThisEc
     // What this vehicle cannot deliver stays in the list, marked, after everything else.
     return params.sortedBy { it.onThisEcu == false }.filter { p ->
         (only == null || p.parameterId in only) && (!onlyThisEcu || p.onThisEcu != false) &&
-            words.all { p.name.contains(it, ignoreCase = true) || p.parameterId.contains(it, ignoreCase = true) }
+            words.all { p.name.contains(it, ignoreCase = true) || itemName(p.name).contains(it, ignoreCase = true) || p.parameterId.contains(it, ignoreCase = true) }
     }
 }
 
@@ -90,19 +95,19 @@ internal fun ItemPickerDialog(
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.fillMaxSize().background(MeterColors.Background).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("計測 ${selection.measured.size}/${ItemSelection.MAX_MEASURED}  表示 ${selection.shown.size}/${DisplayPresetValidator.MAX_WIDGETS}" +
-                    (hz?.let { String.format(Locale.ROOT, "  見込み 毎秒 約%.0f回", it) } ?: ""),
+                Text(tr("計測 {0}/{1}  表示 {2}/{3}", selection.measured.size, ItemSelection.MAX_MEASURED, selection.shown.size, DisplayPresetValidator.MAX_WIDGETS) +
+                    (hz?.let { String.format(Locale.ROOT, tr("  見込み 毎秒 約%.0f回"), it) } ?: ""),
                     color = MeterColors.Text, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 if (needsSeveralRequests(params, selection.measured)) Text(SEVERAL_REQUESTS, color = MeterColors.Caution, fontSize = 13.sp)
-                OutlinedButton(onClick = onDismiss) { Text("やめる") }
-                Button(onClick = { onSave(selection.measured, selection.shown) }, enabled = selection.measured.isNotEmpty()) { Text("この項目を使う") }
+                OutlinedButton(onClick = onDismiss) { Text(tr("やめる")) }
+                Button(onClick = { onSave(selection.measured, selection.shown) }, enabled = selection.measured.isNotEmpty()) { Text(tr("この項目を使う")) }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(query, { query = it }, label = { Text("検索（例: boost）") }, singleLine = true, modifier = Modifier.weight(1f))
-                if (ecuKnown) Tick("この車で読める項目だけ", onlyThisEcu) { onlyThisEcu = it }
-                Tick("選択中だけ", onlySelected) { onlySelected = it }
+                OutlinedTextField(query, { query = it }, label = { Text(tr("検索（例: boost）")) }, singleLine = true, modifier = Modifier.weight(1f))
+                if (ecuKnown) Tick(tr("この車で読める項目だけ"), onlyThisEcu) { onlyThisEcu = it }
+                Tick(tr("選択中だけ"), onlySelected) { onlySelected = it }
             }
-            if (!ecuKnown) Hint("ECUに一度つなぐと、この車で読める項目が分かります。")
+            if (!ecuKnown) Hint(tr("ECUに一度つなぐと、この車で読める項目が分かります。"))
             LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
                 items(rows, key = { it.parameterId }) { p ->
                     ItemRow(p, p.parameterId in selection.measured, p.parameterId in selection.shown, selection,
@@ -117,17 +122,17 @@ internal fun ItemPickerDialog(
 internal fun needsSeveralRequests(params: List<VehicleParamUi>, measured: List<String>): Boolean =
     params.filter { it.parameterId in measured }.sumOf { it.addresses ?: 0 } > SsmProtocol.ADDRESSES_PER_REQUEST
 
-internal const val SEVERAL_REQUESTS = "${SsmProtocol.ADDRESSES_PER_REQUEST}番地を超えるため、分けて読みます（遅くなります）"
+internal val SEVERAL_REQUESTS: String get() = tr("{0}番地を超えるため、分けて読みます（遅くなります）", SsmProtocol.ADDRESSES_PER_REQUEST)
 
 @Composable
 private fun ItemRow(p: VehicleParamUi, measured: Boolean, shown: Boolean, selection: ItemSelection,
                     onMeasure: (Boolean) -> Unit, onShow: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Tick("計測", measured, enabled = measured || selection.canMeasureMore, describedAs = "計測 ${p.name}", onChange = onMeasure)
-        Tick("表示", shown, enabled = shown || selection.canShow(p.parameterId), describedAs = "表示 ${p.name}", onChange = onShow)
+        Tick(tr("計測"), measured, enabled = measured || selection.canMeasureMore, describedAs = tr("計測 {0}", itemName(p.name)), onChange = onMeasure)
+        Tick(tr("表示"), shown, enabled = shown || selection.canShow(p.parameterId), describedAs = tr("表示 {0}", itemName(p.name)), onChange = onShow)
         Column(Modifier.weight(1f)) {
-            Text(p.name + (if (p.unit.isNotEmpty()) " (${p.unit})" else ""), color = MeterColors.Text)
-            Text("${paramKindLabel(p)} ・ ${p.parameterId}${p.addresses?.let { " ・ ${it}番地" }.orEmpty()} ・ ${supportLabel(p.support)}" +
+            Text(itemName(p.name) + (if (p.unit.isNotEmpty()) " (${p.unit})" else ""), color = MeterColors.Text)
+            Text(tr("{0} ・ {1}{2} ・ {3}", paramKindLabel(p), p.parameterId, p.addresses?.let { tr(" ・ {0}番地", it) }.orEmpty(), supportLabel(p.support)) +
                 (p.detail?.let { " - $it" } ?: ""),
                 color = if (supportReadable(p.support)) MeterColors.Dim else MeterColors.Caution, fontSize = 12.sp)
         }

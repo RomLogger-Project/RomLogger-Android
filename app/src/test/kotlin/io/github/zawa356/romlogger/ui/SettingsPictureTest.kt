@@ -4,10 +4,13 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.View
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
 import io.github.zawa356.romlogger.core.acquisition.LoggerState
 import io.github.zawa356.romlogger.core.config.AppSettings
 import io.github.zawa356.romlogger.core.config.display.BuiltInDisplayPresets
@@ -17,6 +20,8 @@ import io.github.zawa356.romlogger.vehicle.ParamSupportUi
 import io.github.zawa356.romlogger.vehicle.VehicleParamUi
 import io.github.zawa356.romlogger.vehicle.VehicleSourceMode
 import io.github.zawa356.romlogger.vehicle.VehicleUi
+import io.github.zawa356.romlogger.core.i18n.tr
+import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -29,13 +34,15 @@ import java.io.File
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(qualifiers = "w1280dp-h800dp-land-mdpi")
-class SettingsPictureTest {
+open class SettingsPictureTest {
     @get:Rule val compose = createComposeRule()
+
+    protected open val prefix = "settings"
 
     @Test fun everyPage() {
         lateinit var view: View
         val vehicle = VehicleUi(
-            mode = VehicleSourceMode.OPENPORT, adapterLine = "OpenPort 2.0 接続中", linkLine = "停止中", safetyAcknowledged = true,
+            mode = VehicleSourceMode.OPENPORT, adapterLine = "OpenPort 2.0", linkLine = tr("停止中"), safetyAcknowledged = true,
             definition = DefinitionUi("synthetic-demo.xml", "370", "0123456789ab", 1_700_000_000_000L, 621, 600, 2, synthetic = false),
             params = listOf(VehicleParamUi("ecu.iam", "IAM", "", ecuSpecific = true, support = ParamSupportUi.CANDIDATE)),
         )
@@ -52,10 +59,18 @@ class SettingsPictureTest {
         for (page in SettingsPage.entries) {
             compose.onNodeWithText(page.label).performClick().assertIsSelected()
             compose.waitForIdle()
+            val label = ArrayList<TextLayoutResult>()
+            compose.onNodeWithText(page.label, useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(label) }
+            assertFalse("${page.label} is cut", label.single().multiParagraph.didExceedMaxLines)
             val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
             compose.runOnUiThread { view.draw(Canvas(bitmap)) }
-            File("build/meter-pictures/settings-${page.name.lowercase()}.png").also { it.parentFile!!.mkdirs() }
+            File("build/meter-pictures/$prefix-${page.name.lowercase()}.png").also { it.parentFile!!.mkdirs() }
                 .outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }
     }
+}
+
+class SettingsPictureEnglishTest : SettingsPictureTest() {
+    @get:Rule val english = LanguageRule("en")
+    override val prefix = "settings-en"
 }
