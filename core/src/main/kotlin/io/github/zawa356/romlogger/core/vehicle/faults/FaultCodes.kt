@@ -13,11 +13,39 @@ import kotlinx.serialization.Serializable
 /**
  * One complete reading. Codes are the names of the definition ("P0335 CRANKSHAFT ..."), sorted.
  * [unreadable]: how many defined codes could not be judged because this ECU does not have their address.
+ *
+ * Over OBD-II ([obd] is set) the codes have no names, [stored] are the confirmed ones and [current] stays empty:
+ * the standard does not say which of them is present right now.
  */
 @Serializable
-data class FaultReadout(val current: List<String>, val stored: List<String>, val unreadable: Int = 0) {
-    val all: Set<String> get() = (current + stored).toSet()
+data class FaultReadout(val current: List<String>, val stored: List<String>, val unreadable: Int = 0, val obd: ObdFaults? = null) {
+    val all: Set<String> get() = clearable + obd?.permanent.orEmpty()
+
+    /** Without the codes only the ECU itself removes. */
+    val clearable: Set<String> get() = (current + stored + obd?.pending.orEmpty()).toSet()
 }
+
+/** What OBD-II says besides the confirmed codes. Null = the vehicle did not say, never "none". */
+@Serializable
+data class ObdFaults(
+    /** Seen once, not confirmed yet. */
+    val pending: List<String>? = null,
+    /** Only the ECU removes them, after its own test has passed. */
+    val permanent: List<String>? = null,
+    /** The warning lamp is commanded on. */
+    val lamp: Boolean? = null,
+    /** A control unit did not tell all of its codes. */
+    val incomplete: Boolean = false,
+    val freezeFrame: FreezeFrame? = null,
+)
+
+/** The values the ECU kept from the moment [code] was set. */
+@Serializable
+data class FreezeFrame(val code: String, val values: List<FreezeValue>)
+
+/** [name] is Japanese and translated when shown. */
+@Serializable
+data class FreezeValue(val name: String, val value: Double, val unit: String)
 
 /** Reads the trouble codes of the engine ECU with the ordinary read request (0xA8). */
 class FaultCodeReader private constructor(private val codes: List<DefinedFaultCode>) {
@@ -65,6 +93,12 @@ enum class FaultProblem {
     NOT_SAVED,
     /** Refused right before sending (e.g. adapter unplugged). */
     LINK_REFUSED,
+    /** The ECU answered that it does not clear now; nothing was erased. */
+    ECU_REFUSED,
+    /** Some codes could not be read, so the owner cannot know what would be erased. */
+    INCOMPLETE,
+    /** Clearing is not implemented for this vehicle or adapter. */
+    NOT_SUPPORTED,
 }
 
 sealed interface FaultReadResult {

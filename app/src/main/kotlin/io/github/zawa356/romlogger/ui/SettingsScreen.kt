@@ -137,8 +137,7 @@ fun SettingsScreen(
     val enrolling = enrollment.state == io.github.zawa356.romlogger.core.enrollment.EnrollmentState.InProgress
     val pages = SettingsPage.entries.filter {
         when (it) {
-            SettingsPage.VEHICLE -> vehicle != null
-            SettingsPage.FAULTS -> vehicle != null && !vehicle.mode.obd // not read over OBD yet
+            SettingsPage.VEHICLE, SettingsPage.FAULTS -> vehicle != null
             else -> true
         }
     }

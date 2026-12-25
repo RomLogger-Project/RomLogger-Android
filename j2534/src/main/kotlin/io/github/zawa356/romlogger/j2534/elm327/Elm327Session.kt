@@ -1,5 +1,8 @@
 package io.github.zawa356.romlogger.j2534.elm327
 
+import io.github.zawa356.romlogger.core.vehicle.faults.FaultClearAnswer
+import io.github.zawa356.romlogger.core.vehicle.faults.FaultClearPermit
+import io.github.zawa356.romlogger.core.vehicle.faults.ObdClearRequest
 import io.github.zawa356.romlogger.j2534.stream.ByteStreamLink
 import java.io.IOException
 import java.util.concurrent.ScheduledThreadPoolExecutor
@@ -93,7 +96,7 @@ data class Elm327Info(
 enum class Elm327SettingResult { OK, NOT_SUPPORTED, REFUSED, FAILED }
 
 /**
- * Speaks the ELM327 text protocol over a [ByteStreamLink], read-only.
+ * Speaks the ELM327 text protocol over a [ByteStreamLink], read-only except for [clearFaults].
  *
  * Synchronisation: the adapter answers one line at a time and ends every answer with `>`.
  * A request is written only in a proven idle state. Whenever that is in doubt (no prompt,
@@ -436,6 +439,68 @@ class Elm327Session @JvmOverloads constructor(
         return guarded { requestLine(line, i) }
     }
 
+    /** The adapter shows each line before it is executed, so that a damaged one never is. */
+    val verifiesInput: Boolean get() = interlock
+
+    /**
+     * Sends service 0x04, the only request of this class that changes something, once to each of [targets], or
+     * once to every unit when the adapter cannot address one (null); [present] must then confirm. It is not in
+     * [Elm327Allowlist] and no other method can send it. Needs [verifiesInput]. Ends the session.
+     */
+    internal fun clearFaults(permit: FaultClearPermit, targets: List<Elm327Address>?, present: Set<Int>): FaultClearAnswer {
+        val i = info
+        if (state != State.READY || i == null || !interlock || targets?.isEmpty() == true) return FaultClearAnswer.NOT_SENT
+        // Erasing may take the unit longer than reading.
+        listOf("ATAT0", "ATSTFF").forEach { line -> settingInSession { command(line) } }
+        permit.use()
+        val answers = ArrayList<FaultClearAnswer>()
+        for (target in targets ?: listOf(null)) {
+            val ready = state == State.READY && if (target != null) select(target) == Elm327SettingResult.OK else addressed && address?.functional != false
+            answers += if (!ready) FaultClearAnswer.NOT_SENT else clearOnce(i, target, present)
+            if (answers.last() != FaultClearAnswer.ACCEPTED) break
+        }
+        close()
+        return when {
+            answers.all { it == FaultClearAnswer.ACCEPTED } -> FaultClearAnswer.ACCEPTED
+            answers.size > 1 -> FaultClearAnswer.UNKNOWN // some units did, one did not
+            else -> answers.single()
+        }
+    }
+
+    private fun clearOnce(i: Elm327Info, target: Elm327Address?, present: Set<Int>): FaultClearAnswer {
+        val line = ObdClearRequest.bytes().joinToString("") { "%02X".format(it) }
+        var executed = false
+        val reply = try {
+            if (drain(1).isNotBlank()) return FaultClearAnswer.NOT_SENT.also { fail(Elm327Error.SESSION_DOWN) }
+            write(line)
+            if (!echoed(line)) {
+                abortLine()
+                return FaultClearAnswer.NOT_SENT.also { fail(Elm327Error.ECHO_MISMATCH) }
+            }
+            executed = true
+            write("\r")
+            val text = readToPrompt(CLEAR_ANSWER_MS) ?: return FaultClearAnswer.UNKNOWN.also { fail(Elm327Error.NO_PROMPT) }
+            if (linefeeds != null && lineEnd(text) != linefeeds) throw restarted()
+            // An empty line repeats the last one: leave a harmless one behind.
+            write("ATI")
+            if (echoed("ATI")) { write("\r"); readToPrompt(config.commandTimeoutMs) } else fail(Elm327Error.ECHO_MISMATCH)
+            Elm327ReplyParser.parse(Elm327ReplyParser.lines(text, line), i.protocol.framing, i.headersShown, identity, target?.responseId)
+        } catch (e: Down) {
+            fail(e.error)
+            return if (executed) FaultClearAnswer.UNKNOWN else FaultClearAnswer.NOT_SENT
+        } catch (_: IOException) {
+            fail(Elm327Error.LINK_LOST)
+            return if (executed) FaultClearAnswer.UNKNOWN else FaultClearAnswer.NOT_SENT
+        }
+        if (reply !is Elm327Reply.Messages) {
+            return if ((reply as Elm327Reply.Failed).error == Elm327Error.NOT_UNDERSTOOD) FaultClearAnswer.NOT_SENT else FaultClearAnswer.UNKNOWN
+        }
+        val done = reply.messages.filter { it.payload[0].toInt() and 0xFF == ObdClearRequest.RESPONSE }.map { it.ecu }
+        val refusedBy = reply.messages.filter { it.payload.size == 3 && it.payload[0] == 0x7F.toByte() && it.payload[1].toInt() == ObdClearRequest.SERVICE && it.payload[2] != 0x78.toByte() }.map { it.ecu }
+        fun all(units: List<Int?>) = units.isNotEmpty() && (null in units || units.containsAll(target?.let { setOf(it.responseId) } ?: present))
+        return if (all(done) && refusedBy.isEmpty()) FaultClearAnswer.ACCEPTED else if (done.isEmpty() && all(refusedBy)) FaultClearAnswer.REFUSED else FaultClearAnswer.UNKNOWN
+    }
+
     /** Why [payload] would be refused at [target] (null = adapter defaults); writes nothing. */
     fun refusal(payload: ByteArray, target: Elm327Address?): String? {
         val p = info?.protocol ?: return "session is not started"
@@ -766,6 +831,7 @@ class Elm327Session @JvmOverloads constructor(
 
     private companion object {
         const val NS = 1_000_000L
+        const val CLEAR_ANSWER_MS = 6_000
 
         /** Far above any OBD answer (a 4095-byte ISO-TP message is about 13 KB of text). */
         const val MAX_REPLY = 32_768

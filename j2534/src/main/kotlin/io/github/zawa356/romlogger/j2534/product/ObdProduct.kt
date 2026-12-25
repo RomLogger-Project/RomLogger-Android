@@ -4,6 +4,7 @@ import io.github.zawa356.romlogger.core.definitions.ParameterCatalog
 import io.github.zawa356.romlogger.core.i18n.tr
 import io.github.zawa356.romlogger.core.util.Clock
 import io.github.zawa356.romlogger.core.vehicle.VehicleSafetyRefusedException
+import io.github.zawa356.romlogger.core.vehicle.faults.FaultLink
 import io.github.zawa356.romlogger.core.vehicle.openport.UsbBulkIo
 import io.github.zawa356.romlogger.core.vehicle.openport.VehicleOpenAuthorization
 import io.github.zawa356.romlogger.core.vehicle.product.ProductCatalog
@@ -18,7 +19,8 @@ import java.io.IOException
 
 /**
  * What the app uses to record over an adapter other than OpenPort/SSM (rc.7): generic OBD-II
- * and, only when the owner picked a set, manufacturer reads. Read only.
+ * and, only when the owner picked a set, manufacturer reads. Read only, except that [ObdSession.faults]
+ * can clear trouble codes under the conditions of core's `clearFaults`.
  */
 
 /** A manufacturer definition set the owner can pick. None is verified on a vehicle. */
@@ -79,6 +81,9 @@ interface ObdSession : AutoCloseable {
      * longer; an item made of two values has both from one part. [onPart] runs on the calling thread.
      */
     fun read(parameterIds: List<String>, onPart: (List<ObdValue>) -> Unit) = onPart(read(parameterIds))
+
+    /** Trouble codes of this vehicle, for the thread of [read]; null = not over this kind of link. After a clear the session is over. */
+    val faults: FaultLink? get() = null
 
     /** Those of [parameterIds] that this vehicle offers over this link; reading any other one sends nothing. */
     fun readable(parameterIds: List<String>): Set<String> = parameterIds.toSet()
@@ -173,14 +178,17 @@ object ObdProduct {
     fun definitionSources(): String =
         checkNotNull(ObdProduct::class.java.getResourceAsStream("/THIRD_PARTY_NOTICES.md")) { "notices missing" }.use { it.readBytes().toString(Charsets.UTF_8) }
 
-    /** In-process ELM327 with a made-up car, for debug mode and tests; values are SYNTHETIC. */
-    fun synthetic(catalog: ObdCatalog): ObdSessionFactory {
+    /** Trouble codes of the made-up car, gone after a clear until the app ends. */
+    private val syntheticFaults by lazy { SyntheticObdCar.faults() }
+
+    /** In-process ELM327 with a made-up car, for debug mode and tests; values are SYNTHETIC. [atRest]: standing, engine off. */
+    fun synthetic(catalog: ObdCatalog, atRest: Boolean = false): ObdSessionFactory {
         val always = object : VehicleOpenAuthorization { override val isRevoked = false }
         return elm327Any(catalog, always, synthetic = true, Elm327Config()) {
             when (catalog) {
-                is SsmCanCatalog -> SyntheticObdCar.ssmOverCan()
+                is SsmCanCatalog -> SyntheticObdCar.ssmOverCan(syntheticFaults, atRest)
                 J1939Catalog -> SyntheticObdCar.truck()
-                else -> SyntheticObdCar.link(catalog.defined().maker)
+                else -> SyntheticObdCar.link(catalog.defined().maker, faults = syntheticFaults, atRest = atRest)
             }
         }
     }

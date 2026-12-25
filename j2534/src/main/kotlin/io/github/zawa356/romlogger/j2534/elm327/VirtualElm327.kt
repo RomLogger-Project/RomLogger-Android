@@ -3,7 +3,9 @@ package io.github.zawa356.romlogger.j2534.elm327
 import io.github.zawa356.romlogger.j2534.obd.Obd2KLineFraming
 import io.github.zawa356.romlogger.j2534.obd.Obd2Pids
 import io.github.zawa356.romlogger.j2534.obd.Obd2VehicleProfile
+import io.github.zawa356.romlogger.j2534.obd.ObdFaultReads
 import io.github.zawa356.romlogger.j2534.obd.ObdOnUds
+import io.github.zawa356.romlogger.j2534.obd.VirtualObdFaults
 import io.github.zawa356.romlogger.j2534.stream.ByteStreamLink
 import java.io.IOException
 import java.util.Collections
@@ -65,6 +67,8 @@ class VirtualElmEcu @JvmOverloads constructor(
     val target: Int? = null,
     /** Mode 01 values as 0x22 F4xx only (J1979-2). */
     val obdOnUds: Boolean = false,
+    /** Trouble codes; null = service 04 is confirmed and the others are not answered. */
+    val faults: VirtualObdFaults? = null,
     /** Answers to anything else, e.g. SSM; asked first when the request is addressed to this unit alone. */
     val other: (ByteArray) -> ByteArray? = { null },
 ) {
@@ -344,6 +348,8 @@ class VirtualElm327 @JvmOverloads constructor(
 
     private fun answer(e: VirtualElmEcu, req: ByteArray): ByteArray? {
         if (busProtocol.isCan && !functional()) e.other(req)?.let { return it }
+        if (!e.obdOnUds) e.faults?.takeIf { it.handles(req) }?.let { return it.answer(req) }
+        if (e.obdOnUds && ObdFaultReads.isUds(req)) return e.faults?.answerUds(req)
         if (e.obdOnUds) return if (ObdOnUds.refusal(req) != null) null else answer(VirtualElmEcu(e.address, e.profile), byteArrayOf(1, req[2]))?.let { byteArrayOf(0x62, 0xF4.toByte()) + it.drop(1) }
         val sid = req[0].toInt() and 0xFF
         if (sid == 0x21 || sid == 0x22) return record(e, sid, req)
@@ -416,7 +422,9 @@ class VirtualElm327 @JvmOverloads constructor(
 
     private fun withChecksum(address: Int, p: ByteArray): List<String> {
         // Long service 09 data travel in numbered four-byte parts, padded in front.
-        val parts = if (p.size <= 7) listOf(p) else p.drop(3).let { d -> List((4 - d.size % 4) % 4) { 0.toByte() } + d }
+        val codes = p[0].toInt() in setOf(0x43, 0x47)
+        // Three codes per message and no count.
+        val parts = if (codes) p.drop(2).chunked(6).ifEmpty { listOf(emptyList()) }.map { byteArrayOf(p[0]) + it.toByteArray().copyOf(6) } else if (p.size <= 7) listOf(p) else p.drop(3).let { d -> List((4 - d.size % 4) % 4) { 0.toByte() } + d }
             .chunked(4).mapIndexed { i, d -> byteArrayOf(p[0], p[1], (i + 1).toByte()) + d.toByteArray() }
         return parts.map {
             if (!busProtocol.isKLine) return@map hex(if (headers) J1850Framing.answerFrame(busProtocol.framing, address, it) else it)

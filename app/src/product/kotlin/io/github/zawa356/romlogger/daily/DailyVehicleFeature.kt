@@ -234,21 +234,22 @@ class DailyVehicleFeature internal constructor(
     }
 
     /** rc.7: the OBD modes; everything else in this class is the K-line/SSM path. */
-    private val obd = ObdVehiclePath(_ui, { prefs }, scope, access, graph.runSequencer, bluetooth, obdBackend, object : ObdUsbHost {
+    private val obd: ObdVehiclePath = ObdVehiclePath(_ui, { prefs }, scope, access, graph.runSequencer, bluetooth, obdBackend, object : ObdUsbHost {
         override fun ready() = openPort()?.let { usb?.hasPermission(it) } == true
         override fun blocker(): String? {
             val dev = openPort()
             return adapterStartBlocker(dev?.deviceName, dev != null && usb?.hasPermission(dev) == true, identified)
         }
         override fun open() = openUsb(openPort()?.deviceName ?: throw IOException("adapter gone"), reattachable = false) {}
-    }, ::activeCatalog) { scope.launch { refreshUi() } }
+    }, ::activeCatalog, { scope.launch { refreshUi() } }, { synthetic -> faults.atObdRunStart(synthetic) })
 
-    private val faults = FaultCodePath(_ui, { prefs }, scope, access, graph.runSequencer,
+    private val faults: FaultCodePath = FaultCodePath(_ui, { prefs }, scope, access, graph.runSequencer,
         { FaultHistory(DirectoryDefinitionFiles(graph.vehicles.directory(FAULTS))) }, object : FaultCodeHost {
             override fun catalog() = storedCatalog()
             override fun usbOpener(): (() -> UsbBulkIo)? = openPort()?.takeIf { usb?.hasPermission(it) == true }
                 ?.let { dev -> { openUsb(dev.deviceName, reattachable = false) {} } }
             override fun ecuKey(init: SsmInitResponse): String { onEcuIdentified(init.romIdHex()); return ecuKey.orEmpty() }
+            override val obd get() = this@DailyVehicleFeature.obd
         })
 
     private val obdMode: Boolean get() = _ui.value.mode.obd
@@ -1105,6 +1106,7 @@ class DailyVehicleFeature internal constructor(
         val params = obd.params()
         val adapters = obd.adapterUi()
         val blockers = obd.startBlockers()
+        faults.refresh(null)
         _ui.update {
             if (!it.mode.obd) it
             else it.copy(safetyAcknowledged = access.acknowledgement.isAcknowledged, definition = definition, params = params,

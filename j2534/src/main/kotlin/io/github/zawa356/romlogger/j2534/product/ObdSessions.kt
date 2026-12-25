@@ -3,6 +3,7 @@ package io.github.zawa356.romlogger.j2534.product
 import io.github.zawa356.romlogger.core.util.Clock
 import io.github.zawa356.romlogger.core.vehicle.SsmMissingReasons
 import io.github.zawa356.romlogger.core.vehicle.VehicleSafetyRefusedException
+import io.github.zawa356.romlogger.core.vehicle.faults.FaultLink
 import io.github.zawa356.romlogger.core.vehicle.openport.UsbBulkIo
 import io.github.zawa356.romlogger.core.vehicle.openport.VehicleOpenAuthorization
 import io.github.zawa356.romlogger.j2534.api.J2534Exception
@@ -31,11 +32,14 @@ import io.github.zawa356.romlogger.j2534.measure.MissingReason
 import io.github.zawa356.romlogger.j2534.measure.ParameterKey
 import io.github.zawa356.romlogger.j2534.measure.Reading
 import io.github.zawa356.romlogger.j2534.obd.BackendChannelObd2Transport
+import io.github.zawa356.romlogger.j2534.obd.Obd2CanIds
 import io.github.zawa356.romlogger.j2534.obd.Obd2Client
 import io.github.zawa356.romlogger.j2534.obd.Obd2MeasurementSource
 import io.github.zawa356.romlogger.j2534.obd.Obd2ReadOnlyPolicy
 import io.github.zawa356.romlogger.j2534.obd.Obd2Result
 import io.github.zawa356.romlogger.j2534.obd.Obd2Transport
+import io.github.zawa356.romlogger.j2534.obd.ObdFaultReadPolicy
+import io.github.zawa356.romlogger.j2534.obd.ObdFaultReads
 import io.github.zawa356.romlogger.j2534.obd.ObdOnUdsPolicy
 import io.github.zawa356.romlogger.j2534.obd.ObdOnUdsTransport
 import io.github.zawa356.romlogger.j2534.openportcan.OpenPortCanBackendCandidate
@@ -284,6 +288,7 @@ internal class Elm327ObdSession private constructor(
     override val maker: MeasurementSource?,
 ) : SourceObdSession(catalog, authorization) {
     private val protocol = session.info!!.protocol
+    override val faults: FaultLink by lazy { ObdFaultLink(Elm327FaultBus(session)) }
 
     override val info: String = "${displayText(session.info!!.identity)} / ${protocol.name}" + if (session.info!!.obdOnUds) " (UDS)" else ""
 
@@ -307,7 +312,8 @@ internal class Elm327ObdSession private constructor(
             val link = RevocableLink(openAdapter(openLink), authorization)
             try {
                 val set = catalog.maker
-                val policy = if (set == null) Elm327RequestPolicy.OBD else Elm327Policies.obdAnd(set, set.ownersChoice())
+                val values = if (set == null) Elm327RequestPolicy.OBD else Elm327Policies.obdAnd(set, set.ownersChoice())
+                val policy = Elm327Policies.anyOf(values, ObdFaultReads.ELM_POLICY)
                 val session = Elm327Session(link, config, policy)
                 val facts = session.start()
                 val protocol = facts.protocol
@@ -350,6 +356,7 @@ internal class OpenPortObdSession private constructor(
     override val obd: Obd2MeasurementSource,
     override val supported: Set<Int>,
     override val maker: MeasurementSource?,
+    override val faults: FaultLink,
 ) : SourceObdSession(catalog, authorization) {
     override val info: String = "OpenPort 2.0 (${displayText(backend.firmwareVersion())}) / CAN_11BIT_500K"
 
@@ -371,34 +378,38 @@ internal class OpenPortObdSession private constructor(
 
         fun open(catalog: DefinedObdCatalog, authorization: VehicleOpenAuthorization, clock: Clock, openUsb: () -> UsbBulkIo): OpenPortObdSession {
             val set = catalog.maker
-            val policy: TransmitPolicy = ReadOnlyPolicyUnion(listOfNotNull(Obd2ReadOnlyPolicy(), ObdOnUdsPolicy(), set?.let { ManufacturerReadOnlyPolicy(it, it.ownersChoice()) }))
+            val policy: TransmitPolicy = ReadOnlyPolicyUnion(listOfNotNull(Obd2ReadOnlyPolicy(), ObdOnUdsPolicy(), ObdFaultReadPolicy(), set?.let { ManufacturerReadOnlyPolicy(it, it.ownersChoice()) }))
             val makerPairs = set?.ecus.orEmpty().filter { !it.extended && it.target == null }.map { it.requestId to it.responseId }.toSet()
             return openOpenPortCan(authorization, clock, openUsb, policy, makerPairs) { wire, backend, channel ->
                 fun source(uds: Boolean): Obd2MeasurementSource {
                     val plain = FreshTransport(channel, BackendChannelObd2Transport(channel, policy = policy, writeTimeoutMs = WRITE_MS))
                     return Obd2MeasurementSource(Obd2Client(if (uds) ObdOnUdsTransport(plain) else plain, Obd2ReadOnlyPolicy(), RESPONSE_MS), synthetic = false)
                 }
-                var obd = source(uds = false)
+                var uds = false
+                var obd = source(uds)
                 val supported = try {
                     supportedPids { obd.refreshSupport() }
                 } catch (e: IOException) {
                     // A car after J1979 has the same values under UDS identifiers.
                     if (!wire.usable) throw e
-                    obd = source(uds = true)
+                    uds = true
+                    obd = source(uds)
                     (obd.refreshSupport() as? Obd2Result.Ok)?.value ?: throw e
                 }
                 val filters = HashMap<Pair<Int, Int>, Boolean>()
                 filters[0x7E0 to 0x7E8] = true
+                // A filter makes the adapter answer first frames of that unit, so only units that are asked get one.
+                fun filtered(ids: Obd2CanIds) = filters.getOrPut(ids.physicalRequest to ids.response) {
+                    BackendChannelObd2Transport.installFilter(channel, filters.size + 1, ids) == J2534Status.STATUS_NOERROR
+                }
                 val maker = set?.let { d ->
                     ManufacturerMeasurementSource(d, synthetic = false, d.ownersChoice(), responseTimeoutMs = RESPONSE_MS) { ecu ->
-                        // A filter makes the adapter answer first frames of that unit, so only units that are asked get one.
-                        val ready = !ecu.extended && ecu.target == null && filters.getOrPut(ecu.requestId to ecu.responseId) {
-                            BackendChannelObd2Transport.installFilter(channel, filters.size + 1, ecu.canIds()) == J2534Status.STATUS_NOERROR
-                        }
+                        val ready = !ecu.extended && ecu.target == null && filtered(ecu.canIds())
                         if (ready) BackendChannelObd2Transport(channel, ecu.canIds(), policy, writeTimeoutMs = WRITE_MS) else null
                     }
                 }
-                OpenPortObdSession(catalog, authorization, wire, backend, obd, supported, maker)
+                OpenPortObdSession(catalog, authorization, wire, backend, obd, supported, maker,
+                    openPortFaults(wire, channel, policy, uds, RESPONSE_MS) { filtered(TRANSMISSION_IDS) })
             }
         }
     }
@@ -443,6 +454,14 @@ internal fun <T> openOpenPortCan(
         }
         throw IOException("OpenPort: " + (refusal?.text ?: (e as? J2534Exception)?.message ?: (e as? IOException)?.message ?: e.javaClass.simpleName))
     }
+}
+
+internal val TRANSMISSION_IDS = Obd2CanIds(physicalRequest = 0x7E1, response = 0x7E9)
+
+/** [filterTransmission] makes sure that the adapter takes long answers of that unit. */
+internal fun openPortFaults(wire: OpenPortUsbCanWire, channel: BackendChannel, policy: TransmitPolicy, uds: Boolean, responseMs: Int, filterTransmission: () -> Boolean): FaultLink {
+    fun transport(ids: Obd2CanIds) = FreshTransport(channel, BackendChannelObd2Transport(channel, ids, policy, writeTimeoutMs = responseMs))
+    return ObdFaultLink(OpenPortFaultBus(wire, uds, responseMs, transport(Obd2CanIds())) { if (filterTransmission()) transport(TRANSMISSION_IDS) else null })
 }
 
 /** Why a session over [wire] ended by itself, or null. */

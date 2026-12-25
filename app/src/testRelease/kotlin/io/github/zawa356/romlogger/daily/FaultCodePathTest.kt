@@ -44,7 +44,7 @@ class FaultCodePathTest {
     private fun synthetic() = DailyVehicleFeature(graph).also { v ->
         v.setDebugMode(true); v.setSourceMode(VehicleSourceMode.SYNTHETIC_SSM)
         v.loadSyntheticDefinition()
-        v.untilUi("definition") { it.faults.inDefinition && !it.busy }
+        v.untilUi("definition") { it.faults.readable && !it.busy }
     }
 
     private fun DailyVehicleFeature.action(f: () -> Unit) { f(); untilUi("done") { !it.faults.working } }
@@ -108,7 +108,7 @@ class FaultCodePathTest {
         assertFalse(v.ui.value.faults.riskyAllowed)
         assertTrue(v.ui.value.faults.latest == null && v.ui.value.faults.history.isEmpty())
         v.setSourceMode(VehicleSourceMode.SYNTHETIC_SSM); v.loadSyntheticDefinition()
-        v.untilUi("definition of B") { it.faults.inDefinition && !it.busy }
+        v.untilUi("definition of B") { it.faults.readable && !it.busy }
         v.action { v.readFaults() }
         val shown = v.ui.value.faults.latest!!.read.readout.all
         v.action { v.clearFaults(shown) }

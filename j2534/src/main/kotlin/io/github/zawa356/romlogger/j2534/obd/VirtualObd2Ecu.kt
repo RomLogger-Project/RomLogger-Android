@@ -74,6 +74,9 @@ class VirtualObd2Ecu @JvmOverloads constructor(
     /** Mode 01 PIDs the bitmap announces but the ECU never answers (a misbehaving ECU). */
     @Volatile var silentPids: Set<Int> = emptySet()
 
+    /** Trouble codes; null = only [Obd2VehicleProfile.storedDtcs] over service 03. */
+    @Volatile var faults: VirtualObdFaults? = null
+
     /** Requests seen, payload hex, for assertions. */
     val requests: MutableList<ByteArray> = java.util.Collections.synchronizedList(mutableListOf())
 
@@ -126,7 +129,8 @@ class VirtualObd2Ecu @JvmOverloads constructor(
             respond(byteArrayOf(0x7F, sid.toByte(), nrc.toByte()))
             return
         }
-        val answer: ByteArray? = when (sid) {
+        val f = faults?.takeIf { it.handles(req) }
+        val answer: ByteArray? = if (f != null) f.answer(req) else when (sid) {
             0x01 -> mode01(req, functional)
             0x09 -> mode09(req, functional)
             0x03 -> if (req.size == 1) mode03() else negative(sid, 0x12, functional)

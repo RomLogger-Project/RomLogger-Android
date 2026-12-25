@@ -110,7 +110,7 @@ class FaultCodeSessionTest {
         val e = ecu(); val d = FakeOpenPortDevice(clock, e)
         val t = open(d)
         var saved: FaultReadout? = null
-        assertEquals(FaultClearResult.Accepted, session(t).clear(shown, { true }) { saved = it; assertTrue(e.writes().isEmpty(), "saved first"); true })
+        assertEquals(FaultClearResult.Accepted, session(t).clearFaults(shown, { true }) { saved = it; assertTrue(e.writes().isEmpty(), "saved first"); true })
         assertEquals(shown, saved!!.all)
         assertContentEquals(frame, e.writes().single())
         assertTrue(e.requests.filter { it[4] != 0xB8.toByte() }.all { SsmRequestAllowlist.check(it) == null })
@@ -123,7 +123,7 @@ class FaultCodeSessionTest {
         fun refused(problem: FaultProblem, confirmed: Set<String> = shown, allowed: () -> Boolean = { true }, save: Boolean = true, change: FakeVehicleTransport.() -> Unit = {}) {
             val e = ecu(); val s = session(open(FakeOpenPortDevice(clock, e)))
             e.change()
-            assertEquals(FaultClearResult.NotSent(problem), s.clear(confirmed, allowed) { save })
+            assertEquals(FaultClearResult.NotSent(problem), s.clearFaults(confirmed, allowed) { save })
             assertTrue(e.writes().isEmpty(), "$problem")
         }
         refused(FaultProblem.NOT_ALLOWED, allowed = { false })
@@ -142,26 +142,26 @@ class FaultCodeSessionTest {
     @Test fun missingSpeedItemRefuses() {
         val c = catalogOf(SyntheticProductDefinition.bytes().decodeToString().replace("name=\"Vehicle Speed\"", "name=\"Something\""))
         val e = ecu()
-        assertEquals(FaultClearResult.NotSent(FaultProblem.MOTION_UNKNOWN), session(e, c).clear(shown, { true }) { true })
+        assertEquals(FaultClearResult.NotSent(FaultProblem.MOTION_UNKNOWN), session(e, c).clearFaults(shown, { true }) { true })
         assertTrue(e.rejected.isEmpty() && e.writes().isEmpty())
     }
 
     @Test fun withoutAConfirmationTheResultIsUnknownAndItIsNotSentAgain() {
         val silent = ecu().apply { silentWhen = { it[4] == 0xB8.toByte() } }
-        assertEquals(FaultClearResult.Unknown, session(open(FakeOpenPortDevice(clock, silent))).clear(shown, { true }) { true })
+        assertEquals(FaultClearResult.Unknown, session(open(FakeOpenPortDevice(clock, silent))).clearFaults(shown, { true }) { true })
         assertEquals(1, silent.writes().size)
 
         // The adapter never confirms the transmission: it may have been sent.
         val e = ecu(); val d = FakeOpenPortDevice(clock, e); val s = session(open(d))
         var asked = 0
-        assertEquals(FaultClearResult.Unknown, s.clear(shown, { if (asked++ == 1) d.dropNextReplyFor.add("o"); true }) { true })
+        assertEquals(FaultClearResult.Unknown, s.clearFaults(shown, { if (asked++ == 1) d.dropNextReplyFor.add("o"); true }) { true })
         assertEquals(1, e.writes().size)
     }
 
     @Test fun aRevokedLinkSendsNothing() {
         val auth = authorization(); val e = ecu(); val s = session(open(FakeOpenPortDevice(clock, e), auth))
         var asked = 0
-        assertEquals(FaultClearResult.NotSent(FaultProblem.LINK_REFUSED), s.clear(shown, { if (asked++ == 1) auth.revoke(); true }) { true })
+        assertEquals(FaultClearResult.NotSent(FaultProblem.LINK_REFUSED), s.clearFaults(shown, { if (asked++ == 1) auth.revoke(); true }) { true })
         assertTrue(e.writes().isEmpty())
     }
 
@@ -181,8 +181,8 @@ class FaultCodeSessionTest {
     @Test fun theSyntheticEcuForgetsItsCodesAndWithTheEngineRunningRefuses() {
         val memory = SyntheticFaultMemory()
         assertEquals(FaultClearResult.NotSent(FaultProblem.NOT_AT_REST),
-            session(SyntheticSsmEcu(clock, faults = memory)).clear(shown, { true }) { true })
-        assertEquals(FaultClearResult.Accepted, session(SyntheticSsmEcu(clock, atRest = true, faults = memory)).clear(shown, { true }) { true })
+            session(SyntheticSsmEcu(clock, faults = memory)).clearFaults(shown, { true }) { true })
+        assertEquals(FaultClearResult.Accepted, session(SyntheticSsmEcu(clock, atRest = true, faults = memory)).clearFaults(shown, { true }) { true })
         assertEquals(FaultReadout(emptyList(), emptyList(), 1), assertIs<FaultReadResult.Read>(session(SyntheticSsmEcu(clock, faults = memory)).read()).readout)
     }
 }

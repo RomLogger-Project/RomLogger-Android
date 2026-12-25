@@ -29,6 +29,8 @@ import io.github.zawa356.romlogger.core.vehicle.daily.DailyRunAuthorization
 import io.github.zawa356.romlogger.core.vehicle.daily.DailyVehicleAccess
 import io.github.zawa356.romlogger.core.vehicle.daily.DailyVehicleLimits
 import io.github.zawa356.romlogger.core.vehicle.daily.RunStartTrigger
+import io.github.zawa356.romlogger.core.vehicle.faults.FaultLink
+import io.github.zawa356.romlogger.core.vehicle.faults.FaultProblem
 import io.github.zawa356.romlogger.core.vehicle.openport.UsbBulkIo
 import io.github.zawa356.romlogger.core.vehicle.product.ProductCatalog
 import io.github.zawa356.romlogger.j2534.measure.DefinitionConfidence
@@ -68,7 +70,7 @@ internal interface ObdUsbHost {
 
 /**
  * rc.7: the OBD modes of [DailyVehicleFeature] ([VehicleSourceMode.obd]): items, device choice, start checks
- * and the source of a run. Read only. Everything about the K-line/SSM path stays in the feature.
+ * and the source of a run; read only except for clearing trouble codes ([withFaults]). Everything about the K-line/SSM path stays in the feature.
  */
 internal class ObdVehiclePath(
     private val ui: MutableStateFlow<VehicleUi>,
@@ -84,6 +86,8 @@ internal class ObdVehiclePath(
     private val definition: () -> ProductCatalog?,
     /** Rebuilds the UI state ([DailyVehicleFeature.refreshUi]). */
     private val refresh: () -> Unit,
+    /** For a run about to start: reads the trouble codes over its first link. */
+    private val faultsAtStart: (synthetic: Boolean) -> (ObdSession) -> Unit,
 ) {
     // ---- items ----------------------------------------------------------------------------
 
@@ -321,21 +325,19 @@ internal class ObdVehiclePath(
             is DailyVehicleAccess.Result.Authorized -> r.authorization
             is DailyVehicleAccess.Result.Refused -> refuse(r.reason)
         }
-        val links = when {
-            auth == null -> SyntheticLinks(backend.synthetic(cat))
-            target != null -> RunLinks(auth, { true }, overCan = false) { guard ->
-                backend.elm327(cat, auth) { bluetooth.open(target.first, target.second, guard) }
-            }
-            else -> RunLinks(auth, usb::ready, overCan = true) { guard ->
-                backend.openPortCan(cat, auth, SystemClock) { EndableUsbIo(usb.open()).also { io -> guard.track(AutoCloseable { io.end() }) } }
-            }
-        }
+        val links = if (auth == null) SyntheticLinks(backend.synthetic(cat)) else vehicleLinks(cat, auth, target)
         val run = Run(auth, synthetic)
+        var readFaults: ((ObdSession) -> Unit)? = faultsAtStart(synthetic)
         val source = ObdEcuSource(links, cat, scope, if (synthetic) Provenance.SYNTHETIC else Provenance.MEASURED, SystemClock,
             // The USB calls are short; cutting them would leave the CAN channel open in the adapter. Over Bluetooth nothing needs closing.
             stopGraceMs = if (bt) 0 else 3_000,
             maxTargetHz = limits.ecuHz.endInclusive,
-            onOpened = { s -> run.opened = Seen(null); showAdapter(s) },
+            onOpened = { s ->
+                run.opened = Seen(null)
+                showAdapter(s)
+                // Not again after a reconnect.
+                readFaults?.let { readFaults = null; it(s) }
+            },
             onOpenFailed = { e ->
                 if (bt || usb.ready()) obdOpenResult(e, bt)?.let { run.opened = it }
             })
@@ -348,6 +350,47 @@ internal class ObdVehiclePath(
         ui.update { it.copy(message = null, linkLine = tr("接続中")) }
         return Bound(SourceBinding(Tapped(run, source), AcquisitionRequest(ids, targetHz)), auth)
     }
+
+    /** J1939 is only listened to. */
+    val faultsReadable: Boolean get() = catalog().makerSetId != ObdProduct.J1939
+
+    /**
+     * A link of its own outside a recording, under the rules of a manual run. [action] returns what to tell the
+     * owner, or null; so does this. Its second argument says whether the link may still be used.
+     */
+    fun withFaults(action: (FaultLink, () -> Boolean) -> String?): String? {
+        startBlockers().firstOrNull()?.let { return it }
+        val bt = ui.value.mode == VehicleSourceMode.ELM327_BLUETOOTH
+        val cat = catalog()
+        fun run(session: ObdSession, valid: () -> Boolean): String? = session.use {
+            val faults = it.faults ?: return tr("この方式では故障コードを読めません")
+            action(faults, valid)
+        }
+        if (syntheticSelected) return run(backend.synthetic(cat, atRest = true).open()) { true }
+        val target = if (bt) target() ?: return tr("Bluetooth のアダプターを確認してください") else null
+        val auth = when (val r = access.authorizeRun(RunStartTrigger.MANUAL, usbAutoStartEnabled = false)) {
+            is DailyVehicleAccess.Result.Refused -> return r.reason
+            is DailyVehicleAccess.Result.Authorized -> r.authorization
+        }
+        try {
+            val session = try {
+                vehicleLinks(cat, auth, target).open()
+            } catch (e: Exception) {
+                if (obdOpenResult(e, bt)?.let { it.issue == null } == true) return FaultCodePath.text(FaultProblem.ECU_NO_ANSWER)
+                throw e
+            }
+            return run(session) { !auth.isRevoked }
+        } finally {
+            access.endRun(auth.runToken)
+        }
+    }
+
+    private fun vehicleLinks(cat: ObdCatalog, auth: DailyRunAuthorization, target: Pair<String, BtLinkKind>?): RunLinks =
+        if (target != null) RunLinks(auth, { true }, overCan = false) { guard ->
+            backend.elm327(cat, auth) { bluetooth.open(target.first, target.second, guard) }
+        } else RunLinks(auth, usb::ready, overCan = true) { guard ->
+            backend.openPortCan(cat, auth, SystemClock) { EndableUsbIo(usb.open()).also { io -> guard.track(AutoCloseable { io.end() }) } }
+        }
 
     private fun refuse(text: String): Nothing { message(text); throw VehicleStartRefused(text) }
 

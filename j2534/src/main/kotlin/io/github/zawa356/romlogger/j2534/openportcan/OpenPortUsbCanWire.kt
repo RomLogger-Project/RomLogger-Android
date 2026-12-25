@@ -1,6 +1,9 @@
 package io.github.zawa356.romlogger.j2534.openportcan
 
 import io.github.zawa356.romlogger.core.util.Clock
+import io.github.zawa356.romlogger.core.vehicle.faults.FaultClearAnswer
+import io.github.zawa356.romlogger.core.vehicle.faults.FaultClearPermit
+import io.github.zawa356.romlogger.core.vehicle.faults.ObdClearRequest
 import io.github.zawa356.romlogger.core.vehicle.field.FieldVehicleLimits
 import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortCloseAck
 import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortSession
@@ -10,7 +13,9 @@ import io.github.zawa356.romlogger.core.vehicle.openport.VehicleOpenAuthorizatio
 import io.github.zawa356.romlogger.j2534.api.J2534Exception
 import io.github.zawa356.romlogger.j2534.api.J2534Protocol
 import io.github.zawa356.romlogger.j2534.api.J2534Status as S
+import io.github.zawa356.romlogger.j2534.api.J2534TxFlags
 import io.github.zawa356.romlogger.j2534.api.TransmitPolicy
+import io.github.zawa356.romlogger.j2534.can.J2534CanData
 import io.github.zawa356.romlogger.j2534.kline.UsbBulkIoFactory
 import io.github.zawa356.romlogger.j2534.obd.Obd2ReadOnlyPolicy
 import java.util.concurrent.locks.ReentrantLock
@@ -311,6 +316,31 @@ class OpenPortUsbCanWire @JvmOverloads constructor(
         Unit
     }
 
+    /**
+     * Sends service 0x04, the only request here that changes something, once to each of [requestIds] until one
+     * does not accept; [answer] waits for the answer of the unit just asked. The vehicle's voltage is checked
+     * before each, as for every request.
+     */
+    internal fun clearFaults(permit: FaultClearPermit, requestIds: List<Int>, answer: (Int) -> FaultClearAnswer): List<FaultClearAnswer> {
+        val answers = ArrayList<FaultClearAnswer>()
+        guard.allowClear(permit, requestIds)
+        try {
+            for (id in requestIds) {
+                val before = sentCounts[CLEAR_VERB]
+                answers += try {
+                    transmit(J2534Protocol.ISO15765, J2534TxFlags.ISO15765_FRAME_PAD, J2534CanData.build(id, ObdClearRequest.bytes()), CLEAR_BUDGET_MS)
+                    answer(id)
+                } catch (_: J2534Exception) {
+                    if (sentCounts[CLEAR_VERB] == before) FaultClearAnswer.NOT_SENT else FaultClearAnswer.UNKNOWN
+                }
+                if (answers.last() != FaultClearAnswer.ACCEPTED) break
+            }
+        } finally {
+            guard.endClear()
+        }
+        return answers
+    }
+
     override fun poll(protocolId: Int, timeoutMs: Int): OpenPortCanRecord? {
         val deadline = clock.nowMs() + timeoutMs.coerceAtLeast(0)
         while (true) {
@@ -593,6 +623,8 @@ class OpenPortUsbCanWire @JvmOverloads constructor(
         /** The only one the vehicle mode opens. */
         const val VEHICLE_BIT_RATE = 500_000
         private const val ID_BYTES = 4
+        private const val CLEAR_VERB = "att6"
+        private const val CLEAR_BUDGET_MS = 300
         private const val ADAPTER_BUDGET_MS = 1_000
         private const val MAX_PLAUSIBLE_MV = 60_000
         private const val MAX_STALE_READS = 16

@@ -258,10 +258,10 @@ data class ObdAdapterUi(
     val makerSetId: String? = null,
 )
 
-/** Trouble codes of the K-line path (OBD modes: not supported yet). */
+/** Trouble codes read the way of the current mode: Subaru's own over K-line, the standard ones over OBD-II. */
 data class FaultUi(
-    /** The definition has trouble codes for the ECU. */
-    val inDefinition: Boolean = false,
+    /** The definition has trouble codes for the ECU, or the OBD mode can ask for them. */
+    val readable: Boolean = false,
     val latest: LatestFaults? = null,
     /** Newest first. */
     val history: List<FaultEvent> = emptyList(),
