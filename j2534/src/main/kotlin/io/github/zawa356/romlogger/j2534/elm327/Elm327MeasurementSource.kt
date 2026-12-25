@@ -29,7 +29,11 @@ class Elm327MeasurementSource @JvmOverloads constructor(
     private val multiPid: Boolean = false,
 ) : MeasurementSource {
     private val client = Obd2Client(transport)
-    private val single = Obd2MeasurementSource(client, synthetic, if (protocol.isCan) VehicleProtocol.OBD2_ISO15765 else VehicleProtocol.OBD2_KLINE)
+    private val single = Obd2MeasurementSource(client, synthetic, when {
+        protocol.isCan -> VehicleProtocol.OBD2_ISO15765
+        protocol.isKLine -> VehicleProtocol.OBD2_KLINE
+        else -> VehicleProtocol.OBD2_J1850
+    })
     private val batchPossible = multiPid && protocol.isCan
     private var failedBatches = 0
 

@@ -1,9 +1,11 @@
 package io.github.zawa356.romlogger.j2534.elm327
 
 import io.github.zawa356.romlogger.j2534.obd.Obd2ReadOnlyPolicy
+import io.github.zawa356.romlogger.j2534.obd.ObdOnUds
+import io.github.zawa356.romlogger.j2534.ssmcan.SsmCanReads
 
-/** Where a request would go. [requestId] is the CAN id, or null on K-Line. */
-data class Elm327Destination(val protocol: Elm327Protocol?, val functional: Boolean, val requestId: Int?)
+/** Where a request would go. [requestId] is the CAN id, or null on K-Line and J1850; [target] the unit address of extended addressing. */
+data class Elm327Destination(val protocol: Elm327Protocol?, val functional: Boolean, val requestId: Int?, val target: Int? = null)
 
 /**
  * Decides which request payloads (service id first) may be sent. Injectable so that a
@@ -18,6 +20,14 @@ fun interface Elm327RequestPolicy {
         /** Standard OBD-II services 01 and 09 ([Obd2ReadOnlyPolicy]). */
         @JvmField
         val STANDARD_OBD: Elm327RequestPolicy = Obd2ReadOnlyPolicy().let { p -> Elm327RequestPolicy { payload, _ -> p.checkPayload(payload) } }
+
+        /** [STANDARD_OBD] and the same values over UDS ([ObdOnUds]), the latter on CAN only. */
+        @JvmField
+        val OBD: Elm327RequestPolicy = Elm327RequestPolicy { payload, d ->
+            if (d.protocol?.isCan != true || payload.firstOrNull() != ObdOnUds.SERVICE) STANDARD_OBD.check(payload, d)
+            else if (d.target != null || d.requestId?.let { Obd2ReadOnlyPolicy.isFunctional(it, it > 0x7FF) || Obd2ReadOnlyPolicy.isPhysical(it, it > 0x7FF) } == false) "not an OBD request id"
+            else ObdOnUds.refusal(payload)
+        }
     }
 }
 
@@ -28,7 +38,7 @@ fun interface Elm327RequestPolicy {
  *
  * Deliberately absent, among others: `AT PP` (programmable parameters, persistent), `AT WM`
  * and `AT SW` other than 00 (periodic transmissions), `AT BRD`/`BRT` (baud rate), `AT LP`
- * (sleep), `AT MA`/`MR`/`MT` (monitoring), `AT SP` with a protocol number (stored in the
+ * (sleep), `AT MA`/`MR`/`MT` (monitoring; `AT MP` for known messages in a listening session only), `AT SP` with a protocol number (stored in the
  * adapter's EEPROM; `AT TP` does the same without storing), `AT CAF0`, `AT CFC0`, `AT RTR`,
  * `AT BI`, `AT FI`/`SI`, `AT IIA`, `AT CEA`, `AT SD`, `AT @3`, all `ST…` commands.
  */
@@ -39,8 +49,14 @@ object Elm327Allowlist {
         "ATM0", "ATAL", "ATCAF1", // do not store the protocol, long messages, automatic PCI
         "ATAT[012]", "ATST(?!00)[0-9A-F]{2}", // adapter-side waiting time
         "ATSW00", // stop the periodic K-Line keep-alive
-        "ATSP0", "ATTP[3-9]", "ATDPN", // protocol
+        "ATSP0", "ATTP[1-9]", "ATDPN", // protocol
     ).map { Regex(it) }
+
+    /** A session that only listens: J1939, no acknowledging, raw identifiers, one message of a known kind. No request is ever sent. */
+    private val LISTEN = setOf("ATTPA", "ATCSM1", "ATJHF0") + J1939Parameters.PGNS.map(::monitorCommand)
+
+    /** Waits for one message of parameter group [pgn]. */
+    fun monitorCommand(pgn: Int): String = "ATMP%04X1".format(pgn)
 
     /**
      * Services any policy may at most allow: SAE J1979 read services, KWP2000 0x1A/0x21 and
@@ -61,24 +77,28 @@ object Elm327Allowlist {
      * id, data and mode of the flow control frame the adapter itself sends after a first frame.
      */
     fun pairCommands(pair: Elm327Address): Set<String> =
-        (pair.headerCommands + pair.filterCommand + "ATFCSM0").toSet() +
-            if (pair.standard) emptySet() else setOf(pair.flowControlId, FLOW_CONTROL_DATA, "ATFCSM1")
+        (pair.headerCommands + pair.filterCommand + "ATFCSM0" + pair.extensionCommand).toSet() +
+            if (pair.standard) emptySet() else setOf(pair.flowControlId, pair.flowControlData, "ATFCSM1")
 
     /** [line] without CR, upper case, no spaces; [pair] is the pair being selected, if any. */
-    fun checkAt(line: String, pair: Elm327Address? = null): String? =
-        if (AT.any { it.matches(line) } || pair != null && line in pairCommands(pair)) null else "adapter command is not in the allowlist"
+    fun checkAt(line: String, pair: Elm327Address? = null, listening: Boolean = false): String? =
+        if (AT.any { it.matches(line) } || listening && line in LISTEN || pair != null && line in pairCommands(pair)) null else "adapter command is not in the allowlist"
 
     fun checkRequest(payload: ByteArray, destination: Elm327Destination, policy: Elm327RequestPolicy): String? {
         if (payload.isEmpty()) return "empty request"
-        if (payload.size > MAX_REQUEST) return "request longer than $MAX_REQUEST bytes"
+        val room = if (destination.target == null) MAX_REQUEST else MAX_REQUEST - 1
+        if (payload.size > room) return "request longer than $room bytes"
+        if (destination.protocol == Elm327Protocol.J1939) return "nothing is sent on J1939"
         val sid = payload[0].toInt() and 0xFF
-        if (sid !in READ_SERVICES) return "service 0x%02X is not a read service".format(sid)
+        // Subaru's own service numbers count as reads only in their exact form and at their own address.
+        if (sid !in READ_SERVICES && SsmCanReads.refusal(destination, payload) != null) return "service 0x%02X is not a read service".format(sid)
         return policy.check(payload.copyOf(), destination)
     }
 
     fun isDiagnosticResponseId(id: Int, framing: Elm327Framing): Boolean = when (framing) {
         Elm327Framing.CAN_11BIT -> id in 0x7E8..0x7EF
         Elm327Framing.CAN_29BIT -> id and 0xFF.inv() == 0x18DAF100
+        Elm327Framing.J1939 -> false
         else -> id in 0..0xFF
     }
 }

@@ -121,6 +121,19 @@ class ManufacturerDefinitionsTest {
      * Torque letters: A = 0 … Z = 25, AA = 26, AB = 27, AC = 28, AH = 33, AI = 34, AY = 50.
      */
     private val positions = listOf(
+        Field("bmw_i3.hv_soc", 0, 75.0, 0x02, 0xEE),
+        Field("bmw_i3.soc_limit_max", 2, 90.0, 0x03, 0x84),
+        Field("bmw_i3.soc_limit_min", 4, 10.0, 0x00, 0x64),
+        Field("bmw_i3.cell_min", 0, 3.6, 0x0E, 0x10),
+        Field("bmw_i3.cell_max", 2, 3.7, 0x0E, 0x74),
+        Field("bmw_i3.hv_temp_min", 0, -5.0, 0xFE, 0x0C),
+        Field("bmw_i3.hv_temp_max", 2, 25.0, 0x09, 0xC4),
+        Field("bmw_i3.hv_temp_avg", 4, 20.0, 0x07, 0xD0),
+        Field("bmw_i3.aux_battery_temp", 0, 20.0, 0x00, 0xC8),
+        Field("bmw_i3.aux_voltage", 2, 14.0, 0x7D, 0x00),
+        Field("bmw_i3.aux_current", 4, 40.0, 0x07, 0xD0),
+        Field("mini_cooper_se.hv_soh", 3, 95.0, 95),
+        Field("mini_cooper_se.hv_temp_avg", 4, 20.0, 0x07, 0xD0),
         Field("ford_67_powerstroke.egt_11", 1, 410.0, 0x11, 0x94),
         Field("ford_67_powerstroke.egt_12", 3, 410.0, 0x11, 0x94),
         Field("ford_67_powerstroke.egt_13", 5, 410.0, 0x11, 0x94),

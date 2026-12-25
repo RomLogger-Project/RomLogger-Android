@@ -84,7 +84,7 @@ class Obd2PolicyAndPidsTest {
         assertEquals(655.35, p.getValue(0x10).decode(b(0xFF, 0xFF)))
         assertEquals(100.0, p.getValue(0x11).decode(b(0xFF)))
         assertEquals(14.0, p.getValue(0x42).decode(b(0x36, 0xB0)))
-        assertEquals(setOf("°C", "rpm", "km/h", "g/s", "%", "V", "kPa", "°", "s", "km", "ratio", "L/h"), p.values.map { it.unit }.toSet())
+        assertEquals(setOf("°C", "rpm", "km/h", "g/s", "%", "V", "kPa", "°", "s", "km", "ratio", "L/h", "Nm"), p.values.map { it.unit }.toSet())
     }
 
     @Test

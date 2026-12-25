@@ -82,7 +82,7 @@ class SyntheticVehiclesTest {
         // Turbo: a PID above 0x60 exists, so the walk goes on to bitmap 0x60.
         val turbo = rig(SyntheticVehicles.TURBO_PETROL)
         val turboSet = assertIs<Obd2Result.Ok<Set<Int>>>(turbo.source.refreshSupport()).value
-        assertTrue(0x60 in turboSet && 0x61 in turboSet && 0x80 !in turboSet, "$turboSet")
+        assertTrue(0x60 in turboSet && 0x65 in turboSet && 0x80 !in turboSet, "$turboSet")
         assertEquals(listOf(0x00, 0x20, 0x40, 0x60), turbo.ecu.requests.map { it[1].toInt() and 0xFF })
     }
 
@@ -186,8 +186,8 @@ class SyntheticVehiclesTest {
     fun keysOutsideTheCatalogueAreNotRequested() {
         val turbo = rig(SyntheticVehicles.TURBO_PETROL).also { it.source.refreshSupport() }
         val before = turbo.ecu.requests.size
-        // The ECU announces 0x61, but this client has no decoder: no value is made up.
-        val noDecoder = missing(turbo.read(0x61))
+        // The ECU announces 0x65, but this client has no decoder: no value is made up.
+        val noDecoder = missing(turbo.read(0x65))
         assertEquals(MissingReason.NOT_DEFINED, noDecoder.reason)
         assertEquals(SupportEvidence.ECU_DECLARED_SUPPORTED, noDecoder.evidence)
         val foreign = ParameterKey("ssm.rpm", VehicleProtocol.SSM2_KLINE, DataOrigin.MANUFACTURER_SPECIFIC, "Engine speed", "rpm")

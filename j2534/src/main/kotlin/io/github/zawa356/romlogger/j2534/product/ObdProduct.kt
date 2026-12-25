@@ -1,12 +1,16 @@
 package io.github.zawa356.romlogger.j2534.product
 
 import io.github.zawa356.romlogger.core.definitions.ParameterCatalog
+import io.github.zawa356.romlogger.core.i18n.tr
 import io.github.zawa356.romlogger.core.util.Clock
+import io.github.zawa356.romlogger.core.vehicle.VehicleSafetyRefusedException
 import io.github.zawa356.romlogger.core.vehicle.openport.UsbBulkIo
 import io.github.zawa356.romlogger.core.vehicle.openport.VehicleOpenAuthorization
+import io.github.zawa356.romlogger.core.vehicle.product.ProductCatalog
 import io.github.zawa356.romlogger.j2534.elm327.Elm327Config
 import io.github.zawa356.romlogger.j2534.elm327.Elm327Exception
 import io.github.zawa356.romlogger.j2534.elm327.Elm327Session
+import io.github.zawa356.romlogger.j2534.elm327.J1939Parameters
 import io.github.zawa356.romlogger.j2534.maker.ManufacturerCatalog
 import io.github.zawa356.romlogger.j2534.measure.DefinitionConfidence
 import io.github.zawa356.romlogger.j2534.stream.ByteStreamLink
@@ -18,7 +22,9 @@ import java.io.IOException
  */
 
 /** A manufacturer definition set the owner can pick. None is verified on a vehicle. */
-data class MakerSet(val id: String, val make: String, val scope: String, val published: Int, val predicted: Int)
+data class MakerSet(val id: String, val make: String, val scope: String, val published: Int, val predicted: Int,
+    /** Its items come from the definition file the owner loaded, so nothing is known about their number here. */
+    val fromDefinitionFile: Boolean = false)
 
 /**
  * One item of [ObdCatalog]. [parameterId] is a product id: the StandardParameters id where the
@@ -40,6 +46,9 @@ interface ObdCatalog {
     /** sha256 hex of ids, names, units and definitions: changes whenever a recorded value could mean something else. */
     val fingerprint: String
     val makerSetId: String?
+
+    /** Items that change slowly, for [ObdReadSchedule]. */
+    val slow: Set<String> get() = emptySet()
 }
 
 /**
@@ -92,15 +101,30 @@ fun interface ObdSessionFactory {
 }
 
 object ObdProduct {
+    /** Subaru's own protocol over CAN with the owner's logger definition; its catalog is [ssmOverCan]. */
+    const val SSM_OVER_CAN = "subaru_ssm_can"
+
+    /** Heavy vehicles, listened to only; ELM327 only. */
+    const val J1939 = "j1939_trucks"
+
     private val sets by lazy { ManufacturerCatalog.loadAll() }
 
-    fun makerSets(): List<MakerSet> = sets.map { d ->
+    fun makerSets(): List<MakerSet> = listOf(
+        MakerSet(SSM_OVER_CAN, tr("スバル"), tr("SSM（CAN 世代、およそ2007年以降）"), 0, 0, fromDefinitionFile = true),
+        MakerSet(J1939, tr("大型車"), tr("J1939（受信のみ、ELM327 用）"), J1939Parameters.ALL.size, 0),
+    ) + sets.map { d ->
         val predicted = d.parameters.count { it.definition.confidence == DefinitionConfidence.PREDICTED }
         MakerSet(d.id, d.make, d.scope, d.parameters.size - predicted, predicted)
     }
 
-    /** Throws IllegalArgumentException for an unknown [makerSetId]. */
-    fun catalog(makerSetId: String?): ObdCatalog = definedCatalog(makerSetId)
+    /** Throws IllegalArgumentException for an unknown [makerSetId]. [SSM_OVER_CAN] has no items without a definition. */
+    fun catalog(makerSetId: String?): ObdCatalog = when (makerSetId) {
+        SSM_OVER_CAN -> SsmCanCatalog(null)
+        J1939 -> J1939Catalog
+        else -> definedCatalog(makerSetId)
+    }
+
+    fun ssmOverCan(definition: ProductCatalog?): ObdCatalog = SsmCanCatalog(definition)
 
     private fun definedCatalog(makerSetId: String?) = DefinedObdCatalog(
         makerSetId?.let { id -> requireNotNull(sets.firstOrNull { it.id == id }) { "unknown manufacturer set" } },
@@ -110,7 +134,16 @@ object ObdProduct {
 
     /** [openLink] opens the Bluetooth link and is called once per session; [authorization] stops all sending once revoked. */
     fun elm327(catalog: ObdCatalog, authorization: VehicleOpenAuthorization, openLink: () -> ByteStreamLink): ObdSessionFactory =
-        elm327(catalog.defined(), authorization, synthetic = false, openLink = openLink)
+        elm327Any(catalog, authorization, synthetic = false, Elm327Config(tryObdOnUds = true), openLink)
+
+    internal fun elm327Any(catalog: ObdCatalog, authorization: VehicleOpenAuthorization, synthetic: Boolean, config: Elm327Config, openLink: () -> ByteStreamLink) =
+        ObdSessionFactory {
+            when (catalog) {
+                is SsmCanCatalog -> SsmCanObdSession.openElm327(catalog, authorization, config, openLink)
+                J1939Catalog -> J1939ObdSession.open(authorization, config, openLink)
+                else -> Elm327ObdSession.open(catalog.defined(), authorization, synthetic, config, openLink)
+            }
+        }
 
     internal fun elm327(
         catalog: DefinedObdCatalog,
@@ -128,16 +161,26 @@ object ObdProduct {
      * become true, close the session, then revoke.
      */
     fun openPortCan(catalog: ObdCatalog, authorization: VehicleOpenAuthorization, clock: Clock, openUsb: () -> UsbBulkIo): ObdSessionFactory =
-        catalog.defined().let { c -> ObdSessionFactory { OpenPortObdSession.open(c, authorization, clock, openUsb) } }
+        when (catalog) {
+            is SsmCanCatalog -> ObdSessionFactory { SsmCanObdSession.openOpenPort(catalog, authorization, clock, openUsb) }
+            J1939Catalog -> ObdSessionFactory { throw VehicleSafetyRefusedException("J1939 needs an ELM327 adapter") }
+            else -> catalog.defined().let { c -> ObdSessionFactory { OpenPortObdSession.open(c, authorization, clock, openUsb) } }
+        }
 
     /** Sources and licences of the manufacturer definitions (THIRD_PARTY_NOTICES.md of the repository). */
     fun definitionSources(): String =
         checkNotNull(ObdProduct::class.java.getResourceAsStream("/THIRD_PARTY_NOTICES.md")) { "notices missing" }.use { it.readBytes().toString(Charsets.UTF_8) }
 
     /** In-process ELM327 with a made-up car, for debug mode and tests; values are SYNTHETIC. */
-    fun synthetic(catalog: ObdCatalog): ObdSessionFactory = catalog.defined().let { c ->
+    fun synthetic(catalog: ObdCatalog): ObdSessionFactory {
         val always = object : VehicleOpenAuthorization { override val isRevoked = false }
-        elm327(c, always, synthetic = true) { SyntheticObdCar.link(c.maker) }
+        return elm327Any(catalog, always, synthetic = true, Elm327Config()) {
+            when (catalog) {
+                is SsmCanCatalog -> SyntheticObdCar.ssmOverCan()
+                J1939Catalog -> SyntheticObdCar.truck()
+                else -> SyntheticObdCar.link(catalog.defined().maker)
+            }
+        }
     }
 
     /** Identifies an ELM327 adapter (`ATZ`/`ATI`), nothing sent to the vehicle. Returns its version text; closes [link]. */

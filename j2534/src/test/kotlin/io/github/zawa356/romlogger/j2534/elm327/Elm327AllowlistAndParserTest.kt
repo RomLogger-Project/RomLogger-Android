@@ -25,23 +25,25 @@ class Elm327AllowlistAndParserTest {
     fun forbiddenAdapterCommandsAreRefused() {
         val forbidden = listOf(
             "ATPPS", "ATPP0CSV23", "ATPPFFON", "ATWM8110F13E", "ATSW01", "ATSW96", "ATSW", "ATBRD10", "ATBRT0F", "ATLP", "ATMA", "ATMR10", "ATMT10",
-            "ATSP6", "ATSP00", "ATTP0", "ATTP1", "ATTPA", "ATCAF0", "ATFCSM1", "ATFCSH7E0", "ATRTR", "ATBI", "ATFI", "ATSI", "ATIIA01", "ATSD55", "ATCEA10",
+            "ATSP6", "ATSP00", "ATTP0", "ATTPA", "ATCAF0", "ATFCSM1", "ATFCSH7E0", "ATRTR", "ATBI", "ATFI", "ATSI", "ATIIA01", "ATSD55", "ATCEA10",
             "ATSH000", "ATSH7E8", "ATSH123", "ATSH8110F1", "ATSHDB33F2", "ATCRA123", "ATCRA7E0", "ATCRA18DA10F1", "ATCRA", "ATSH7E0", "ATCRA7E8", "ATCP18", "ATFCSM0", "ATST00", "ATCP1F", "ATR0",
             "STPX", "STP33", "", "\r", "ATI\r04", "ATI 04", "atz", "ATZ0", "04", "0100",
         )
         for (l in forbidden) assertNotNull(Elm327Allowlist.checkAt(l), l)
-        for (l in listOf("ATZ", "ATSW00", "ATTP6")) assertNull(Elm327Allowlist.checkAt(l), l)
+        for (l in listOf("ATZ", "ATSW00", "ATTP1", "ATTP6")) assertNull(Elm327Allowlist.checkAt(l), l)
     }
 
     @Test
     fun addressingIsLimitedToTheSelectedPair() {
         val abs = Elm327Address.manufacturer(0x784, 0x785)!!
-        assertEquals(setOf("ATSH784", "ATCRA785", "ATFCSH784", "ATFCSD300000", "ATFCSM1", "ATFCSM0"), Elm327Allowlist.pairCommands(abs))
+        assertEquals(setOf("ATSH784", "ATCRA785", "ATFCSH784", "ATFCSD300000", "ATFCSM1", "ATFCSM0", "ATCEA"), Elm327Allowlist.pairCommands(abs))
         for (l in Elm327Allowlist.pairCommands(abs)) assertNull(Elm327Allowlist.checkAt(l, abs), l)
-        for (l in listOf("ATSH7E0", "ATCRA784", "ATFCSH785", "ATFCSH7DF", "ATFCSD310000", "ATFCSD300000AA", "ATFCSM2", "ATCFC0")) assertNotNull(Elm327Allowlist.checkAt(l, abs), l)
+        for (l in listOf("ATSH7E0", "ATCRA784", "ATFCSH785", "ATFCSH7DF", "ATFCSD310000", "ATFCSD300000AA", "ATFCSM2", "ATCFC0", "ATCEA07")) assertNotNull(Elm327Allowlist.checkAt(l, abs), l)
         val gearbox = Elm327Address.manufacturer(0x18DA1EF1, 0x18DAF11E)!!
-        assertEquals(setOf("ATCP18", "ATSHDA1EF1", "ATCRA18DAF11E", "ATFCSM0"), Elm327Allowlist.pairCommands(gearbox))
-        assertEquals(setOf("ATSH7DF", "ATCRA7E9", "ATFCSM0"), Elm327Allowlist.pairCommands(Elm327Address.obd(0x7E9, functional = true, extended = false)!!))
+        assertEquals(setOf("ATCP18", "ATSHDA1EF1", "ATCRA18DAF11E", "ATFCSM0", "ATCEA"), Elm327Allowlist.pairCommands(gearbox))
+        assertEquals(setOf("ATSH7DF", "ATCRA7E9", "ATFCSM0", "ATCEA"), Elm327Allowlist.pairCommands(Elm327Address.obd(0x7E9, functional = true, extended = false)!!))
+        val bmw = Elm327Address.manufacturer(0x6F1, 0x607, 0x07)!!
+        assertEquals(setOf("ATSH6F1", "ATCRA607", "ATFCSH6F1", "ATFCSD07300000", "ATFCSM1", "ATFCSM0", "ATCEA07"), Elm327Allowlist.pairCommands(bmw))
         for ((q, r) in listOf(0x7DF to 0x7E8, 0x7E8 to 0x7E0, 0x123 to 0x12B, 0x784 to 0x784, 0x784 to 0x100, 0x18DB33F1 to 0x18DAF110, 0x18DA1EF1 to 0x18DAF110, 0 to 8)) {
             assertNull(Elm327Address.manufacturer(q, r), "%X".format(q))
         }
