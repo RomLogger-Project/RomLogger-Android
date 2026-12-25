@@ -24,6 +24,8 @@ class Elm327Quirks @JvmOverloads constructor(
     val linefeedsStuckOn: Boolean = false,
     /** Linefeeds are on after a restart (a pin decides that on the documented chip). */
     val linefeedsByDefault: Boolean = false,
+    /** Echo as an earlier user left it; a restart turns it on. */
+    val echoAtFirst: Boolean = true,
     /** Only this many bytes of a request reach the bus (a reported defect of some clones). */
     val maxRequestBytes: Int = 8,
     /** Keeps working on a request when characters arrive, instead of `STOPPED`. */
@@ -120,7 +122,7 @@ class VirtualElm327 @JvmOverloads constructor(
     private var lost = false
     private var closed = false
 
-    private var echo = true
+    private var echo = quirks.echoAtFirst
     private var headers = false
     private var spaces = true
     private var linefeeds = false

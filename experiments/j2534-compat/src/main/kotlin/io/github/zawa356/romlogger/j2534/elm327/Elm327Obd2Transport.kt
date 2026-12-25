@@ -168,7 +168,7 @@ class Elm327Obd2Transport @JvmOverloads constructor(
         }
         raise(
             when {
-                !session.ready -> Elm327Reply.Failed(Elm327Error.SESSION_DOWN, "session is not usable")
+                !session.ready -> Elm327Reply.Failed(session.endError ?: Elm327Error.SESSION_DOWN, "session ended while addressing")
                 r == Elm327SettingResult.REFUSED -> Elm327Reply.Failed(Elm327Error.REFUSED, "this address does not fit the bus")
                 else -> Elm327Reply.Failed(Elm327Error.NOT_UNDERSTOOD, "addressing could not be set; request not sent")
             },

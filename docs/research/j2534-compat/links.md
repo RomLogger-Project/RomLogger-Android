@@ -74,7 +74,7 @@ minSdk 26、targetSdk 35。根拠は https://developer.android.com/develop/conne
 | `bt-grant` | なし | 権限ダイアログを出す（所有者が端末の前にいるとき） | `GRANTED` / `DENIED` / `ALREADY_GRANTED` |
 | `bt-list` | `--ei scan_s 1..15`（省略時はスキャンなし） | ペアリング済み一覧と、指定時だけ短い BLE スキャン。接続しない | `FOUND` / `NO_OBD_LIKE` |
 | `bt-connect` | `--ei index N`、`--es link auto\|spp\|ble`、`--ez force true` | 接続し、`ATI` と `AT@1` だけを送り、切断する | `IDENTIFIED` / `NO_REPLY` / `NO_UART_SERVICE` / `FAILED` |
-| `elm-read` | `--ez vehicle_ok true`（必須）、`--ei index N`、`--ei cycles 1..100`（既定 10）、`--es link`、`--ez force` | 接続し、アダプターを初期化して標準 OBD-II のサービス 01 だけを読み、切断する。**車両への要求が出る。** 手順は [elm327.md](elm327.md) §8.1 | `READ_OK` / `NO_VALUES` / `INIT_FAILED` / `LINK_LOST` / `STOPPED_TIME_LIMIT` / `REFUSED_NEEDS_VEHICLE_OK` / `NO_UART_SERVICE` / `FAILED` |
+| `elm-read` | `--ez vehicle_ok true`（必須）、`--ei index N`、`--ei cycles 1..100`（既定 10）、`--es link`、`--ez force` | 接続し、アダプターを初期化して標準 OBD-II のサービス 01 だけを読み、切断する。**車両への要求が出る。** 手順は [elm327.md](elm327.md) §8.1 | `READ_OK` / `NO_VALUES` / `INIT_FAILED` / `LINK_LOST` / `SESSION_ENDED`（原因は `end_error`） / `STOPPED_TIME_LIMIT` / `REFUSED_NEEDS_VEHICLE_OK` / `NO_UART_SERVICE` / `FAILED` |
 
 共通の result: `NO_BLUETOOTH`、`BLUETOOTH_OFF`、`BLOCKED_NO_PERMISSION`。Bluetooth を自動でオンにはしない。
 

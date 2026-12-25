@@ -1,6 +1,7 @@
 package io.github.zawa356.romlogger.j2534lab.bt
 
 import io.github.zawa356.romlogger.j2534.elm327.Elm327Config
+import io.github.zawa356.romlogger.j2534.elm327.Elm327Error
 import io.github.zawa356.romlogger.j2534.elm327.Elm327Exception
 import io.github.zawa356.romlogger.j2534.elm327.Elm327MeasurementSource
 import io.github.zawa356.romlogger.j2534.elm327.Elm327Obd2Transport
@@ -43,7 +44,7 @@ class ElmRead(
 
     /** Runs on an open [link] and emits one line per PID and a summary with [common] added. */
     fun run(link: ByteStreamLink, common: List<Pair<String, Any?>> = emptyList(), emit: (String) -> Unit) {
-        val facts = LinkedHashMap<String, Any?>()
+        val facts = linkedMapOf<String, Any?>("end_error" to null)
         val pids = LinkedHashMap<Int, PidLog>()
         val cycleMs = ArrayList<Double>()
         val started = System.nanoTime()
@@ -71,8 +72,10 @@ class ElmRead(
         ))
     }
 
-    private fun read(link: ByteStreamLink, facts: MutableMap<String, Any?>, pids: MutableMap<Int, PidLog>, cycleMs: MutableList<Double>): String {
-        val session = Elm327Session(link, config)
+    private fun read(link: ByteStreamLink, facts: MutableMap<String, Any?>, pids: MutableMap<Int, PidLog>, cycleMs: MutableList<Double>): String =
+        Elm327Session(link, config).use { read(it, facts, pids, cycleMs) }
+
+    private fun read(session: Elm327Session, facts: MutableMap<String, Any?>, pids: MutableMap<Int, PidLog>, cycleMs: MutableList<Double>): String {
         val t0 = System.nanoTime()
         val info = try {
             session.start()
@@ -122,7 +125,9 @@ class ElmRead(
             cycleMs += ms(c0)
         }
         facts["resyncs"] = session.resyncs
-        return if (session.ready) READ_DONE else "LINK_LOST"
+        if (session.ready) return READ_DONE
+        facts["end_error"] = session.endError?.name
+        return if (session.endError == Elm327Error.LINK_LOST) "LINK_LOST" else "SESSION_ENDED"
     }
 
     private fun ms(since: Long) = (System.nanoTime() - since) / 1e6

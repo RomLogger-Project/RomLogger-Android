@@ -160,8 +160,82 @@ class Elm327RestartAndAbortTest {
         val elm = VirtualElm327()
         elm.write("04".toByteArray())
         elm.inputFilter = { b -> String(b, Charsets.ISO_8859_1).replace("TZ", "").toByteArray() }
+        assertFailsWith<Elm327Exception> { Elm327Session(elm, config()).start() }
+        assertTrue(elm.executedLines.isNotEmpty() && elm.executedLines.all { "Z" in it }, "cancelled, not executed: ${elm.executedLines}")
+        assertEquals(0, elm.busRequests.size)
+    }
+
+    /** Harmless text that arrives late, between `ATZ` and its CR. */
+    @Test
+    fun startSurvivesLateTextFromTheAdapter() {
+        // (echo at first, what happens when ATZ arrives, does ATZ itself arrive)
+        val cases = mapOf<String, Triple<Boolean, (VirtualElm327) -> Unit, Boolean>>(
+            "prompt, echo off" to Triple(false, { it.injectUnsolicited("\r>") }, true),
+            "message, echo off" to Triple(false, { it.injectUnsolicited("NO DATA\r\r>") }, true),
+            "prompt" to Triple(true, { it.injectUnsolicited("\r>") }, true),
+            "power-on" to Triple(true, { it.restart() }, false),
+            "power-on, echo was off" to Triple(false, { it.restart() }, false),
+            "answer, ATZ lost" to Triple(true, { it.injectUnsolicited("7E804410C") }, false),
+        )
+        for ((name, c) in cases) {
+            val elm = VirtualElm327(quirks = Elm327Quirks(echoAtFirst = c.first))
+            var armed = true
+            elm.inputFilter = { b -> if (armed && String(b).startsWith("ATZ")) { armed = false; c.second(elm); if (c.third) b else ByteArray(0) } else b }
+            assertEquals(1726.0, Rig(elm).read(0x0C).valueOrNull, name)
+            assertTrue(elm.busRequests.all { it[0].toInt() == 1 }, name)
+        }
+    }
+
+    /** `AT Z` answered with `?` was no reset: the line ends seen after it are not those of a reset. */
+    @Test
+    fun rejectedResetIsRepeated() {
+        val elm = VirtualElm327()
+        elm.write("ATL1\rXY".toByteArray())
+        val r = Rig(elm)
+        assertTrue(r.info.restartProof)
+        elm.restart(banner = false)
+        assertNull(r.read(0x0C).valueOrNull)
+        assertEnded("reset form", r)
+    }
+
+    /** Text that is no adapter message, and no way to cancel what may be in the input: no CR at all. */
+    @Test
+    fun unknownTextWithoutEchoEndsTheStartWithoutACarriageReturn() {
+        val elm = VirtualElm327(quirks = Elm327Quirks(echoAtFirst = false))
+        elm.inputFilter = { b -> b.also { if (String(it).startsWith("ATZ")) elm.injectUnsolicited("7E804410C") } }
         assertEquals(Elm327Error.ECHO_MISMATCH, assertFailsWith<Elm327Exception> { Elm327Session(elm, config()).start() }.error)
         assertEquals(emptyList(), elm.executedLines.toList())
+    }
+
+    /** Without the echo check one lost character looks like an unsupported command. */
+    @Test
+    fun oneDamagedSettingIsNotUnsupportedWithoutInterlock() {
+        for (line in listOf("ATH1", "ATSH7E0", "ATCRA7E8")) {
+            val elm = VirtualElm327()
+            var armed = true
+            elm.inputFilter = { b -> String(b).let { if (armed && it.startsWith(line)) { armed = false; "AT" + it.drop(3) } else it }.toByteArray() }
+            val r = Rig(elm, interlock = EchoInterlock.OFF)
+            assertEquals(1726.0, r.read(0x0C).valueOrNull, line)
+            assertFalse(armed)
+            assertTrue(r.info.headersShown, line)
+            assertEquals(0x7E0, r.session.address?.requestId, line)
+            assertTrue("ATCRA7E8" in elm.executedLines, line)
+        }
+        val refusing = VirtualElm327(quirks = Elm327Quirks(unknownCommands = listOf("ATSH")))
+        val r = Rig(refusing, interlock = EchoInterlock.OFF)
+        repeat(3) { assertEquals(1726.0, r.read(0x0C).valueOrNull) }
+        assertEquals(2, refusing.executedLines.count { it.startsWith("ATSH") }, "asked twice, then remembered")
+    }
+
+    @Test
+    fun writeLimitThreadEndsWhenOnlyTheLinkIsClosed() {
+        fun threads() = Thread.getAllStackTraces().keys.filter { it.name == "elm327-write-limit" && it.isAlive }.toSet()
+        val before = threads()
+        val r = Rig(VirtualElm327())
+        r.elm.close()
+        val until = System.nanoTime() + 5_000_000_000L
+        while ((threads() - before).isNotEmpty() && System.nanoTime() < until) Thread.sleep(50)
+        assertEquals(emptySet(), threads() - before)
     }
 
     /** `ATE1` without `AT` is the request E1: setting lines are verified like requests. */

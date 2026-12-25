@@ -63,7 +63,21 @@ class ElmReadTest {
         assertTrue(run(silent, cycles = 1).last().contains("\"result\":\"NO_VALUES\""))
         val lost = VirtualElm327().also { e -> e.replyFilter = { l, t -> if (l == "0105") e.loseLink(); t } }
         val s = run(lost).last()
-        assertTrue(s.contains("\"result\":\"LINK_LOST\"") && s.contains("\"values\":2"), s)
+        assertTrue(s.contains("\"result\":\"LINK_LOST\"") && s.contains("\"end_error\":\"LINK_LOST\"") && s.contains("\"values\":2"), s)
+    }
+
+    @Test
+    fun endedSessionNamesItsFirstCause() {
+        val restarted = VirtualElm327()
+        restarted.replyFilter = { l, t -> if (l == "0105") "LV RESET" else t }
+        val s = run(restarted).last()
+        assertTrue(s.contains("\"result\":\"SESSION_ENDED\"") && s.contains("\"end_error\":\"ADAPTER_RESET\"") && s.contains("\"values\":2"), s)
+        // While addressing, i.e. outside a request.
+        val addressing = VirtualElm327()
+        addressing.replyFilter = { l, t -> if (l.startsWith("ATSH")) addressing.loseLink(); t }
+        val a = run(addressing).last()
+        assertTrue(a.contains("\"result\":\"LINK_LOST\"") && a.contains("\"end_error\":\"LINK_LOST\""), a)
+        assertTrue(run(VirtualElm327()).last().contains("\"end_error\":null"))
     }
 
     @Test

@@ -149,11 +149,20 @@ class Elm327Session @JvmOverloads constructor(
     /** `AT SH`, `AT CRA`, `AT FC`: groups the adapter answered with `?`; not tried again. */
     private val refusedGroups = HashSet<String>()
 
-    private val watchdog = ScheduledThreadPoolExecutor(1) { r -> Thread(r, "elm327-write-limit").apply { isDaemon = true } }
-        .apply { removeOnCancelPolicy = true }
+    private val watchdog = ScheduledThreadPoolExecutor(1) { r -> Thread(r, "elm327-write-limit").apply { isDaemon = true } }.apply {
+        removeOnCancelPolicy = true
+        // Whoever closes only the link must not leave a thread behind.
+        setKeepAliveTime(1, TimeUnit.SECONDS)
+        allowCoreThreadTimeOut(true)
+    }
 
     val ready: Boolean get() = state == State.READY
     val failed: Boolean get() = state == State.FAILED
+
+    /** What ended the session (the first cause), or null while it lives or was closed by the caller. */
+    @Volatile
+    var endError: Elm327Error? = null
+        private set
 
     /** Successful resynchronisations so far, for diagnostics. */
     var resyncs = 0
@@ -175,10 +184,10 @@ class Elm327Session @JvmOverloads constructor(
                 state = State.READY
             }
         } catch (e: Down) {
-            fail()
+            fail(e.error)
             throw Elm327Exception(e.error, e.message ?: "start failed")
         } catch (e: IOException) {
-            fail()
+            fail(Elm327Error.LINK_LOST)
             throw Elm327Exception(Elm327Error.LINK_LOST, "link lost while starting")
         }
     }
@@ -186,7 +195,7 @@ class Elm327Session @JvmOverloads constructor(
     private fun doStart(): Elm327Info {
         interrupt()
         // The first line may be spoiled by what an earlier user left in the adapter's input.
-        if (!(1..2).any { restart() != null }) throw Down(Elm327Error.NO_PROMPT, "no prompt after reset; not an ELM327-like adapter?")
+        if (!(1..2).any { restart() }) throw Down(Elm327Error.NO_PROMPT, "no prompt after reset; not an ELM327-like adapter?")
         drain(config.quietMs)
         // After a reset the echo is on. `ATE1` is sent only if needed: damaged to `E1` it would be a request.
         if (config.echoInterlock == EchoInterlock.OFF) plain("ATE0", config.commandTimeoutMs)
@@ -250,22 +259,46 @@ class Elm327Session @JvmOverloads constructor(
     /**
      * `AT Z`, before anything is known about the adapter. Its input may still hold the start of
      * a line from an earlier connection, which a CR would execute if `ATZ` itself got lost. If
-     * it echoes, the letters must be seen first; if it does not, that remains unproven.
+     * it echoes, the letters must be seen first; if it stays silent (echo off), that remains
+     * unproven. Late prompts and messages of the adapter are ignored. True when it was reset;
+     * false when another attempt makes sense.
      */
-    private fun restart(): String? {
+    private fun restart(): Boolean {
         write("ATZ")
         if (config.echoInterlock != EchoInterlock.OFF) {
+            // What the adapter prints ends with a line end or prompt, an echo does not.
+            fun echo() = inbox.substring(inbox.indexOfLast { it in "\r\n>" } + 1).uppercase()
             val deadline = System.nanoTime() + config.commandTimeoutMs * NS
-            while (!inbox.contains('Z', ignoreCase = true)) {
+            while ('Z' !in echo()) {
                 val left = remaining(deadline)
                 if (left <= 0) break
                 fill(left)
             }
-            if (inbox.any { it > ' ' } && inbox.none { it.uppercaseChar() in "TZ" }) throw Down(Elm327Error.ECHO_MISMATCH, "the reset command did not arrive intact; it was not executed")
+            val seen = Elm327ReplyParser.lines(inbox.toString().replace('>', '\r'), null)
+            val intact = echo().any { it in "TZ" }
             inbox.setLength(0)
+            if (!intact) {
+                if (seen.any { Elm327ReplyParser.errorIn(listOf(it), null) == null }) {
+                    // Remains of the line, or text of unknown origin: cancel it with proof, or give up.
+                    abortLine()
+                    readToPrompt(config.commandTimeoutMs)
+                    return false
+                }
+                // It has just been switched on: its input is empty and `ATZ` was lost.
+                if (seen.any { Elm327ReplyParser.isRestart(it, null) }) return false
+            }
         }
         write("\r")
-        return readToPrompt(config.resetTimeoutMs)
+        val deadline = System.nanoTime() + config.resetTimeoutMs * NS
+        while (true) {
+            val left = remaining(deadline)
+            if (left <= 0) return false
+            val last = Elm327ReplyParser.lines(readToPrompt(left) ?: return false, "ATZ").lastOrNull() ?: continue
+            // Not understood = not reset; the line ends of what follows would prove nothing.
+            if (last == "?") return false
+            val message = Elm327ReplyParser.errorIn(listOf(last), null)
+            if (message == null || message.error == Elm327Error.ADAPTER_RESET) return true
+        }
     }
 
     /** Whether the adapter echoes `ATI` before its CR. No part of this line is a request, so the CR may follow anyway. */
@@ -302,13 +335,14 @@ class Elm327Session @JvmOverloads constructor(
         }
     }
 
-    private fun command(line: String, pair: Elm327Address? = null): Elm327SettingResult {
+    /** Without the echo check a `?` may stand for a character lost on the way, so it takes [again] to believe it. */
+    private fun command(line: String, pair: Elm327Address? = null, again: Boolean = !interlock): Elm327SettingResult {
         if (Elm327Allowlist.checkAt(line, pair) != null) return Elm327SettingResult.REFUSED
         val text = exchange(line, config.commandTimeoutMs) ?: return Elm327SettingResult.FAILED
         val lines = Elm327ReplyParser.lines(text, line)
         return when (lines.singleOrNull()) {
             "OK" -> Elm327SettingResult.OK
-            "?" -> Elm327SettingResult.NOT_SUPPORTED.also { refused += line }
+            "?" -> if (again) command(line, pair, again = false) else Elm327SettingResult.NOT_SUPPORTED.also { refused += line }
             else -> {
                 resyncOrThrow()
                 Elm327SettingResult.FAILED
@@ -436,10 +470,10 @@ class Elm327Session @JvmOverloads constructor(
         return try {
             block()
         } catch (e: Down) {
-            fail()
+            fail(e.error)
             Elm327SettingResult.FAILED
         } catch (e: IOException) {
-            fail()
+            fail(Elm327Error.LINK_LOST)
             Elm327SettingResult.FAILED
         }
     }
@@ -447,14 +481,15 @@ class Elm327Session @JvmOverloads constructor(
     private inline fun guarded(block: () -> Elm327Reply): Elm327Reply = try {
         block()
     } catch (e: Down) {
-        fail()
+        fail(e.error)
         Elm327Reply.Failed(e.error, e.message ?: "session failed")
     } catch (e: IOException) {
-        fail()
+        fail(Elm327Error.LINK_LOST)
         Elm327Reply.Failed(Elm327Error.LINK_LOST, "the connection to the adapter broke")
     }
 
-    private fun fail() {
+    private fun fail(cause: Elm327Error) {
+        if (endError == null && state != State.CLOSED) endError = cause
         if (state != State.CLOSED) state = State.FAILED
         watchdog.shutdownNow()
         link.close()
