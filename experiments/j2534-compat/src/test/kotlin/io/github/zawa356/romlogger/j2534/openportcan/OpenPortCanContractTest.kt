@@ -178,10 +178,15 @@ abstract class OpenPortCanContract(private val backendOver: (FakeOpenPortCanAdap
         assertEquals(S.STATUS_NOERROR, write(ch, request(0x09, 0x02)))
         val got = collect(ch, windowMs = 600)
         assertTrue(got.none { isResponse(it) }, "discarded; got $got")
-        // The link recovers: the next request is answered normally.
+        // The link recovers. The broken answer had started, so the first short answer after it may
+        // be taken for its tail and dropped (missing, not wrong); the second request must succeed.
         fake.injectVehicleFrameFault(null)
-        assertEquals(S.STATUS_NOERROR, write(ch, request(0x01, 0x0C)))
-        assertTrue(collect(ch) { isResponse(it) }.any { isResponse(it) })
+        val answers = (1..2).flatMap {
+            assertEquals(S.STATUS_NOERROR, write(ch, request(0x01, 0x0C)))
+            collect(ch, windowMs = 300) { isResponse(it) }.filter { isResponse(it) }
+        }
+        assertTrue(answers.isNotEmpty(), "at most one answer is lost")
+        answers.forEach { assertContentEquals(J2534CanData.build(0x7E8, bytes(0x41, 0x0C, 0x1A, 0xF8)), it.data) }
     }
 
     @Test fun `silent ECU - response timeout, zero messages`() {

@@ -109,7 +109,10 @@ internal class OpenPortCanStreamDecoder {
  * last one marked complete) and hands over the whole message as one [Kind.MESSAGE_END]. This is
  * done here rather than by the caller because only the status bytes and adapter times show
  * whether pieces belong together. When they may not, the message is dropped: a missing value is
- * acceptable, a value made of two messages is not.
+ * acceptable, a value made of two messages is not. In particular the last piece of a long answer
+ * can look like a complete short one. After any sign of a message whose beginning is missing or
+ * was given up, the next short end record of that id within [MAX_GAP_US] of adapter time is taken
+ * for its tail and dropped. The price: that may be a genuine answer, at most one per incident.
  *
  * Not detectable: a whole data record lost inside the adapter (no total length is reported).
  */
@@ -120,8 +123,8 @@ internal class OpenPortCanAssembler(private val protocolId: Int) {
 
     private val partials = HashMap<Int, Partial>()
 
-    /** Ids whose message was given up after data had arrived: its tail may still come. */
-    private val abandoned = HashSet<Int>()
+    /** Id → adapter time of the last sign of a message that will not be delivered; its tail may still come. */
+    private val abandoned = HashMap<Int, Long>()
 
     var incompleteMessages = 0
         private set
@@ -138,7 +141,8 @@ internal class OpenPortCanAssembler(private val protocolId: Int) {
         val id = r.data.take(ID_BYTES).fold(0) { acc, b -> (acc shl 8) or (b.toInt() and 0xFF) }
         val payload = r.data.copyOfRange(ID_BYTES, r.data.size)
         val head = r.data.copyOf(ID_BYTES)
-        partials[id]?.let { if ((r.timestampUs - it.lastUs and 0xFFFF_FFFFL) > MAX_GAP_US) giveUp(id, tailMayCome = false) }
+        partials[id]?.let { if (tooLate(it.lastUs, r)) giveUp(id) }
+        abandoned[id]?.let { if (tooLate(it, r)) abandoned -= id }
         return when (base) {
             TX_DONE -> out(Kind.TX_DONE, head)
             START -> {
@@ -148,41 +152,46 @@ internal class OpenPortCanAssembler(private val protocolId: Int) {
                 out(Kind.MESSAGE_START, head)
             }
             DATA -> {
-                val p = partials[id] ?: return drop(r)
-                if (p.data.size + payload.size > MAX_MESSAGE) { giveUp(id); return drop(r) }
+                val p = partials[id]
+                if (p == null || p.data.size + payload.size > MAX_MESSAGE) return dropPiece(id, r)
                 p.data += payload
                 p.lastUs = r.timestampUs
                 null
             }
             END -> {
                 val p = partials.remove(id)
-                val tail = abandoned.remove(id)
+                val tail = abandoned.remove(id) != null
                 val whole = (p?.data ?: ByteArray(0)) + payload
                 when {
-                    payload.isEmpty() || whole.size > MAX_MESSAGE -> { incompleteMessages++; drop(r) }
-                    p != null && whole.size > SINGLE_FRAME_MAX -> out(Kind.MESSAGE_END, head + whole)
-                    // Not longer than a single frame: it is one, and a started message never finished.
-                    p != null -> { incompleteMessages++; out(Kind.MESSAGE_END, r.data) }
+                    // Started but no longer than a single frame: a data record is missing.
+                    payload.isEmpty() || whole.size > MAX_MESSAGE || (p != null && whole.size <= SINGLE_FRAME_MAX) -> { incompleteMessages++; drop(r) }
+                    p != null -> out(Kind.MESSAGE_END, head + whole)
                     tail || payload.size > SINGLE_FRAME_MAX -> drop(r) // end of a message whose beginning is missing
                     else -> out(Kind.MESSAGE_END, r.data)
                 }
             }
-            else -> {
-                // Unknown status: if it carried a piece of a message, that message now has a hole.
-                if (base and LOOPBACK == 0 && partials.containsKey(id)) giveUp(id)
-                drop(r)
-            }
+            // Unknown status: it may have carried a piece, so the message it belongs to has a hole.
+            else -> if (base and LOOPBACK == 0) dropPiece(id, r) else drop(r)
         }
     }
 
     /** A new request goes out: what is still incomplete belongs to an earlier one. */
     fun abandonPartials() { for (id in partials.keys.toList()) giveUp(id) }
 
-    private fun giveUp(id: Int, tailMayCome: Boolean = true) {
+    private fun giveUp(id: Int) {
         val p = partials.remove(id) ?: return
         incompleteMessages++
-        if (tailMayCome && p.data.isNotEmpty()) abandoned += id
+        abandoned[id] = p.lastUs
     }
+
+    /** Drops a piece that belongs to no deliverable message, together with what it belonged to. */
+    private fun dropPiece(id: Int, r: OpenPortCanEvent.Record): OpenPortCanRecord? {
+        giveUp(id)
+        abandoned[id] = r.timestampUs
+        return drop(r)
+    }
+
+    private fun tooLate(sinceUs: Long, r: OpenPortCanEvent.Record) = (r.timestampUs - sinceUs and 0xFFFF_FFFFL) > MAX_GAP_US
 
     private fun drop(r: OpenPortCanEvent.Record): OpenPortCanRecord? {
         droppedByStatus.merge(r.status, 1, Int::plus)
@@ -201,6 +210,6 @@ internal class OpenPortCanAssembler(private val protocolId: Int) {
         private const val MAX_MESSAGE = 4095
 
         /** Twice N_Cr: pieces further apart in adapter time are not one message. */
-        private const val MAX_GAP_US = 2_000_000L
+        const val MAX_GAP_US = 2_000_000L
     }
 }

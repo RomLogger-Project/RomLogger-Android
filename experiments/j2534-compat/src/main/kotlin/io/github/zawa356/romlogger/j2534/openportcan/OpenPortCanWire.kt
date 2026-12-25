@@ -27,6 +27,12 @@ import io.github.zawa356.romlogger.j2534.api.J2534Exception
  */
 interface OpenPortCanWire : AutoCloseable {
 
+    /**
+     * True when the wire joins segmented messages itself and never reports a
+     * [OpenPortCanRecord.Kind.MESSAGE_PART]; the caller then must not second-guess it.
+     */
+    val deliversWholeMessages: Boolean get() = false
+
     /** Opens the adapter and returns its identification text. */
     @Throws(J2534Exception::class)
     fun open(): String

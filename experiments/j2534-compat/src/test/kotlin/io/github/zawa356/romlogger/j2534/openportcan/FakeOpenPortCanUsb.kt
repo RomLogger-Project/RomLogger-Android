@@ -44,6 +44,9 @@ class FakeOpenPortCanUsb(
     /** Lines with this prefix are carried out but not answered. */
     var silentFor: String? = null
 
+    /** Pin 16 as the adapter measures it now (null: `are 19`). */
+    var pin16: () -> Int? = { adapter.readBatteryMillivolts() }
+
     /** The next bulk OUT accepts only this many bytes. */
     var truncateNextWrite: Int? = null
 
@@ -150,7 +153,7 @@ class FakeOpenPortCanUsb(
             when (verb) {
                 "ati" -> "ari $firmware"
                 "ata" -> { adapter.openChannelProtocols.forEach(adapter::closeChannel); "aro" }
-                "atr" -> "arr 16 ${adapter.readBatteryMillivolts() ?: throw J2534Exception(S.ERR_PIN_INVALID, "")}"
+                "atr" -> "arr 16 ${pin16() ?: throw J2534Exception(S.ERR_PIN_INVALID, "")}"
                 "ato" -> { adapter.openChannel(ch, t[1].toInt(), t[2].toInt()); "aro" }
                 "atc" -> { adapter.closeChannel(ch); "aro" }
                 "atf" -> {

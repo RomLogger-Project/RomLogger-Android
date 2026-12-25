@@ -46,7 +46,7 @@
 | --- | --- | --- | --- |
 | ISO9141 K-Line + SSM2（BP5 想定） | 仮想 K-Line / OpenPort（製品 `OpenPortSession` を無改変で利用） | SSM アドレス（製品と同じ 0xA8 単発読取）。ROM 定義は利用者指定（S3 方針） | 合成PASS（仮想・OpenPort フェイク fw1.15/1.17）。アダプター: NOT RUN（権限）。実車 NOT RUN |
 | CAN（raw） | 仮想 CAN バス | — | 合成PASS。OpenPort の CAN 経路は未調査・未配線 |
-| OpenPort の CAN / ISO15765（S2、J2-B） | `openportcan/OpenPortCanBackendCandidate`（ISO-TP はアダプター側と想定。fake アダプターのみで構築可能） | — | **合成PASS（fake のみ）**。USB コーデックは **BLOCKED**（出典間の不一致・出所判断待ち）。アダプターPASS・実車PASS は **NOT RUN**。`openport-can.md` |
+| OpenPort の CAN / ISO15765（S2、J2-B） | `openportcan/OpenPortCanBackendCandidate`＋ `OpenPortUsbCanWire`（USB バイト列）。ISO-TP はアダプター側と想定 | — | **合成PASS**（意味レベルの fake と、バイト列の合成アダプター）。USB コーデックは 2026-12-25 に実装（所有者判断 D1 による。出典が食い違う箇所の選択は `openport-can.md` §3.3）。アダプターPASS・実車PASS は **NOT RUN**。`openport-can.md` |
 | ISO15765（ISO-TP） | `IsoTpLink` 状態機械＋`Iso15765Channel` | — | 合成PASS（デバイス層経由の端から端まで） |
 | 汎用 OBD-II（J1979 01/09） | ISO15765 上 | 標準 Mode 01 の 28 PID（`multi-vehicle.md` §2）、対応判定は bitmap の根拠付き。合成 ID のみの Mode 09 | 合成PASS（架空の4車種プロファイル、11bit/29bit）。03 は試作（既定オフ）、04 は常に禁止。実車 NOT RUN |
 | ISO9141-2 / ISO14230-4 上の汎用 OBD | ヘッダ/チェックサム符号化のみ | — | 試作（backend 未配線、OpenPort では SSM allowlist が拒否） |
@@ -99,7 +99,7 @@ K-Line と CAN はプロトコル層（物理・フレーミング・フロー�
 | 共通計測契約 `measure/` | `MeasurementSample`、欠測理由 `MissingReason`、対応判定の根拠 `SupportEvidence`、由来 `DataOrigin` | 合成PASS | `diagnostics.md`、`multi-vehicle.md` |
 | 欠測・障害の切り分け `diag/` | `OutcomeClassifier`、`SupportTracker`（無応答だけでは「非対応」と断定しない）、`AttributionGuard` | 合成PASS。UI/API 項目は設計案 | `diagnostics.md` |
 | 標準 OBD と車種定義 `obd/`、`vehicle/` | 28 PID、`Obd2MeasurementSource`、定義契約と検証、メーカー固有は既定拒否 | 合成PASS。`SsmMeasurementSource` は試作 | `multi-vehicle.md`、`extending.md` |
-| OpenPort CAN 候補 `openportcan/` | fake アダプター境界と backend 候補 | 合成PASS（fake のみ）、USB コーデック BLOCKED | `openport-can.md` |
+| OpenPort CAN 候補 `openportcan/` | 境界、合成アダプター、USB コーデック、送信ガード、backend 候補 | 合成PASS、アダプター NOT RUN、実車 NOT RUN | `openport-can.md` |
 | 最小クライアント `client/` | `ReadOnlyLoggerClient` | 合成PASS | `api-compat-s2.md` |
 
 ### 6.3 実行環境（S2）
