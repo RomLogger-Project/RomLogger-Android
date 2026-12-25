@@ -195,6 +195,7 @@ class OpenPortUsbCanWire @JvmOverloads constructor(
         // Below the guard: the authorization is the last thing looked at before the pipe.
         io = OpenPortCanGuardIo(if (authorization == null) pipe else RevocableBulkIo(pipe, authorization), guard)
         try {
+            requireNotStopping()
             write(RESYNC)
             val firmware = execute(Command("ati", 'i', values = null, numbered = false, waitMs = timeouts.identifyMs)).joinToString(" ")
             if (vehicle && !FieldVehicleLimits.isAcceptedFirmware(firmware)) throw refuse(VehicleRefusal.FIRMWARE)
@@ -434,6 +435,8 @@ class OpenPortUsbCanWire @JvmOverloads constructor(
         val bytes = encode(c, number)
         requirePermitted(bytes) // before the link is touched at all
         dropStaleReplies()
+        // Last look before the write. The link stays good, so that it can still be closed.
+        if (c.line != "ata" && !c.line.startsWith("atc")) requireNotStopping()
         beforeWrite()
         write(bytes)
         val waitMs = c.waitMs ?: timeouts.commandMs
@@ -555,6 +558,10 @@ class OpenPortUsbCanWire @JvmOverloads constructor(
         requireOpen()
         if (gone) throw disconnected()
         if (outOfSync && !cleanup) throw J2534Exception(S.ERR_DEVICE_NOT_CONNECTED, "link out of sync after an unanswered command; reopen")
+    }
+
+    private fun requireNotStopping() {
+        if (authorization?.isStopping == true) throw J2534Exception(S.ERR_FAILED, "stopping; not sent")
     }
 
     private fun requireOpen() {

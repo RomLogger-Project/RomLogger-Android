@@ -31,6 +31,7 @@ import io.github.zawa356.romlogger.core.vehicle.daily.RunStartTrigger
 import io.github.zawa356.romlogger.core.vehicle.openport.UsbBulkIo
 import io.github.zawa356.romlogger.j2534.measure.DefinitionConfidence
 import io.github.zawa356.romlogger.j2534.product.ObdCatalog
+import io.github.zawa356.romlogger.j2534.product.NoAnswerOverCanException
 import io.github.zawa356.romlogger.j2534.product.ObdSession
 import io.github.zawa356.romlogger.j2534.product.ObdSessionFactory
 import io.github.zawa356.romlogger.vehicle.BluetoothDeviceUi
@@ -98,6 +99,8 @@ internal class ObdVehiclePath(
         cached = c
         return c
     }
+
+    fun definitionSources(): String = backend.definitionSources()
 
     fun setMakerSet(id: String?) = changeWhenIdle {
         if (id != null && backend.makerSets().none { it.id == id }) return@changeWhenIdle
@@ -203,7 +206,7 @@ internal class ObdVehiclePath(
         if (ui.value.mode == VehicleSourceMode.ELM327_BLUETOOTH) ui.update { it.copy(adapterLine = NOT_CHECKED, adapterOk = false) }
     }
 
-    /** The mode was changed to or from Bluetooth: the line of the other adapter says nothing any more. */
+    /** The mode was changed from or to one of the OBD modes: the line of the other one says nothing any more. */
     fun onModeChanged(adapterLine: String) {
         checked = null
         ui.update { it.copy(adapterLine = adapterLine, adapterOk = false) }
@@ -290,17 +293,17 @@ internal class ObdVehiclePath(
         }
         val links = when {
             auth == null -> SyntheticLinks(backend.synthetic(cat))
-            target != null -> RunLinks(auth, { true }) { guard ->
+            target != null -> RunLinks(auth, { true }, overCan = false) { guard ->
                 backend.elm327(cat, auth) { bluetooth.open(target.first, target.second, guard) }
             }
-            else -> RunLinks(auth, usb::ready) { guard ->
+            else -> RunLinks(auth, usb::ready, overCan = true) { guard ->
                 backend.openPortCan(cat, auth, SystemClock) { EndableUsbIo(usb.open()).also { io -> guard.track(AutoCloseable { io.end() }) } }
             }
         }
         val run = Run(auth, synthetic)
         val source = ObdEcuSource(links, cat, scope, if (synthetic) Provenance.SYNTHETIC else Provenance.MEASURED, SystemClock,
-            // The USB calls are short; cutting them would leave the CAN channel open in the adapter.
-            stopGraceMs = if (bt) 1_000 else 3_000,
+            // The USB calls are short; cutting them would leave the CAN channel open in the adapter. Over Bluetooth nothing needs closing.
+            stopGraceMs = if (bt) 0 else 3_000,
             maxTargetHz = limits.ecuHz.endInclusive,
             onOpened = { s -> run.opened = Seen(null); showAdapter(s) },
             onOpenFailed = { e ->
@@ -402,6 +405,8 @@ internal class ObdVehiclePath(
         }
         ui.update {
             it.copy(linkLine = line, message = when {
+                final && ObdEcuSource.NOTHING_READABLE in st.detail.orEmpty() -> "選んだ項目はこの車では読めません。記録を停止して、計測する項目を選び直してください"
+                final && NO_CAN in st.detail.orEmpty() -> "この車は CAN の OBD に対応していない可能性があります。記録を停止して、アダプターの選択を確認してください"
                 final -> "車両の読み取りを止めました（GNSS/IMU の記録は続きます）。記録を停止してから開始し直してください"
                 st.status == SourceStatus.RUNNING && a?.automatic == true -> null
                 else -> it.message
@@ -413,6 +418,8 @@ internal class ObdVehiclePath(
 
     private fun finalText(detail: String?): String = detail.orEmpty().let { d ->
         when {
+            ObdEcuSource.NOTHING_READABLE in d -> "選んだ項目を読めません"
+            NO_CAN in d -> "車両が CAN で応答しません"
             "reconnect limit" in d -> "再接続できませんでした"
             "vbatt" in d || "pin 16" in d -> "車両の電圧が範囲外か、読めません"
             else -> "安全のため終了しました"
@@ -441,17 +448,29 @@ internal class ObdVehiclePath(
         )
     }
 
-    private class RunLinks(auth: DailyRunAuthorization, present: () -> Boolean, factory: (LinkGuard) -> ObdSessionFactory) : ObdLinks {
+    private class RunLinks(
+        private val auth: DailyRunAuthorization, present: () -> Boolean, private val overCan: Boolean, factory: (LinkGuard) -> ObdSessionFactory,
+    ) : ObdLinks {
+        private val limit = CanAnswerLimit()
         private val guard = LinkGuard()
         private val opener = DailyLinkOpener(auth, adapterPresent = present)
         private val sessions = factory(guard)
 
         override fun open(): ObdSession {
-            val held = opener.open { sessions.open() }
+            val held = try {
+                opener.open { sessions.open() }
+            } catch (e: NoAnswerOverCanException) {
+                // Should the bus run at another speed, every open disturbs it.
+                if (limit.unansweredOpen()) throw VehicleSafetyRefusedException(NO_CAN)
+                throw e
+            }
+            limit.answered()
             return object : ObdSession by held.link { override fun close() = held.close() }
         }
 
         override fun reconnectDelayMs() = opener.nextReconnectDelayMs()
+        /** A CAN channel must still be closed in the adapter; over Bluetooth nothing may be sent any more. */
+        override fun stopping() = if (overCan) auth.beginStop() else auth.revoke()
         override fun abort() = guard.abort()
     }
 
@@ -478,8 +497,21 @@ internal class ObdVehiclePath(
         const val KEY_LINK = "obd_bt_link"
         const val KEY_MAKER = "obd_maker_set"
         private const val SCAN_S = 8
+        const val NO_CAN = "no answer over CAN in this run"
+        /** The first open and the quick reconnects. */
+        const val MAX_UNANSWERED_CAN_OPENS = 1 + DailyVehicleLimits.MAX_CONSECUTIVE_RECONNECTS
         private const val REVOKE_LIMIT_MS = 4_000L
     }
+}
+
+/** Opens of the CAN channel without any answer; none counts once the vehicle has answered in the run. */
+internal class CanAnswerLimit {
+    private var unanswered = 0
+    private var answered = false
+    fun answered() { answered = true }
+
+    /** True = no further try. */
+    fun unansweredOpen(): Boolean = !answered && ++unanswered >= ObdVehiclePath.MAX_UNANSWERED_CAN_OPENS
 }
 
 /** What an open or a check showed about the adapter; [issue] null = it answered as it should. */

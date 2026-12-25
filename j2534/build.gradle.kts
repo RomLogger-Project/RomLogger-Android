@@ -22,6 +22,9 @@ dependencies {
     testImplementation(libs.junit)
 }
 
+// The sources of the shipped definitions go with the product.
+tasks.processResources { from(rootProject.file("THIRD_PARTY_NOTICES.md")) }
+
 tasks.test {
     testLogging {
         events("failed")

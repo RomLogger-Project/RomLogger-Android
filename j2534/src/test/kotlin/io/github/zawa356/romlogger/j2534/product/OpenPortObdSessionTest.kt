@@ -120,6 +120,47 @@ class OpenPortObdSessionTest {
         assertFalse(opened)
     }
 
+    @Test fun `after a stop only closing commands are written, whichever write it falls behind`() {
+        class Stopping(val inner: UsbBulkIo, val before: Int) : UsbBulkIo by inner {
+            val lines = ArrayList<String>()
+            override fun bulkOut(bytes: ByteArray, timeoutMs: Int): Int {
+                lines += String(bytes, Charsets.ISO_8859_1).substringBefore('\r').substringBefore(' ')
+                return inner.bulkOut(bytes, timeoutMs).also { if (lines.size == before) auth.isStopping = true }
+            }
+        }
+        lateinit var io: Stopping
+        factory { Stopping(it, -1).also { r -> io = r } }.open().use { it.one("ecu.engine_speed") }
+        val all = io.lines.toList()
+        for (n in 1..all.size) {
+            auth.isStopping = false
+            val f = factory { Stopping(it, n).also { r -> io = r } }
+            try { f.open().use { it.one("ecu.engine_speed") } } catch (_: VehicleSafetyRefusedException) { assertTrue(auth.isStopping) }
+            assertEquals(all.take(n), io.lines.take(n))
+            val after = io.lines.drop(n)
+            assertTrue(after.all { it == "atc6" || it == "ata" }, "$n: $after")
+            // Whatever was opened is closed again.
+            if ("ato6" in io.lines) assertTrue(io.lines.lastIndexOf("atc6") > io.lines.indexOf("ato6"), "$n: ${io.lines}")
+            assertEquals("ata", io.lines.last())
+        }
+        assertFailsWith<VehicleSafetyRefusedException> { factory { error("opened") }.open() }
+    }
+
+    @Test fun `another firmware than before in the run is refused before the channel`() {
+        factory().open().close()
+        assertEquals(listOf(firmware), auth.firmwares)
+        auth.firmwareOk = false
+        assertFailsWith<VehicleSafetyRefusedException> { factory().open() }
+        assertEquals(0, sent("ato"))
+    }
+
+    @Test fun `an open channel without an answer is told apart from an adapter that fails before`() {
+        ecu.silent = true
+        assertIs<NoAnswerOverCanException>(assertFailsWith<IOException> { factory().open() })
+        ecu.silent = false
+        pin16 = 9_000
+        assertFalse(assertFailsWith<IOException> { factory().open() } is NoAnswerOverCanException)
+    }
+
     @Test fun `close from another thread and a revocation end a waiting read`() {
         for (end in listOf<(ObdSession) -> Unit>({ it.close() }, { auth.isRevoked = true })) {
             auth.isRevoked = false

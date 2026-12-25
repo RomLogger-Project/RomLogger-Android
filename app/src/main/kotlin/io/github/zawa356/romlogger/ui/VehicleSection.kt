@@ -58,6 +58,8 @@ data class VehicleCallbacks(
     val onSelectBluetoothDevice: (String) -> Unit = {},
     val onSetBluetoothLink: (BluetoothLinkChoice) -> Unit = {},
     val onSetMakerSet: (String?) -> Unit = {},
+    /** Text behind "定義の出典". */
+    val definitionSources: () -> String? = { null },
     /** Expected cycles per second of these ECU items; null when unknown. */
     val expectedHzOf: (List<String>) -> Double? = { null },
 )

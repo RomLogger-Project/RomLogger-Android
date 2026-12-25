@@ -55,12 +55,15 @@ internal fun displayText(s: String): String =
  * - Items the ECU does not declare, or refused for good, are missing without a request.
  * - An item silent [SILENT_LIMIT] times in a row is asked again only every [SILENT_PAUSE]th call
  *   (silence costs up to half a second); in between it stays missing with the same reason.
- * - When the first request of a call that should work gets nothing but silence, the rest of the
+ * - When the first two items of a call that should work get nothing but silence, the rest of the
  *   call is not sent: the ECU is off or the bus is gone.
  */
 internal abstract class SourceObdSession(private val catalog: DefinedObdCatalog, private val authorization: VehicleOpenAuthorization) : ObdSession {
     protected abstract val obd: MeasurementSource
     protected abstract val maker: MeasurementSource?
+
+    /** Several PIDs in one request. */
+    protected abstract val batching: Boolean
 
     /** PIDs the ECU declared. */
     protected abstract val supported: Set<Int>
@@ -93,21 +96,45 @@ internal abstract class SourceObdSession(private val catalog: DefinedObdCatalog,
         release()
     }
 
+    override fun readable(parameterIds: List<String>): Set<String> = parameterIds.filterTo(LinkedHashSet()) { id ->
+        when (val r = catalog.recipes[id] ?: Recipe.None) {
+            Recipe.None -> false
+            is Recipe.Pid -> r.pid in supported && keyOf(r.pid) !in settled
+            Recipe.Boost -> BOOST_PIDS.all { it in supported && keyOf(it) !in settled }
+            is Recipe.Maker -> maker != null && reaches(r.parameter.record.ecu) && r.parameter.key !in settled
+        }
+    }
+
     override fun read(parameterIds: List<String>): List<ObdValue> {
+        val byId = HashMap<String, ObdValue>()
+        read(parameterIds) { part -> part.associateByTo(byId) { it.parameterId } }
+        return parameterIds.map(byId::getValue)
+    }
+
+    override fun read(parameterIds: List<String>, onPart: (List<ObdValue>) -> Unit) {
         val recipes = parameterIds.distinct().associateWith { catalog.recipes[it] ?: Recipe.None }
-        val pids = recipes.values.flatMap {
-            when (it) {
-                is Recipe.Pid -> listOf(it.pid)
-                Recipe.Boost -> BOOST_PIDS.takeIf(supported::containsAll).orEmpty()
-                else -> emptyList()
-            }
-        }.distinct()
-        val makers = recipes.values.filterIsInstance<Recipe.Maker>().map { it.parameter }
+        val boost = Recipe.Boost in recipes.values && supported.containsAll(BOOST_PIDS)
+        // Both pressures first and together: they belong to one moment.
+        val pids = (if (boost) BOOST_PIDS else emptyList()) + recipes.values.filterIsInstance<Recipe.Pid>().map { it.pid }.filter { it in supported && !(boost && it in BOOST_PIDS) }.distinct()
+        val makers = recipes.values.filterIsInstance<Recipe.Maker>().map { it.parameter }.filter { maker != null && reaches(it.record.ecu) }
+        val planned = (pids.map(::keyOf) + makers.map { it.key }).toSet()
         val readings = HashMap<ParameterKey, Reading>()
-        var silence = false
+        val left = LinkedHashMap(recipes)
+        var partStart = System.nanoTime()
+        var suspects = 0
+        var answered = false
         var asked = false
 
+        fun flush() {
+            val done = left.filterValues { r -> keysOf(r).none { it in planned && it !in readings } }
+            if (done.isEmpty()) return
+            onPart(done.map { (id, recipe) -> result(id, recipe, readings) })
+            left.keys.removeAll(done.keys)
+            partStart = System.nanoTime()
+        }
+
         fun ask(source: MeasurementSource, keys: List<ParameterKey>) {
+            val silence = !answered && suspects >= 2
             val now = keys.filter { k ->
                 val n = silent[k] ?: 0
                 val known = settled[k] ?: if (silence || !alive) NO_ANSWER else if (n >= SILENT_LIMIT && (n - SILENT_LIMIT) % SILENT_PAUSE != SILENT_PAUSE - 1) {
@@ -124,15 +151,16 @@ internal abstract class SourceObdSession(private val catalog: DefinedObdCatalog,
                 readings[s.key] = r
                 val reason = (r as? Reading.Missing)?.reason
                 if (reason == MissingReason.NOT_SUPPORTED_BY_ECU && r.detail.startsWith("NRC")) settled[s.key] = r
-                if (reason in SILENCE) silent.merge(s.key, 1, Int::plus) else silent.remove(s.key)
+                if (reason in SILENCE) silent.merge(s.key, 1, Int::plus) else { silent.remove(s.key); answered = true }
             }
             // An item known to be silent says nothing about the rest.
-            silence = readings.values.none { it is Reading.Value } && now.all { (silent[it] ?: 0) in 1..SILENT_LIMIT }
+            suspects += now.count { (silent[it] ?: 0) in 1..SILENT_LIMIT }
+            if (System.nanoTime() - partStart >= ObdSession.PART_MS * 1_000_000) flush()
         }
 
-        for (group in pids.filter { it in supported }.map(::keyOf).chunked(PIDS_PER_REQUEST)) ask(obd, group)
+        for (group in groups(pids, boost)) ask(obd, group.map(::keyOf))
         maker?.let { source ->
-            for (record in makers.filter { reaches(it.record.ecu) }.groupBy { it.record }.values) ask(source, record.map { it.key })
+            for (record in makers.groupBy { it.record }.values) ask(source, record.map { it.key })
         }
         // Everything is paused: the ECU was off rather than single items unknown to it. Start over.
         if (!asked) silent.clear()
@@ -140,11 +168,23 @@ internal abstract class SourceObdSession(private val catalog: DefinedObdCatalog,
         val empty = readings.values.none { it is Reading.Value }
         if (!empty && lastCallEmpty) silent.replaceAll { _, n -> if (n >= SILENT_LIMIT) SILENT_LIMIT + SILENT_PAUSE - 1 else n }
         lastCallEmpty = empty
-        val out = parameterIds.map { id -> result(id, recipes.getValue(id), readings) }
+        flush()
         // Frees the adapter as soon as the session is over.
         if (!alive) release()
-        return out
     }
+
+    private fun keysOf(r: Recipe): List<ParameterKey> = when (r) {
+        Recipe.None -> emptyList()
+        is Recipe.Pid -> listOf(keyOf(r.pid))
+        Recipe.Boost -> BOOST_PIDS.map(::keyOf)
+        is Recipe.Maker -> listOf(r.parameter.key)
+    }
+
+    /** What one request can ask for; the pressures of the boost stay together either way. */
+    private fun groups(pids: List<Int>, boost: Boolean): List<List<Int>> =
+        if (batching) pids.chunked(PIDS_PER_REQUEST)
+        else if (boost) listOf(BOOST_PIDS) + pids.drop(BOOST_PIDS.size).map(::listOf)
+        else pids.map(::listOf)
 
     private fun result(id: String, recipe: Recipe, readings: Map<ParameterKey, Reading>): ObdValue {
         fun ofPid(pid: Int): Reading = readings[keyOf(pid)] ?: UNSUPPORTED
@@ -197,6 +237,7 @@ private fun <T> openAdapter(open: () -> T): T = try {
 
 private fun VehicleOpenAuthorization.require() {
     if (isRevoked) throw VehicleSafetyRefusedException(REVOKED)
+    if (isStopping) throw VehicleSafetyRefusedException("stopped")
 }
 
 // ---- ELM327 ----------------------------------------------------------------------------------
@@ -244,6 +285,7 @@ internal class Elm327ObdSession private constructor(
 
     override val info: String = "${displayText(session.info!!.identity)} / ${protocol.name}"
 
+    override val batching get() = obd.batching
     override fun keyOf(pid: Int) = obd.keyOf(pid)
 
     /** Manufacturer reads need a CAN bus with the id length of the control unit. */
@@ -303,6 +345,7 @@ internal class OpenPortObdSession private constructor(
 ) : SourceObdSession(catalog, authorization) {
     override val info: String = "OpenPort 2.0 (${displayText(backend.firmwareVersion())}) / CAN_11BIT_500K"
 
+    override val batching get() = false
     override fun keyOf(pid: Int) = obd.keyOf(pid)
     override fun reaches(ecu: ManufacturerEcu) = !ecu.extended
     override fun linkEnd(): String? = wire.vehicleRefusal?.text ?: if (wire.usable) null else "adapter: does not answer or was unplugged"
@@ -325,8 +368,11 @@ internal class OpenPortObdSession private constructor(
                 makerPairs = set?.ecus.orEmpty().filter { !it.extended }.map { it.requestId to it.responseId }.toSet(),
             )
             val backend = OpenPortCanBackendCandidate.overVehicle(wire, policy)
+            var onTheBus = false
             try {
                 backend.open()
+                if (!authorization.acceptsFirmware(backend.firmwareVersion())) throw VehicleSafetyRefusedException("adapter firmware differs from the run's adapter")
+                onTheBus = true
                 val channel = backend.connect(J2534Protocol.ISO15765, 0, OpenPortUsbCanWire.VEHICLE_BIT_RATE)
                 val status = BackendChannelObd2Transport.installFilter(channel)
                 if (status != J2534Status.STATUS_NOERROR) throw J2534Exception(status, "flow control filter refused")
@@ -347,9 +393,14 @@ internal class OpenPortObdSession private constructor(
             } catch (e: Exception) {
                 // close() keeps the refusal; it is read first all the same.
                 val refusal = wire.vehicleRefusal
+                val linkGood = wire.usable
                 try { backend.close() } finally { io.close() }
                 authorization.require()
                 if (refusal != null && refusal != OpenPortUsbCanWire.VehicleRefusal.VOLTAGE_LOW) throw VehicleSafetyRefusedException("OpenPort: ${refusal.text}")
+                if (e is VehicleSafetyRefusedException) throw e
+                if (onTheBus && refusal == null) {
+                    throw NoAnswerOverCanException("OpenPort: " + if (linkGood) e.message ?: "no answer" else "the adapter stopped answering")
+                }
                 throw IOException("OpenPort: " + (refusal?.text ?: (e as? J2534Exception)?.message ?: (e as? IOException)?.message ?: e.javaClass.simpleName))
             }
         }

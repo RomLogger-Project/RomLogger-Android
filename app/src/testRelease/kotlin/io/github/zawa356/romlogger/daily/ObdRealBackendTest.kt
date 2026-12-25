@@ -10,11 +10,13 @@ import io.github.zawa356.romlogger.core.acquisition.SourceStatus
 import io.github.zawa356.romlogger.core.config.SelectedItems
 import io.github.zawa356.romlogger.core.config.profile.ProfileRevisionFactory
 import io.github.zawa356.romlogger.core.diagnostics.DiagIssue
+import io.github.zawa356.romlogger.core.diagnostics.ecuIssueOf
 import io.github.zawa356.romlogger.core.model.Provenance
 import io.github.zawa356.romlogger.core.model.RawObservation
 import io.github.zawa356.romlogger.core.model.StandardParameters
 import io.github.zawa356.romlogger.core.util.SystemClock
 import io.github.zawa356.romlogger.core.util.UuidGenerator
+import io.github.zawa356.romlogger.core.vehicle.SsmEcuSource
 import io.github.zawa356.romlogger.core.vehicle.SsmMissingReasons
 import io.github.zawa356.romlogger.core.vehicle.VehicleSafetyRefusedException
 import io.github.zawa356.romlogger.core.vehicle.daily.RunStartTrigger
@@ -74,7 +76,7 @@ class ObdRealBackendTest {
         val b = v.start(RPM, SPEED, COOLANT, IAM)
         until("values") { seen.size > 5 }
         assertEquals(listOf(1726.0, 60.0, 83.0), listOf(RPM, SPEED, COOLANT).map(::value))
-        assertTrue(seen.all { o -> o.provenance == Provenance.MEASURED && o.missing.single { it.parameterId == IAM }.reason == SsmMissingReasons.NOT_DEFINED })
+        assertTrue(seen.all { it.provenance == Provenance.MEASURED } && seen.first { it.missing.isNotEmpty() }.missing.single { it.parameterId == IAM }.reason == SsmMissingReasons.NOT_DEFINED)
         // Current data only.
         assertTrue(elms.single().busRequests.all { it[0].toInt() == 0x01 })
         v.untilUi("line") { it.linkLine == "読取中・OBD" && it.adapterOk }
@@ -93,7 +95,7 @@ class ObdRealBackendTest {
         v.selectBluetoothDevice(ObdVehiclePath.SYNTHETIC_KEY)
         val b = v.start(RPM, SPEED, IAM)
         until("values") { value(RPM) != null && value(SPEED) != null }
-        assertTrue(seen.all { o -> o.provenance == Provenance.SYNTHETIC && o.missing.any { it.parameterId == IAM } })
+        assertTrue(seen.all { it.provenance == Provenance.SYNTHETIC } && seen.any { o -> o.missing.any { it.parameterId == IAM } })
         assertTrue(elms.isEmpty())
         b.source.stop(); v.onRunEnded()
     }
@@ -115,6 +117,16 @@ class ObdRealBackendTest {
         v.setMakerSet(null)
         until("generic again") { v.definitionFingerprint() == generic }
         assertNull(v.catalog()!!.find(item.parameterId))
+    }
+
+    @Test fun aRunOfUnsupportedItemsEndsWithItsReason() {
+        val v = ready()
+        val b = v.start("ecu.obd_oil_temp", "ecu.obd_fuel_level") // not in the pretend car's list
+        until("ended") { SsmEcuSource.isFinal(b.source.state.value) }
+        assertEquals(DiagIssue.ECU_PLAN_REFUSED, ecuIssueOf(b.source.state.value.status, b.source.state.value.detail))
+        v.untilUi("line") { it.linkLine == "停止: 選んだ項目を読めません" }
+        assertTrue(seen.isEmpty() && elms.size == 1)
+        b.source.stop(); v.onRunEnded()
     }
 
     @Test fun aVehicleThatDoesNotAnswerIsNotAFaultOfTheAdapter() {

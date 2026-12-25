@@ -48,6 +48,17 @@ class DailyLinkOpenerTest {
         assertFailsWith<VehicleSafetyRefusedException> { opener.open { Fake() } }
     }
 
+    @Test fun aStopOpensNothingMoreButDoesNotRevokeYet() {
+        val a = auth(RunStartTrigger.USB_ATTACH)
+        val opener = DailyLinkOpener(a, handoverMs = 0)
+        val link = Fake()
+        assertFailsWith<VehicleSafetyRefusedException> { opener.open { a.beginStop(); link } }
+        assertEquals(1, link.closed)
+        assertTrue(a.isStopping && !a.isRevoked && !a.mayReconnect)
+        assertFailsWith<VehicleSafetyRefusedException> { opener.open<Fake> { error("opened") } }
+        assertTrue(a.acceptsFirmware("1") && a.acceptsFirmware("1") && !a.acceptsFirmware("2"))
+    }
+
     @Test fun anAbsentAdapterCostsAnAutomaticRunNothing() {
         var present = true
         val a = auth(RunStartTrigger.USB_ATTACH)

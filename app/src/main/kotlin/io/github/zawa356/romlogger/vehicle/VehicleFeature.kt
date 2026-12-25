@@ -90,6 +90,9 @@ interface VehicleFeature {
     /** rc.7: manufacturer definition set for the OBD modes; null = generic OBD-II only. */
     fun setMakerSet(id: String?) {}
 
+    /** rc.7: sources and licences of the manufacturer definitions; reads a file of the app. */
+    fun definitionSources(): String? = null
+
     /** The run ended (stop, error, service end): drop per-run link state. Idempotent. */
     fun onRunEnded()
 

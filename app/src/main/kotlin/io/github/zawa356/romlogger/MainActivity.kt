@@ -266,6 +266,7 @@ class MainActivity : ComponentActivity() {
                         onAcknowledgeSafety = { vehicleAction("setSafetyAcknowledged") { v.setSafetyAcknowledged(true) } },
                         onSetSourceMode = { m -> vehicleAction("setSourceMode") { v.setSourceMode(m) } },
                         onRequestBluetoothPermission = ::requestBluetoothPermission,
+                        definitionSources = v::definitionSources,
                         onScanBluetooth = {
                             if (missingBluetoothPermissions().isNotEmpty()) requestBluetoothPermission()
                             else vehicleAction("scanBluetooth") { v.scanBluetooth() }

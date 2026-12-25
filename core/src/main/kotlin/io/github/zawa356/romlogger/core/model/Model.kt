@@ -49,6 +49,8 @@ data class RawObservation(
     val capturedAtMs: Long,
     val values: List<ParamValue>,
     val missing: List<MissingValue> = emptyList(),
+    /** Another part of the same reading cycle as the observation before; not stored, only the rate counts cycles by it. */
+    val continuesCycle: Boolean = false,
 )
 
 /** Immutable persisted record. Mirrors wire v1 observation/event/gap. */

@@ -6,11 +6,19 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
@@ -40,6 +48,7 @@ fun AdapterSection(ui: VehicleUi, logging: Boolean, callbacks: VehicleCallbacks,
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Title("アダプター")
         for ((mode, label) in ADAPTERS) Choice(label, ui.mode == mode, idle) { callbacks.onSetSourceMode(mode) }
+        Note("OpenPort（CAN）は CANの車だけで使う")
 
         if (ui.mode == VehicleSourceMode.ELM327_BLUETOOTH) {
             Title("使うアダプター")
@@ -70,9 +79,20 @@ fun AdapterSection(ui: VehicleUi, logging: Boolean, callbacks: VehicleCallbacks,
             Choice("使わない", obd.makerSetId == null, idle) { callbacks.onSetMakerSet(null) }
             for (s in obd.makerSets) Choice(makerSetText(s), obd.makerSetId == s.id, idle) { callbacks.onSetMakerSet(s.id) }
             Note("メーカー別の項目は実車未確認です")
+            var sources by remember { mutableStateOf<String?>(null) }
+            Action("定義の出典", true) { sources = callbacks.definitionSources() ?: "表示できません" }
+            sources?.let { DefinitionSources(it) { sources = null } }
         }
     }
 }
+
+/** Lines, not one text: the list is long. */
+@Composable
+private fun DefinitionSources(text: String, onClose: () -> Unit) = AlertDialog(
+    onDismissRequest = onClose,
+    confirmButton = { TextButton(onClick = onClose) { Text("閉じる", fontSize = 16.sp) } },
+    text = { LazyColumn { items(text.lines()) { Text(it.trimStart('#', ' '), fontSize = 16.sp) } } },
+)
 
 @Composable
 private fun Title(text: String) = Text(text, color = MeterColors.Text, fontSize = 18.sp, fontWeight = FontWeight.Bold)

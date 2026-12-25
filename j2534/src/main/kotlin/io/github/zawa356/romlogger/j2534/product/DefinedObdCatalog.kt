@@ -1,6 +1,7 @@
 package io.github.zawa356.romlogger.j2534.product
 
 import io.github.zawa356.romlogger.core.definitions.ParameterCatalog
+import io.github.zawa356.romlogger.core.definitions.UnverifiedMark
 import io.github.zawa356.romlogger.core.model.ChannelKind
 import io.github.zawa356.romlogger.core.model.ParameterDef
 import io.github.zawa356.romlogger.core.model.StandardParameters
@@ -56,9 +57,9 @@ internal class DefinedObdCatalog(val maker: ManufacturerDefinition?) : ObdCatalo
         }
         for (p in maker?.parameters.orEmpty()) {
             val mark = when (p.definition.confidence) {
-                DefinitionConfidence.PREDICTED -> "（予測・実車未確認）"
+                DefinitionConfidence.PREDICTED -> UnverifiedMark.PREDICTED
                 DefinitionConfidence.VEHICLE_VERIFIED -> ""
-                else -> "（実車未確認）"
+                else -> UnverifiedMark.UNVERIFIED
             }
             add(ObdItem("ecu.mfr_${maker!!.id}_${p.id.substringAfterLast('.')}", p.key.name + mark, unit(p.key.unit), p.definition.confidence, true), Recipe.Maker(p))
         }

@@ -133,6 +133,13 @@ class DailyRunAuthorization internal constructor(
 
     override val isRevoked: Boolean get() = revoked
 
+    @Volatile private var stopping = false
+    override val isStopping: Boolean get() = stopping || revoked
+    override fun acceptsFirmware(firmware: String): Boolean = pinFirmware(firmware)
+
+    /** Before [revoke]: no further open and no further request, but the open link may still be closed properly. */
+    fun beginStop() { stopping = true }
+
     /** Reconnects used in this run (UI "再接続 n/3"). */
     @get:Synchronized val consecutiveReconnects: Int get() = consecutive
     @get:Synchronized val totalReconnects: Int get() = total
@@ -145,7 +152,7 @@ class DailyRunAuthorization internal constructor(
 
     /** S10: whether another reconnect would still be allowed now. */
     @get:Synchronized val mayReconnect: Boolean
-        get() = !revoked && (lastLinkDurationMs >= stableLinkMs || quickLeft() || standbyLeft())
+        get() = !isStopping && (lastLinkDurationMs >= stableLinkMs || quickLeft() || standbyLeft())
 
     private fun quickLeft() = consecutive < maxConsecutive && total < maxPerRun
     private fun standbyLeft() = automatic && standbyRetries < DailyVehicleLimits.MAX_STANDBY_RETRIES
@@ -170,7 +177,7 @@ class DailyRunAuthorization internal constructor(
 
     @Synchronized
     internal fun claimInitial(generation: Long): String? {
-        if (revoked) return "vehicle authorization revoked (stop/detach/run end)"
+        if (isStopping) return "vehicle authorization revoked (stop/detach/run end)"
         if (initialUsed) return "the run's first open was already used"
         initialUsed = true
         activeGeneration = generation
@@ -192,7 +199,7 @@ class DailyRunAuthorization internal constructor(
 
     @Synchronized
     internal fun claimReconnect(generation: Long): String? {
-        if (revoked) return "vehicle authorization revoked (stop/detach/run end)"
+        if (isStopping) return "vehicle authorization revoked (stop/detach/run end)"
         if (generation != activeGeneration) return "link replaced by a remote switch; old link not reopened"
         settleLastLink()
         if (!quickLeft() && standbyLeft()) {

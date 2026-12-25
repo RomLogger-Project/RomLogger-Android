@@ -1,7 +1,9 @@
 package io.github.zawa356.romlogger.j2534.product
 
+import io.github.zawa356.romlogger.core.config.SelectedItems
 import io.github.zawa356.romlogger.core.config.profile.MeasurementProfile
 import io.github.zawa356.romlogger.core.config.profile.MeasurementProfileValidator
+import io.github.zawa356.romlogger.core.definitions.UnverifiedMark
 import io.github.zawa356.romlogger.core.model.ChannelKind
 import io.github.zawa356.romlogger.core.model.StandardParameters
 import io.github.zawa356.romlogger.j2534.maker.ManufacturerCatalog
@@ -31,6 +33,28 @@ class ObdCatalogTest {
             assertEquals(StandardParameters.byId(id)!!.unit, mapOf("°C" to "C", "°" to "deg")[unit] ?: unit, id)
         }
         assertEquals(Recipe.Boost, recipe("ecu.boost"))
+    }
+
+    @Test fun `the short label of every unverified item keeps its mark`() {
+        var checked = 0
+        for (set in ObdProduct.makerSets()) for (i in ObdProduct.catalog(set.id).items.filter { it.parameterId.startsWith("ecu.mfr_") }) {
+            val mark = if (i.confidence == DefinitionConfidence.PREDICTED) "予測 " else "未確認 "
+            val label = SelectedItems.widget(i.parameterId, ObdProduct.catalog(set.id).vocabulary::find) { null }!!.label
+            assertTrue(label.startsWith(mark) && label.length in mark.length + 1..24, label)
+            assertTrue("実車未確認" in i.name)
+            checked++
+        }
+        assertTrue(checked > 100)
+        // Items without a mark look as before.
+        assertEquals("A long name that is cut at", UnverifiedMark.label("A long name that is cut at the end", 26))
+    }
+
+    @Test fun `every source of the shipped definitions is in the notices`() {
+        val text = ObdProduct.definitionSources()
+        assertEquals(java.io.File("../THIRD_PARTY_NOTICES.md").readText(), text)
+        val sources = java.io.File("src/main/resources/manufacturer-definitions").listFiles()!!.flatMap { f -> f.readLines().filter { it.startsWith("source |") } }.map { l -> l.split('|').map { it.trim() } }
+        assertTrue(sources.size > 50)
+        for ((_, id, url, terms) in sources) assertTrue("- $id: $url\n  利用条件: $terms。" in text, id)
     }
 
     /** Recordings and profiles keep these ids: this list may grow, never change. */

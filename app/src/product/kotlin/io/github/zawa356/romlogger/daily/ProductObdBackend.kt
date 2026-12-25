@@ -17,5 +17,6 @@ internal object ProductObdBackend : ObdBackend {
     override fun openPortCan(catalog: ObdCatalog, authorization: VehicleOpenAuthorization, clock: Clock, openUsb: () -> UsbBulkIo) =
         ObdProduct.openPortCan(catalog, authorization, clock, openUsb)
     override fun synthetic(catalog: ObdCatalog) = ObdProduct.synthetic(catalog)
+    override fun definitionSources() = ObdProduct.definitionSources()
     override fun identifyElm327(link: ByteStreamLink) = ObdProduct.identifyElm327(link)
 }

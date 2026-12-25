@@ -22,7 +22,12 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-internal class TestAuthorization(@Volatile override var isRevoked: Boolean = false) : VehicleOpenAuthorization
+internal class TestAuthorization(@Volatile override var isRevoked: Boolean = false) : VehicleOpenAuthorization {
+    @Volatile override var isStopping = false
+    var firmwares = mutableListOf<String>()
+    var firmwareOk = true
+    override fun acceptsFirmware(firmware: String): Boolean { firmwares += firmware; return firmwareOk }
+}
 
 internal val EXISTING_REASONS = SsmMissingReasons.run { setOf(NO_RESPONSE, BAD_RESPONSE, DECODE_FAILED, NOT_DEFINED) }
 
@@ -143,6 +148,42 @@ class Elm327ObdSessionTest {
         factory("subaru_cvt") { kline }.open().use {
             assertEquals(SsmMissingReasons.NOT_DEFINED, it.one(id).missingReason)
             assertEquals(1726.0, it.one("ecu.engine_speed").value)
+        }
+    }
+
+    @Test fun `what this car offers`() {
+        val ids = listOf("ecu.engine_speed", "ecu.boost", "ecu.maf", "ecu.iam", "ecu.mfr_subaru_cvt_cvt_temp", "nonsense")
+        factory("subaru_cvt") { VirtualElm327(ecus = listOf(ecu())) }.open().use {
+            assertEquals(setOf("ecu.engine_speed", "ecu.boost", "ecu.mfr_subaru_cvt_cvt_temp"), it.readable(ids))
+        }
+        val kline = VirtualElm327(Elm327Protocol.ISO14230_FAST)
+        factory("subaru_cvt") { kline }.open().use {
+            assertEquals(setOf("ecu.engine_speed", "ecu.maf"), it.readable(ids))
+            val before = kline.busRequests.size
+            it.read(ids - it.readable(ids))
+            assertEquals(before, kline.busRequests.size)
+        }
+        // A PID the ECU lists but refuses is not offered any more.
+        val elm = VirtualElm327(ecus = listOf(ecu())).also { e -> e.replyFilter = { line, r -> if (line == "010C") "7E8037F013100000000" else r } }
+        factory { elm }.open().use { s ->
+            s.one("ecu.engine_speed")
+            assertEquals(emptySet(), s.readable(listOf("ecu.engine_speed")))
+        }
+    }
+
+    @Test fun `a slow cycle comes in parts, the two pressures of the boost in one`() {
+        val kline = VirtualElm327(Elm327Protocol.ISO14230_FAST, ecus = listOf(VirtualElmEcu(VirtualElm327.defaultAddress(Elm327Protocol.ISO14230_FAST), Obd2VehicleProfile(data, Obd2VehicleProfile.SYNTHETIC_VIN))))
+        factory { kline }.open().use { s ->
+            kline.extraDelayMs = { 110 }
+            val parts = ArrayList<List<String>>()
+            val ids = listOf("ecu.engine_speed", "ecu.iam", "ecu.vehicle_speed", "ecu.boost", "ecu.coolant_temp")
+            s.read(ids) { p -> assertTrue(p.all { it.value != null || it.parameterId == "ecu.iam" }); parts += p.map { it.parameterId } }
+            assertEquals(listOf(listOf("ecu.iam", "ecu.boost"), listOf("ecu.engine_speed"), listOf("ecu.vehicle_speed"), listOf("ecu.coolant_temp")), parts)
+            kline.extraDelayMs = { 0 }
+            parts.clear()
+            s.read(ids) { p -> parts += p.map { it.parameterId } }
+            assertTrue(parts.size < 4)
+            assertEquals(ids.sorted(), parts.flatten().sorted())
         }
     }
 

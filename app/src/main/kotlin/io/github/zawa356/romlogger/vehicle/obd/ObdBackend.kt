@@ -18,5 +18,7 @@ interface ObdBackend {
     fun elm327(catalog: ObdCatalog, authorization: VehicleOpenAuthorization, openLink: () -> ByteStreamLink): ObdSessionFactory
     fun openPortCan(catalog: ObdCatalog, authorization: VehicleOpenAuthorization, clock: Clock, openUsb: () -> UsbBulkIo): ObdSessionFactory
     fun synthetic(catalog: ObdCatalog): ObdSessionFactory
+    /** Sources and licences of the manufacturer definitions. */
+    fun definitionSources(): String
     fun identifyElm327(link: ByteStreamLink): String
 }

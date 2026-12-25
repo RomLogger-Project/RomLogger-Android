@@ -35,6 +35,8 @@ interface ObdLinks {
     /** Blocks. IOException = try again after [reconnectDelayMs]; VehicleSafetyRefusedException = final. */
     fun open(): ObdSession
     fun reconnectDelayMs(): Long
+    /** Effective at once, on the caller's thread, so it must not block: nothing new is opened or asked, the open link may still be closed. */
+    fun stopping() {}
     /** Ends a blocking open or read; nothing can be opened any more. Any thread. */
     fun abort()
 }
@@ -98,6 +100,7 @@ class ObdEcuSource(
     @Synchronized
     private fun end(last: SourceState) {
         val ending = job
+        if (ending != null) links.stopping()
         ending?.cancel()
         job = null
         _state.value = last
@@ -142,24 +145,38 @@ class ObdEcuSource(
             try {
                 if (!isActive) return
                 onOpened(session)
+                // Unsupported PIDs, manufacturer items of another bus: nothing would ever be asked.
+                val here = session.readable(readable)
+                if (here.isEmpty()) {
+                    report(me, SourceStatus.ERROR, NOTHING_READABLE)
+                    return
+                }
+                val asked = readable.filter { it in here }
+                val absent = unreadable + (readable - here).map { MissingValue(it, SsmMissingReasons.NOT_DEFINED) }
                 report(me, SourceStatus.RUNNING)
                 // As fast as possible: slow items take turns. An item without a turn is absent from that observation, not missing.
-                val schedule = if (periodMs == null) ObdReadSchedule(catalog, readable) else null
+                val schedule = if (periodMs == null) ObdReadSchedule(catalog, asked) else null
                 var failed = 0
                 while (isActive) {
                     val t0 = clock.nowMs()
                     // Before the link is given up everything is asked: a turn holds only some of the items.
-                    val ids = if (schedule == null || failed == maxFailedCycles - 1) readable else schedule.next()
-                    val o = read(session, ids, unreadable, t0)
+                    val ids = if (schedule == null || failed == maxFailedCycles - 1) asked else schedule.next()
+                    val cycle = readCycle(session, ids, absent) { if (isActive) sink.onObservation(it) }
                     if (!isActive) return
-                    sink.onObservation(o.first)
-                    failed = if (o.second) failed + 1 else 0
+                    failed = if (cycle == Cycle.SILENT) failed + 1 else 0
                     if (!session.alive || failed >= maxFailedCycles) {
                         lastProblem = "ECU stopped responding" + if (session.alive) "" else " (link ended)"
                         report(me, SourceStatus.ERROR, "$lastProblem; reconnecting")
                         break
                     }
-                    delay(if (periodMs == null) 1 else (periodMs - (clock.nowMs() - t0)).coerceIn(1, periodMs))
+                    // Every item may turn out to be refused for good only by asking for it.
+                    if (cycle != Cycle.VALUES && session.readable(asked).isEmpty()) {
+                        report(me, SourceStatus.ERROR, NOTHING_READABLE)
+                        return
+                    }
+                    // A cycle without a value may have sent nothing: never spin.
+                    val period = periodMs ?: if (cycle == Cycle.VALUES) 1 else MIN_EMPTY_CYCLE_MS
+                    delay((period - (clock.nowMs() - t0)).coerceIn(1, period))
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -183,28 +200,45 @@ class ObdEcuSource(
         override fun close() { if (closed.compareAndSet(false, true)) inner.close() }
     }
 
-    /** Also: true when not one request was answered. A vehicle that answers "not supported" is not silent. */
-    private fun read(session: ObdSession, ids: List<String>, unreadable: List<MissingValue>, atMs: Long): Pair<RawObservation, Boolean> {
-        val got = session.read(ids).associateBy { it.parameterId }
-        val values = ArrayList<ParamValue>()
+    /** SILENT: not one request was answered. A vehicle that answers "not supported" is not silent. */
+    private enum class Cycle { VALUES, NO_VALUE, SILENT }
+
+    /**
+     * One observation per part, stamped in the middle of the time its requests took. What is missing in the
+     * whole cycle, [absent] included, follows in one without values: only one such event a second is stored.
+     */
+    private fun readCycle(session: ObdSession, ids: List<String>, absent: List<MissingValue>, emit: (RawObservation) -> Unit): Cycle {
+        var from = clock.nowMs()
+        var parts = 0
         val missing = ArrayList<MissingValue>()
-        for (id in ids) {
-            val r = got[id]
-            val v = r?.value
-            when {
-                v != null && v.isFinite() -> values += ParamValue(id, v)
-                v != null -> missing += MissingValue(id, SsmMissingReasons.DECODE_FAILED)
-                else -> missing += MissingValue(id, r?.missingReason ?: SsmMissingReasons.NO_RESPONSE)
+        fun observed(atMs: Long, values: List<ParamValue>, missing: List<MissingValue>) =
+            emit(RawObservation(ChannelKind.ECU, provenance, atMs, values, missing, continuesCycle = parts++ > 0))
+        session.read(ids) { part ->
+            val values = ArrayList<ParamValue>()
+            for (r in part) {
+                val v = r.value
+                when {
+                    v != null && v.isFinite() -> values += ParamValue(r.parameterId, v)
+                    v != null -> missing += MissingValue(r.parameterId, SsmMissingReasons.DECODE_FAILED)
+                    else -> missing += MissingValue(r.parameterId, r.missingReason ?: SsmMissingReasons.NO_RESPONSE)
+                }
             }
+            val now = clock.nowMs()
+            if (values.isNotEmpty()) observed(from + (now - from) / 2, values, emptyList())
+            from = now
         }
-        val silent = values.isEmpty() && missing.any { it.reason in SILENT }
-        return RawObservation(ChannelKind.ECU, provenance, atMs, values, missing + unreadable) to silent
+        val result = if (parts > 0) Cycle.VALUES else if (missing.any { it.reason in SILENT }) Cycle.SILENT else Cycle.NO_VALUE
+        if (missing.isNotEmpty() || absent.isNotEmpty()) observed(clock.nowMs(), emptyList(), missing + absent)
+        return result
     }
 
     private fun refused(e: VehicleSafetyRefusedException, lastProblem: String?) =
         "vehicle link refused for safety: ${safeText(e.message)}" + (lastProblem?.let { "; last: $it" } ?: "")
 
     companion object {
+        /** Wording of SsmEcuSource; final. */
+        const val NOTHING_READABLE = "none of the requested parameters is readable for this ECU"
+        private const val MIN_EMPTY_CYCLE_MS = 100L
         private val SILENT = setOf(SsmMissingReasons.NO_RESPONSE, SsmMissingReasons.BAD_RESPONSE)
 
         /** Masks anything shaped like a Bluetooth address and cuts long texts. */

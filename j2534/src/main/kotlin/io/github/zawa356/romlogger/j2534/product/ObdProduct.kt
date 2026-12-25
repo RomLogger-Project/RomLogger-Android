@@ -61,10 +61,27 @@ interface ObdSession : AutoCloseable {
     val alive: Boolean
     val endReason: String?
     fun read(parameterIds: List<String>): List<ObdValue>
+
+    /**
+     * The same in parts, each handed over as soon as it is read: a cycle over K-line takes seconds, so
+     * its values need times of their own. A part covers about [PART_MS] or one request if that takes
+     * longer; an item made of two values has both from one part. [onPart] runs on the calling thread.
+     */
+    fun read(parameterIds: List<String>, onPart: (List<ObdValue>) -> Unit) = onPart(read(parameterIds))
+
+    /** Those of [parameterIds] that this vehicle offers over this link; reading any other one sends nothing. */
+    fun readable(parameterIds: List<String>): Set<String> = parameterIds.toSet()
+
+    companion object {
+        const val PART_MS = 100L
+    }
 }
 
 /** Exactly one of [value] and [missingReason] (a product missing-reason string) is set. */
 data class ObdValue(val parameterId: String, val value: Double?, val missingReason: String?)
+
+/** The CAN channel was opened, but nothing came back: ignition off, or a vehicle without OBD-II on this bus. */
+class NoAnswerOverCanException(message: String) : IOException(message)
 
 /**
  * Opens one session; blocks. IOException = try again later (back-off is the caller's);
@@ -107,10 +124,15 @@ object ObdProduct {
      * OpenPort 2.0, CAN, vehicle connected: pin 16 inside the vehicle window before opening and before every request.
      *
      * Revoking [authorization] stops even the commands that close the channel, and the adapter then
-     * stays on the bus until it is opened again or loses power. So close the session first, then revoke.
+     * stays on the bus until it is opened again or loses power. So let [VehicleOpenAuthorization.isStopping]
+     * become true, close the session, then revoke.
      */
     fun openPortCan(catalog: ObdCatalog, authorization: VehicleOpenAuthorization, clock: Clock, openUsb: () -> UsbBulkIo): ObdSessionFactory =
         catalog.defined().let { c -> ObdSessionFactory { OpenPortObdSession.open(c, authorization, clock, openUsb) } }
+
+    /** Sources and licences of the manufacturer definitions (THIRD_PARTY_NOTICES.md of the repository). */
+    fun definitionSources(): String =
+        checkNotNull(ObdProduct::class.java.getResourceAsStream("/THIRD_PARTY_NOTICES.md")) { "notices missing" }.use { it.readBytes().toString(Charsets.UTF_8) }
 
     /** In-process ELM327 with a made-up car, for debug mode and tests; values are SYNTHETIC. */
     fun synthetic(catalog: ObdCatalog): ObdSessionFactory = catalog.defined().let { c ->

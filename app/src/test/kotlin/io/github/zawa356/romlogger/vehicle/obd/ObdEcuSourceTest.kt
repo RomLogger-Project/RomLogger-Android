@@ -72,12 +72,14 @@ class ObdEcuSourceTest {
         s.go(RPM, COOLANT, IAM, "ecu.other")
         advanceTimeBy(1_100)
         assertEquals(SourceStatus.RUNNING, s.state.value.status)
-        assertEquals(3, seen.size) // 2 Hz: 0, 500, 1000 ms
+        assertEquals(3, seen.count { !it.continuesCycle }) // 2 Hz: 0, 500, 1000 ms
         val o = seen.first()
+        val gaps = seen[1]
+        assertTrue(gaps.continuesCycle && gaps.values.isEmpty() && o.missing.isEmpty())
         assertEquals(Provenance.MEASURED, o.provenance)
         assertEquals(mapOf(RPM to 800.0), o.values.associate { it.parameterId to it.value })
         assertEquals(mapOf(COOLANT to "ecu_no_response", IAM to SsmMissingReasons.NOT_DEFINED, "ecu.other" to SsmMissingReasons.NOT_DEFINED),
-            o.missing.associate { it.parameterId to it.reason })
+            gaps.missing.associate { it.parameterId to it.reason })
         s.stop(); runCurrent()
         assertEquals(SourceStatus.IDLE, s.state.value.status)
         assertEquals(1, session.closed)
@@ -90,15 +92,15 @@ class ObdEcuSourceTest {
         val ids = arrayOf(RPM, COOLANT, "ecu.battery_voltage", IAM)
         fun source() = ObdEcuSource(Links(clock()) { FakeObdSession() }, real, backgroundScope, Provenance.MEASURED, clock())
         source().run { go(*ids, hz = AcquisitionRequest.FASTEST); advanceTimeBy(20); stop() }
-        val fast = seen.map { o -> o.values.map { it.parameterId }.toSet() }
+        val fast = seen.filter { !it.continuesCycle }.map { o -> o.values.map { it.parameterId }.toSet() }
         assertEquals(setOf(RPM, COOLANT, "ecu.battery_voltage"), fast.first())
         assertTrue(fast.drop(1).all { RPM in it && it.size <= 2 })
         for (slow in listOf(COOLANT, "ecu.battery_voltage")) assertTrue(fast.drop(1).count { slow in it } in 2..6)
         // No turn is not a missing value; IAM is one every time.
-        assertTrue(seen.all { o -> o.missing.map { it.parameterId } == listOf(IAM) })
+        assertTrue(seen.filter { it.continuesCycle }.all { o -> o.missing.map { it.parameterId } == listOf(IAM) })
         seen.clear()
         source().run { go(*ids); advanceTimeBy(5_000); stop() }
-        assertTrue(seen.size >= 9 && seen.all { it.values.size == 3 && it.missing.size == 1 })
+        assertTrue(seen.size >= 18 && seen.all { if (it.continuesCycle) it.missing.size == 1 else it.values.size == 3 })
     }
 
     @Test fun turnsWithoutAValueDoNotReopenALinkThatStillGivesOne() = runTest {
@@ -111,6 +113,48 @@ class ObdEcuSourceTest {
         advanceTimeBy(10_000)
         assertEquals(1, one.opens)
         assertTrue(none.opens >= 2)
+    }
+
+    @Test fun aCarThatOffersNoneOfTheItemsEndsTheReading() = runTest {
+        val session = object : ObdSession by FakeObdSession() {
+            var closed = false
+            var offered = emptySet<String>()
+            override fun readable(parameterIds: List<String>) = offered
+            override fun read(parameterIds: List<String>, onPart: (List<ObdValue>) -> Unit) = onPart(parameterIds.map { ObdValue(it, null, SsmMissingReasons.NOT_DEFINED) })
+            override fun close() { closed = true }
+        }
+        val links = Links(clock()) { session }
+        val s = source(links)
+        s.go(RPM, IAM, hz = AcquisitionRequest.FASTEST)
+        advanceTimeBy(10_000)
+        assertEquals(DiagIssue.ECU_PLAN_REFUSED, ecuIssueOf(s.state.value.status, s.state.value.detail))
+        assertTrue(SsmEcuSource.isFinal(s.state.value) && session.closed && seen.isEmpty() && links.opens == 1)
+        // Offered, but without a value: slowly. Refused for good later on: the end as well.
+        session.offered = setOf(RPM)
+        val slow = source(Links(clock()) { session })
+        slow.go(RPM, hz = AcquisitionRequest.FASTEST)
+        advanceTimeBy(1_000)
+        assertTrue(seen.size in 9..11)
+        session.offered = emptySet()
+        advanceTimeBy(200)
+        assertEquals(ObdEcuSource.NOTHING_READABLE, slow.state.value.detail)
+    }
+
+    @Test fun everyPartHasTheTimeOfItsOwnRequests() = runTest {
+        var now = 0L
+        val session = object : ObdSession by FakeObdSession() {
+            override fun readable(parameterIds: List<String>) = parameterIds.toSet()
+            override fun read(parameterIds: List<String>, onPart: (List<ObdValue>) -> Unit) =
+                parameterIds.forEach { now += 200; onPart(listOf(ObdValue(it, 1.0, null))) }
+        }
+        val s = ObdEcuSource(Links(clock()) { session }, FakeObdCatalog(), backgroundScope, Provenance.MEASURED, object : Clock { override fun nowMs() = now })
+        s.go(RPM, COOLANT, IAM)
+        advanceTimeBy(10)
+        s.stop()
+        assertEquals(listOf(100L, 300L), seen.take(2).map { it.capturedAtMs })
+        assertEquals(listOf(false, true), seen.take(2).map { it.continuesCycle })
+        // What cannot be read is told once per cycle.
+        assertEquals(listOf(emptyList(), emptyList(), listOf(IAM)), seen.take(3).map { o -> o.missing.map { it.parameterId } })
     }
 
     @Test fun aRefusalEndsTheLinkAndStays() = runTest {

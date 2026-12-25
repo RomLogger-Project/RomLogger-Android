@@ -42,7 +42,8 @@ class AdapterSectionTest {
     private val callbacks = VehicleCallbacks(
         onSetSourceMode = { calls += "mode:$it" }, onCheckAdapter = { calls += "check" },
         onRequestBluetoothPermission = { calls += "permission" }, onScanBluetooth = { calls += "scan" },
-        onSelectBluetoothDevice = { calls += "device:$it" }, onSetBluetoothLink = { calls += "link:$it" }, onSetMakerSet = { calls += "maker:$it" })
+        onSelectBluetoothDevice = { calls += "device:$it" }, onSetBluetoothLink = { calls += "link:$it" }, onSetMakerSet = { calls += "maker:$it" },
+        definitionSources = { "# 定義の出典\n\n- test_source: https://example.invalid" })
     private val bluetooth = VehicleUi(mode = VehicleSourceMode.ELM327_BLUETOOTH, adapterLine = "接続できました（ELM327 v2.2）", adapterOk = true,
         obd = ObdAdapterUi(devices = listOf(BluetoothDeviceUi("bt1", "OBD TEST", true), BluetoothDeviceUi("bt2", "OBD TEST BLE", false)), selectedKey = "bt1",
             makerSets = listOf(MakerSet("a", "テスト社", "2005-2009", 12, 5), MakerSet("b", "例社", "ガソリン車", 3, 0))))
@@ -75,6 +76,11 @@ class AdapterSectionTest {
         for (t in listOf("OBD TEST BLE", "BLE", "ほかのアダプターを探す", "アダプターを確認", "テスト社 2005-2009（17項目、うち推定5）", "OpenPort（CAN）")) click(t)
         assertEquals(listOf("device:bt2", "link:BLE", "scan", "check", "maker:a", "mode:OPENPORT_CAN"), calls)
         compose.onNodeWithText("メーカー別の項目は実車未確認です").assertExists()
+        compose.onNodeWithText("OpenPort（CAN）は CANの車だけで使う").assertExists()
+        click("定義の出典")
+        compose.onNodeWithText("- test_source: https://example.invalid").assertExists()
+        compose.onNodeWithText("閉じる").performClick()
+        compose.onNodeWithText("- test_source: https://example.invalid").assertDoesNotExist()
     }
 
     @Test fun missingPermissionOffersOneButtonAndRecordingLocksEverything() {

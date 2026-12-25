@@ -37,7 +37,7 @@ class DailyLinkOpener(
     }
 
     fun <T : AutoCloseable> open(openLink: () -> T): DailyLink<T> {
-        if (opened.get() && authorization.automatic && !authorization.isRevoked && !adapterPresent()) throw IOException("adapter not attached")
+        if (opened.get() && authorization.automatic && !authorization.isStopping && !adapterPresent()) throw IOException("adapter not attached")
         val refusal = if (opened.compareAndSet(false, true)) authorization.claimInitial(generation) else authorization.claimReconnect(generation)
         refusal?.let { throw VehicleSafetyRefusedException(it) }
         val gotLink = try {
@@ -53,8 +53,10 @@ class DailyLinkOpener(
                 authorization.link.release()
             }
         }
+        // The wait may have taken long: a stop during it opens nothing.
+        if (authorization.isStopping) { release(); throw VehicleSafetyRefusedException("vehicle authorization revoked") }
         val link = try { openLink() } catch (e: Throwable) { release(); throw e }
-        if (authorization.isRevoked) {
+        if (authorization.isStopping) {
             try { link.close() } finally { release() }
             throw VehicleSafetyRefusedException("vehicle authorization revoked")
         }

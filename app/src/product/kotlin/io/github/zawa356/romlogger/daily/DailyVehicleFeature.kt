@@ -581,7 +581,7 @@ class DailyVehicleFeature internal constructor(
             val before = _ui.value.mode
             prefs.edit().putString(KEY_MODE, mode.name).apply()
             _ui.update { it.copy(mode = mode, message = null) }
-            if ((before == VehicleSourceMode.ELM327_BLUETOOTH) != (mode == VehicleSourceMode.ELM327_BLUETOOTH)) {
+            if (before != mode && (before.obd || mode.obd)) {
                 obd.onModeChanged(if (mode != VehicleSourceMode.ELM327_BLUETOOTH && openPort() != null) ADAPTER_ATTACHED else ObdVehiclePath.NOT_CHECKED)
             }
             graph.requestSync()
@@ -599,6 +599,7 @@ class DailyVehicleFeature internal constructor(
     override fun selectBluetoothDevice(key: String) = obd.selectDevice(key)
     override fun setBluetoothLink(link: io.github.zawa356.romlogger.vehicle.BluetoothLinkChoice) = obd.setLink(link)
     override fun setMakerSet(id: String?) = obd.setMakerSet(id)
+    override fun definitionSources(): String? = runCatching { obd.definitionSources() }.getOrNull()
 
     override fun setFastReads(enabled: Boolean) {
         if (!graph.runSequencer.tryBeginMaintenance()) { message("記録中（開始・停止の処理中を含む）は切り替えられません"); return }

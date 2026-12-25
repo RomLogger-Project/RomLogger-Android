@@ -8,6 +8,7 @@ import io.github.zawa356.romlogger.bluetooth.BtLinkKind
 import io.github.zawa356.romlogger.bluetooth.BtProblem
 import io.github.zawa356.romlogger.bluetooth.BtRadio
 import io.github.zawa356.romlogger.core.acquisition.RunSequencer
+import io.github.zawa356.romlogger.core.acquisition.SourceBinding
 import io.github.zawa356.romlogger.core.acquisition.SourceStatus
 import io.github.zawa356.romlogger.core.diagnostics.DefinitionFact
 import io.github.zawa356.romlogger.core.diagnostics.DiagIssue
@@ -121,7 +122,7 @@ class ObdModesTest {
         assertEquals(listOf(BtLinkKind.CLASSIC), bluetooth.opened.toList())
         assertEquals(Provenance.MEASURED, seen.first().provenance)
         assertEquals(listOf(RPM), seen.first().values.map { it.parameterId })
-        assertEquals(listOf(IAM), seen.first().missing.map { it.parameterId })
+        assertEquals(listOf(IAM), seen[1].missing.map { it.parameterId })
         v.untilUi("line") { it.linkLine == "読取中・OBD" && it.adapterLine == "ELM327 v2.2 / CAN" }
         v.untilUi("verified") { ui -> ui.params.single { it.parameterId == RPM }.support == ParamSupportUi.VERIFIED }
         v.onUsbAttached(); v.onUsbDetached()
@@ -151,34 +152,36 @@ class ObdModesTest {
         next.source.stop(); v.onRunEnded()
     }
 
-    /** A revoked authorization would also stop the command that takes the adapter off the bus. */
-    @Test fun theLinkIsClosedBeforeTheAuthorizationIsRevoked() {
-        val v = ready()
-        val revokedAtClose = CopyOnWriteArrayList<Boolean>()
-        val b = v.start()
-        until("values") { seen.isNotEmpty() }
-        backend.sessions.single().run { onClose = { Thread.sleep(200); revokedAtClose += backend.authorization!!.isRevoked }; blockRead = true }
-        Thread.sleep(50)
-        b.source.stop(); v.onRunEnded()
-        until("revoked") { backend.authorization!!.isRevoked }
-        assertEquals(listOf(false), revokedAtClose.toList())
-        assertEquals(1, backend.sessions.single().closed)
+    /** Nothing has to be closed in an ELM327: not one more request goes out. */
+    @Test fun overBluetoothAStopAndAWithdrawalRevokeAtOnce() {
+        for (end in listOf<(DailyVehicleFeature, SourceBinding) -> Unit>({ _, b -> b.source.stop() }, { v, _ -> v.setSafetyAcknowledged(false) })) {
+            seen.clear()
+            val v = ready()
+            val b = v.start()
+            until("values") { seen.isNotEmpty() }
+            val session = backend.sessions.last()
+            session.blockRead = true
+            Thread.sleep(50)
+            end(v, b)
+            assertTrue(backend.authorization!!.isRevoked)
+            until("closed") { session.closed == 1 }
+            val n = seen.size
+            Thread.sleep(100)
+            assertEquals(n, seen.size)
+            b.source.stop(); v.onRunEnded()
+        }
     }
 
-    @Test fun withdrawingTheAcknowledgementAlsoClosesFirst() {
+    @Test fun theAdapterLineOfAnotherModeIsForgotten() {
         val v = ready()
-        val revokedAtClose = CopyOnWriteArrayList<Boolean>()
-        val b = v.start()
-        until("values") { seen.isNotEmpty() }
-        backend.sessions.single().onClose = { Thread.sleep(200); revokedAtClose += backend.authorization!!.isRevoked }
-        v.setSafetyAcknowledged(false)
-        until("revoked") { backend.authorization!!.isRevoked }
-        assertEquals(listOf(false), revokedAtClose.toList())
-        v.untilUi("ended") { it.linkLine == "停止: 安全のため終了しました" && !it.safetyAcknowledged }
-        val n = seen.size
-        Thread.sleep(100)
-        assertEquals(n, seen.size)
-        b.source.stop(); v.onRunEnded()
+        v.checkAdapter()
+        v.untilUi("ok") { !it.busy && it.adapterOk }
+        for (m in listOf(VehicleSourceMode.OPENPORT_CAN, VehicleSourceMode.OPENPORT)) {
+            v.setSourceMode(m)
+            assertEquals(ObdVehiclePath.NOT_CHECKED, v.ui.value.adapterLine)
+            assertFalse(v.ui.value.adapterOk)
+        }
+        assertEquals("# 定義の出典", v.definitionSources()!!.lines().first())
     }
 
     @Test fun lostRunIsEndedAndAnUnreachableAdapterNamesNoDevice() {
