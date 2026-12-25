@@ -45,7 +45,7 @@ object ConnectionEvaluator {
 
     /** The attached adapter can be used now (always true for the synthetic ECU). */
     private fun linkPresent(v: VehicleDiagFacts): Boolean =
-        v.syntheticEcu || (v.usb == UsbPresence.OPENPORT && v.usbPermission == UsbPermissionFact.GRANTED)
+        v.syntheticEcu || v.usb == UsbPresence.NOT_USED || (v.usb == UsbPresence.OPENPORT && v.usbPermission == UsbPermissionFact.GRANTED)
 
     /** The ECU is being read in the current run. */
     private fun ecuReading(i: DiagnosticsInput, v: VehicleDiagFacts): Boolean =
@@ -55,6 +55,7 @@ object ConnectionEvaluator {
         val v = i.vehicle
         if (v == null || v.syntheticEcu) return DiagStage(id, DiagStatus.NOT_APPLICABLE)
         return when (v.usb) {
+            UsbPresence.NOT_USED -> DiagStage(id, DiagStatus.NOT_APPLICABLE)
             UsbPresence.NONE -> DiagStage(id, DiagStatus.FAILED, DiagIssue.USB_NO_DEVICE)
             UsbPresence.UNSUPPORTED_DEVICE -> DiagStage(id, DiagStatus.FAILED, DiagIssue.USB_UNSUPPORTED_DEVICE)
             UsbPresence.OPENPORT -> DiagStage(id, DiagStatus.OK)
@@ -63,7 +64,7 @@ object ConnectionEvaluator {
 
     private fun permission(id: DiagStageId, i: DiagnosticsInput): DiagStage {
         val v = i.vehicle
-        if (v == null || v.syntheticEcu) return DiagStage(id, DiagStatus.NOT_APPLICABLE)
+        if (v == null || v.syntheticEcu || v.usb == UsbPresence.NOT_USED) return DiagStage(id, DiagStatus.NOT_APPLICABLE)
         if (v.usb != UsbPresence.OPENPORT) return DiagStage(id, DiagStatus.NOT_RUN)
         return when (v.usbPermission) {
             UsbPermissionFact.GRANTED -> DiagStage(id, DiagStatus.OK)
@@ -96,6 +97,7 @@ object ConnectionEvaluator {
     private fun definition(id: DiagStageId, i: DiagnosticsInput): DiagStage {
         val v = i.vehicle ?: return DiagStage(id, DiagStatus.NOT_APPLICABLE)
         return when (v.definition) {
+            DefinitionFact.NOT_NEEDED -> DiagStage(id, DiagStatus.NOT_APPLICABLE)
             DefinitionFact.NONE -> DiagStage(id, DiagStatus.FAILED, DiagIssue.DEFINITION_MISSING)
             DefinitionFact.OWNER ->
                 if (v.syntheticEcu) DiagStage(id, DiagStatus.FAILED, DiagIssue.DEFINITION_REAL_FOR_SYNTHETIC_ECU)
