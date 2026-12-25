@@ -27,6 +27,11 @@ data class AppSettings(
     val acquisitionMode: AcquisitionMode = AcquisitionMode.MOCK,
     val gnssHz: Double = 1.0,
     val imuHz: Double = 20.0,
+    /**
+     * Which vehicle of this device these settings belong to; not stored. Settings read from one vehicle
+     * are never saved to another one.
+     */
+    val vehicleSlot: String = "",
 )
 
 /**

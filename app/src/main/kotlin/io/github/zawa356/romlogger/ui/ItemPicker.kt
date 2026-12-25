@@ -3,10 +3,12 @@ package io.github.zawa356.romlogger.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
@@ -94,16 +96,16 @@ internal fun ItemPickerDialog(
     val hz = remember(selection.measured) { expectedHzOf(selection.measured) }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.fillMaxSize().background(MeterColors.Background).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), itemVerticalAlignment = Alignment.CenterVertically) {
                 Text(tr("計測 {0}/{1}  表示 {2}/{3}", selection.measured.size, ItemSelection.MAX_MEASURED, selection.shown.size, DisplayPresetValidator.MAX_WIDGETS) +
                     (hz?.let { String.format(Locale.ROOT, tr("  見込み 毎秒 約%.0f回"), it) } ?: ""),
-                    color = MeterColors.Text, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    color = MeterColors.Text, fontWeight = FontWeight.Bold, modifier = Modifier.widthIn(min = 200.dp).weight(1f))
                 if (needsSeveralRequests(params, selection.measured)) Text(SEVERAL_REQUESTS, color = MeterColors.Caution, fontSize = 13.sp)
                 OutlinedButton(onClick = onDismiss) { Text(tr("やめる")) }
                 Button(onClick = { onSave(selection.measured, selection.shown) }, enabled = selection.measured.isNotEmpty()) { Text(tr("この項目を使う")) }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(query, { query = it }, label = { Text(tr("検索（例: boost）")) }, singleLine = true, modifier = Modifier.weight(1f))
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(query, { query = it }, label = { Text(tr("検索（例: boost）")) }, singleLine = true, modifier = Modifier.widthIn(min = 200.dp).weight(1f))
                 if (ecuKnown) Tick(tr("この車で読める項目だけ"), onlyThisEcu) { onlyThisEcu = it }
                 Tick(tr("選択中だけ"), onlySelected) { onlySelected = it }
             }

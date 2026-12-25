@@ -52,6 +52,8 @@ class BackgroundCycle(
     private val recordingPoll: () -> Any? = { },
     private val recordingUrgent: () -> Boolean = { false },
     private val recordingScheduler: RemotePollScheduler = RemotePollScheduler(slowMs = RECORDING_POLL_MS),
+    /** Telemetry of the vehicles not in use: a batch per cycle, only while the one in use has no backlog. */
+    private val otherVehicles: () -> SyncCycleResult = { SyncCycleResult.NOTHING_TO_DO },
     /** Told after the telemetry part of every cycle: how many batches were tried and how it ended. */
     private val onTelemetry: (Int, SyncCycleResult) -> Unit = { _, _ -> },
 ) : SyncRunner {
@@ -92,7 +94,14 @@ class BackgroundCycle(
         val definitionRetry = runCatching(definitionSync).getOrDefault(false)
         val capability = runCatching(capabilitySync).getOrDefault(CapabilitySyncResult.NOTHING)
         val retry = capability == CapabilitySyncResult.RETRY_LATER || definitionRetry || resultsPending()
-        return if (result == SyncCycleResult.NOTHING_TO_DO && retry) SyncCycleResult.BACKING_OFF else result
+        val backlog = result == SyncCycleResult.PROGRESS && telemetry.lastBatchFull
+        val others = if (backlog) SyncCycleResult.NOTHING_TO_DO else runCatching(otherVehicles).getOrDefault(SyncCycleResult.BACKING_OFF)
+        return when {
+            result == SyncCycleResult.PROGRESS || others == SyncCycleResult.PROGRESS -> SyncCycleResult.PROGRESS
+            // A vehicle in use without a registration must not keep the others from being tried again.
+            others == SyncCycleResult.BACKING_OFF || result == SyncCycleResult.NOTHING_TO_DO && retry -> SyncCycleResult.BACKING_OFF
+            else -> result
+        }
     }
 
     /**

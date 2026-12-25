@@ -103,6 +103,17 @@ class SqliteSpoolTest {
         assertEquals(setOf("PENDING", "QUARANTINED"), asked.dropLast(1).map { (sql, a) -> if ("'PENDING'" in sql) "PENDING" else a.single() }.toSet())
     }
 
+    @Test fun unsentRecordsAreCountedPerVehicleWithoutReadingTheSentOnes() {
+        val s = newSpool()
+        val one = s.setupRun(); val other = s.setupRun(vehicle = "v2"); val none = s.setupRun(device = null, vehicle = null)
+        val r = (0L..3L).map { obs(one, it) }
+        s.append(r); s.markAcked(listOf(r[0].recordId), 1)
+        s.append(listOf(obs(one, 4, channel = ChannelKind.GNSS)))
+        s.append(listOf(obs(other, 0)))
+        s.append(listOf(obs(none, 0)))
+        assertEquals(mapOf((dev to veh) to 3L, (dev to "v2") to 1L), s.pendingByAssignment())
+    }
+
     @Test fun runSequenceIsUniqueAndAppendIsAtomic() {
         val s = newSpool()
         val run = s.setupRun()

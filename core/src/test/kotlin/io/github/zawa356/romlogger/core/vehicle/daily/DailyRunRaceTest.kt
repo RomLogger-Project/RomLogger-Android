@@ -245,6 +245,21 @@ class DailyRunRaceTest {
         short.endMaintenance()
     }
 
+    @Test fun aChangeOfTheVehicleToleratesNoOtherMaintenanceAndNoRun() {
+        val s = RunSequencer(maintenanceWaitMs = 200)
+        assertTrue(s.tryBeginMaintenance())
+        assertFalse(s.tryBeginExclusiveMaintenance(), "an import or adapter check is running")
+        s.endMaintenance()
+        assertTrue(s.tryBeginExclusiveMaintenance())
+        assertFalse(s.tryBeginMaintenance()); assertFalse(s.tryBeginExclusiveMaintenance())
+        val r = Run(); val waited = CountDownLatch(1)
+        s.requestStart(r.callbacks()) { waited.countDown() }
+        assertTrue(waited.await(5, TimeUnit.SECONDS)); assertTrue(s.awaitIdle())
+        assertTrue(r.events.isEmpty())
+        s.endMaintenance()
+        assertTrue(s.tryBeginMaintenance()); s.endMaintenance()
+    }
+
     // ---- S8-C (#66 item 1): attempts to break the exclusion --------------------------------
 
     /** A stop while the start waits for an adapter check ends the start at once and never reports a refusal. */

@@ -42,25 +42,35 @@ internal interface FaultCodeHost {
 /**
  * Trouble codes over the K-line: read when a recording starts and from the button, cleared only from the
  * button. The button actions open a link of their own under the rules of a manual run (acknowledgement, one
- * link at a time, firmware, pin 16) and hold off a recording meanwhile.
+ * link at a time, firmware, pin 16) and hold off a recording and a change of vehicle meanwhile. The history and
+ * the permission to clear belong to the vehicle in use.
  */
 internal class FaultCodePath(
     private val ui: MutableStateFlow<VehicleUi>,
-    private val prefs: SharedPreferences,
+    private val prefs: () -> SharedPreferences,
     private val scope: CoroutineScope,
     private val access: DailyVehicleAccess,
     private val sequencer: RunSequencer,
-    private val history: FaultHistory,
+    private val openHistory: () -> FaultHistory,
     private val host: FaultCodeHost,
 ) {
-    private val riskyAllowed: Boolean get() = prefs.getBoolean(KEY_RISKY, false)
+    @Volatile private var history = openHistory()
+    private val riskyAllowed: Boolean get() = prefs().getBoolean(KEY_RISKY, false)
     private val synthetic: Boolean get() = ui.value.mode == VehicleSourceMode.SYNTHETIC_SSM
 
     fun setRiskyAllowed(allowed: Boolean) {
-        prefs.edit().putBoolean(KEY_RISKY, allowed).apply()
+        prefs().edit().putBoolean(KEY_RISKY, allowed).apply()
         update { it.copy(riskyAllowed = allowed) }
     }
 
+    /** Nothing of the vehicle before stays: neither its codes nor its permission to clear. */
+    @Synchronized
+    fun onVehicleChanged() {
+        history = openHistory()
+        update { FaultUi(riskyAllowed = riskyAllowed) }
+    }
+
+    @Synchronized
     fun refresh(catalog: ProductCatalog?) {
         // Synthetic and measured codes are never shown together.
         val events = history.all().filter { it.synthetic == synthetic }
@@ -73,6 +83,7 @@ internal class FaultCodePath(
     /** Runs on the link of a starting recording after the ECU was identified; null when there is nothing to read. */
     fun atRunStart(catalog: ProductCatalog, synthetic: Boolean): ((SsmReader) -> Unit)? {
         val codes = FaultCodeReader.of(catalog.definition) ?: return null
+        val history = history // a late end of this run never writes to another vehicle
         return { reader ->
             val init = reader.lastInit
             when (val r = codes.read(reader)) {
@@ -115,9 +126,12 @@ internal class FaultCodePath(
         if (!sequencer.tryBeginMaintenance()) { message(tr("記録を停止してから操作してください")); return }
         ui.update { it.copy(busy = true, faults = it.faults.copy(working = true, message = null)) }
         scope.launch {
-            val message = try { run(action) } catch (e: Exception) { tr("アダプターに接続できませんでした") } finally { sequencer.endMaintenance() }
-            refresh(host.catalog())
-            ui.update { it.copy(busy = false, faults = it.faults.copy(working = false, message = message)) }
+            val message = try { run(action) } catch (e: Exception) { tr("アダプターに接続できませんでした") }
+            // Shown before the vehicle can be changed again.
+            try { refresh(host.catalog()) } finally {
+                ui.update { it.copy(busy = false, faults = it.faults.copy(working = false, message = message)) }
+                sequencer.endMaintenance()
+            }
         }
     }
 

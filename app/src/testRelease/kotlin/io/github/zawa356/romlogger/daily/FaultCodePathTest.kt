@@ -99,5 +99,27 @@ class FaultCodePathTest {
         assertEquals("合成定義では実車を読み取りません", again.ui.value.faults.message)
     }
 
+    @Test fun theCodesAndTheSwitchBelongToTheVehicle() {
+        val v = synthetic()
+        v.setRiskyAllowed(true)
+        v.action { v.readFaults() }
+        val b = graph.vehicles.add("B")
+        graph.vehicles.activate(b); v.onVehicleChanged()
+        assertFalse(v.ui.value.faults.riskyAllowed)
+        assertTrue(v.ui.value.faults.latest == null && v.ui.value.faults.history.isEmpty())
+        v.setSourceMode(VehicleSourceMode.SYNTHETIC_SSM); v.loadSyntheticDefinition()
+        v.untilUi("definition of B") { it.faults.inDefinition && !it.busy }
+        v.action { v.readFaults() }
+        val shown = v.ui.value.faults.latest!!.read.readout.all
+        v.action { v.clearFaults(shown) }
+        assertEquals("消去しませんでした。「危険な操作を許可」がオフです", v.ui.value.faults.message)
+        v.action { v.readFaults() }
+        assertEquals(2, v.ui.value.faults.history.size)
+        graph.vehicles.activate("1"); v.onVehicleChanged()
+        v.untilUi("the first one's") { it.faults.riskyAllowed && it.faults.history.size == 1 }
+        graph.vehicles.remove(b); v.onVehicleRemoved(b)
+        assertFalse(graph.vehicles.directory("faults", b).exists())
+    }
+
     @Test fun theSwitchIsOffAtFirst() = assertFalse(DailyVehicleFeature(graph).ui.value.faults.riskyAllowed)
 }

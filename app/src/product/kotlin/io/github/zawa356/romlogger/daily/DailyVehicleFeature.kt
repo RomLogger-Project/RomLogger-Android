@@ -115,12 +115,17 @@ class DailyVehicleFeature internal constructor(
     private val ctx: Context = graph.appContext
     private val usb: UsbManager? = ctx.getSystemService(Context.USB_SERVICE) as? UsbManager
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    private val store = DailyCatalogBridge.catalogStore(
-        DirectoryDefinitionFiles(java.io.File(ctx.filesDir, "definitions")), SystemClock)
-    private val access = DailyVehicleAccess(DailySafetyAcknowledgement(PrefsSafetyAckStore(prefs)), SystemClock) { UuidGenerator.newId() }
+    /** The debug mode and the safety acknowledgement: of this device and its owner, whatever the vehicle. */
+    private val devicePrefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    /** Everything else belongs to the vehicle in use (the first one shares the file with [devicePrefs]). */
+    private val prefs get() = graph.vehicles.prefs(PREFS)
+    @Volatile private var store = openStore()
+    private val access = DailyVehicleAccess(DailySafetyAcknowledgement(PrefsSafetyAckStore(devicePrefs)), SystemClock) { UuidGenerator.newId() }
 
-    private val _ui = MutableStateFlow(VehicleUi(mode = storedMode(), debugMode = prefs.getBoolean(KEY_DEBUG, false),
+    private fun openStore() = DailyCatalogBridge.catalogStore(
+        DirectoryDefinitionFiles(graph.vehicles.directory(DEFINITIONS)), SystemClock)
+
+    private val _ui = MutableStateFlow(VehicleUi(mode = storedMode(), debugMode = devicePrefs.getBoolean(KEY_DEBUG, false),
         fastReads = prefs.getBoolean(KEY_FAST_READS, true), safetyAcknowledged = access.acknowledgement.isAcknowledged))
     override val ui: StateFlow<VehicleUi> = _ui.asStateFlow()
 
@@ -224,12 +229,12 @@ class DailyVehicleFeature internal constructor(
         ServerDefinitionSync(graph.sqlDriver, graph::connectionScope, graph.apiFactory, object : ServerDefinitionHost {
             override fun idle() = !graph.runSequencer.runActive
             override fun activeFingerprint() = storedCatalog()?.summary?.fingerprint
-            override fun import(fileLabel: String, bytes: ByteArray) = importFromServer(fileLabel, bytes)
+            override fun import(fileLabel: String, bytes: ByteArray, wanted: () -> Boolean) = importFromServer(fileLabel, bytes, wanted)
         }, BuildConfig.VERSION_NAME, SystemClock)
     }
 
     /** rc.7: the OBD modes; everything else in this class is the K-line/SSM path. */
-    private val obd = ObdVehiclePath(_ui, prefs, scope, access, graph.runSequencer, bluetooth, obdBackend, object : ObdUsbHost {
+    private val obd = ObdVehiclePath(_ui, { prefs }, scope, access, graph.runSequencer, bluetooth, obdBackend, object : ObdUsbHost {
         override fun ready() = openPort()?.let { usb?.hasPermission(it) } == true
         override fun blocker(): String? {
             val dev = openPort()
@@ -238,8 +243,8 @@ class DailyVehicleFeature internal constructor(
         override fun open() = openUsb(openPort()?.deviceName ?: throw IOException("adapter gone"), reattachable = false) {}
     }) { scope.launch { refreshUi() } }
 
-    private val faults = FaultCodePath(_ui, prefs, scope, access, graph.runSequencer,
-        FaultHistory(DirectoryDefinitionFiles(java.io.File(ctx.filesDir, "faults"))), object : FaultCodeHost {
+    private val faults = FaultCodePath(_ui, { prefs }, scope, access, graph.runSequencer,
+        { FaultHistory(DirectoryDefinitionFiles(graph.vehicles.directory(FAULTS))) }, object : FaultCodeHost {
             override fun catalog() = storedCatalog()
             override fun usbOpener(): (() -> UsbBulkIo)? = openPort()?.takeIf { usb?.hasPermission(it) == true }
                 ?.let { dev -> { openUsb(dev.deviceName, reattachable = false) {} } }
@@ -477,9 +482,10 @@ class DailyVehicleFeature internal constructor(
 
     override fun syncServerDefinition(): Boolean = serverDefinition.runOnce()
 
-    private fun importFromServer(label: String, bytes: ByteArray): ImportResult? {
+    private fun importFromServer(label: String, bytes: ByteArray, wanted: () -> Boolean): ImportResult? {
         if (!graph.runSequencer.tryBeginMaintenance()) return null
         try {
+            if (!wanted()) return null
             // The bundled demo definition is no definition of a car, wherever it comes from.
             if (SyntheticProductDefinition.isBundled(bytes)) {
                 return ImportResult.Rejected(tr("アプリ同梱の合成デモ定義です"))
@@ -635,7 +641,8 @@ class DailyVehicleFeature internal constructor(
         try {
             // Only the synthetic source belongs to the debug mode; the owner's adapter choice stays.
             val mode = _ui.value.mode.takeIf { it != VehicleSourceMode.SYNTHETIC_SSM } ?: VehicleSourceMode.OPENPORT
-            prefs.edit().putBoolean(KEY_DEBUG, enabled).putString(KEY_MODE, mode.name).apply()
+            devicePrefs.edit().putBoolean(KEY_DEBUG, enabled).apply()
+            prefs.edit().putString(KEY_MODE, mode.name).apply()
             if (!enabled) obd.onDebugModeOff()
             runtimeSupport.clear() // may belong to the other definition
             _ui.update { it.copy(debugMode = enabled, mode = mode, message = null) }
@@ -686,6 +693,34 @@ class DailyVehicleFeature internal constructor(
                 else it.message)
         }
         scope.launch { refreshUi() }
+    }
+
+    override fun onVehicleChanged() {
+        store = openStore()
+        ecuKey = null
+        runtimeSupport.clear()
+        pastEcuFailure = null
+        startRefusedGeneration = 0
+        definitionKnown = false
+        val now = _ui.value
+        val mode = storedMode()
+        // The USB adapter stays what it is; a Bluetooth one belongs to the vehicle.
+        val sameUsb = now.mode.usesUsb && mode.usesUsb
+        _ui.value = VehicleUi(mode = mode, debugMode = now.debugMode, fastReads = prefs.getBoolean(KEY_FAST_READS, true),
+            safetyAcknowledged = access.acknowledgement.isAcknowledged,
+            adapterLine = if (sameUsb) now.adapterLine else if (mode != VehicleSourceMode.ELM327_BLUETOOTH && openPort() != null) ADAPTER_ATTACHED else ObdVehiclePath.NOT_CHECKED,
+            adapterOk = sameUsb && now.adapterOk)
+        obd.onVehicleChanged()
+        faults.onVehicleChanged()
+        serverDefinition.registrationChanged()
+        scope.launch { refreshUi() }
+    }
+
+    override fun onVehicleRemoved(id: String) {
+        graph.vehicles.prefs(PREFS, id).let { p ->
+            p.edit().apply { (p.all.keys - DEVICE_KEYS).forEach(::remove) }.apply()
+        }
+        for (base in listOf(DEFINITIONS, FAULTS)) graph.vehicles.directory(base, id).deleteRecursively()
     }
 
     override fun onRunEnded() = endRunState(null)
@@ -847,7 +882,7 @@ class DailyVehicleFeature internal constructor(
     private fun storedCatalog(): ProductCatalog? =
         runCatching { store.active() }.getOrNull()?.takeIf { _ui.value.debugMode || !it.summary.synthetic }
 
-    private fun storedMode(): VehicleSourceMode = VehicleSourceMode.of(prefs.getString(KEY_MODE, null), prefs.getBoolean(KEY_DEBUG, false))
+    private fun storedMode(): VehicleSourceMode = VehicleSourceMode.of(prefs.getString(KEY_MODE, null), devicePrefs.getBoolean(KEY_DEBUG, false))
 
     private fun names(items: Map<String, io.github.zawa356.romlogger.core.vehicle.product.CatalogItem>, id: String): String =
         items[id]?.let { itemName(it.name) + (it.unsupported?.let { r -> tr("（{0}）", reasonText(r)) } ?: "") } ?: id
@@ -1112,12 +1147,15 @@ class DailyVehicleFeature internal constructor(
 
     private companion object {
         const val PREFS = "daily_vehicle"
+        const val DEFINITIONS = "definitions"
+        const val FAULTS = "faults"
         val ADAPTER_DETACHED: String get() = tr("アダプターが外されました")
         val ADAPTER_ATTACHED: String get() = tr("接続されています（記録開始時に確認します）")
         const val KEY_MODE = "source_mode"
         const val KEY_DEBUG = "debug_mode"
         const val KEY_FAST_READS = "fast_reads"
         const val KEY_ECU_SALT = "ecu_key_salt"
+        val DEVICE_KEYS = setOf(KEY_DEBUG, PrefsSafetyAckStore.KEY)
         val RESUME_MESSAGE: String get() = tr("アダプターが外れました。すぐに再接続すると ECU の読取を再開します")
         val STANDBY_LINE: String get() = tr("ECU 待機中（エンジン始動後に自動で読取）")
         val RUN_LOCKED_DEFINITION: String get() = tr("記録中（開始・停止の処理中を含む）は定義ファイルを変更できません")

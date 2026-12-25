@@ -129,6 +129,8 @@ fun SettingsScreen(
     vehicleCallbacks: VehicleCallbacks = VehicleCallbacks(),
     sync: SyncUi? = null,
     profileLabel: (String) -> String = { it },
+    garage: GarageUi = GarageUi(),
+    garageCallbacks: GarageCallbacks = GarageCallbacks(),
 ) {
     val logging = loggerState == LoggerState.LOGGING || loggerState == LoggerState.STARTING
     // No settings writes while an enrollment is switching the connection (would race with it).
@@ -156,6 +158,7 @@ fun SettingsScreen(
                 SettingsPage.ITEMS -> ItemsPage(settings, displayPresets, measurementProfileIds, columns, logging, enrolling, vehicle, vehicleCallbacks, profileLabel, onSaveSettings)
                 SettingsPage.VEHICLE -> if (vehicle != null) {
                     if (!vehicle.safetyAcknowledged) VehicleSafetyCard(vehicleCallbacks)
+                    GarageSection(garage, !logging && !enrolling, garageCallbacks)
                     VehicleSection(vehicle, logging, vehicleCallbacks)
                 }
                 SettingsPage.FAULTS -> if (vehicle != null) FaultSection(vehicle, logging, vehicleCallbacks)
