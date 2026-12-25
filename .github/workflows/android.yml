@@ -46,8 +46,12 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Core unit tests (pure JVM)
         run: ./gradlew :core:test
+      - name: J2534 and OBD unit tests (pure JVM)
+        run: ./gradlew :j2534:test
       - name: App unit tests (Robolectric)
         run: ./gradlew :app:testDebugUnitTest
+      - name: Product vehicle path tests (Robolectric, src/product is only in the release variant)
+        run: ./gradlew :app:testReleaseUnitTest --tests 'io.github.zawa356.romlogger.daily.*'
       - name: Upload meter pictures (invented values, 1280x800)
         if: always()
         uses: actions/upload-artifact@v4
@@ -68,6 +72,8 @@ jobs:
             app/build/reports/
             app/build/test-results/
             core/build/test-results/
+            j2534/build/reports/
+            j2534/build/test-results/
           retention-days: 14
 
   build:

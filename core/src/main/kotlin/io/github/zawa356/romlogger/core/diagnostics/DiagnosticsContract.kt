@@ -34,6 +34,7 @@ enum class DiagIssue {
     // adapter
     ADAPTER_NOT_CHECKED, ADAPTER_CHECKING, ADAPTER_OPEN_FAILED, ADAPTER_SETTING_FAILED, ADAPTER_IDENTIFY_FAILED,
     ADAPTER_FIRMWARE_UNSUPPORTED, ADAPTER_VOLTAGE_OUT_OF_RANGE, ADAPTER_VOLTAGE_UNREADABLE,
+    ADAPTER_BLUETOOTH_FAILED,
     // definition
     DEFINITION_MISSING, DEFINITION_SYNTHETIC_FOR_REAL_ECU, DEFINITION_REAL_FOR_SYNTHETIC_ECU, DEFINITION_ITEMS_UNREADABLE,
     // ECU
@@ -52,9 +53,11 @@ data class ConnectionDiagnostics(val stages: List<DiagStage>, val firstBlocked: 
     fun stage(id: DiagStageId): DiagStage = stages.first { it.id == id }
 }
 
-enum class UsbPresence { NONE, UNSUPPORTED_DEVICE, OPENPORT }
+/** NOT_USED: the chosen adapter is not a USB device (rc.7: Bluetooth). */
+enum class UsbPresence { NONE, UNSUPPORTED_DEVICE, OPENPORT, NOT_USED }
 enum class UsbPermissionFact { GRANTED, NOT_GRANTED, PENDING, DENIED }
-enum class DefinitionFact { NONE, OWNER, SYNTHETIC }
+/** NOT_NEEDED: OBD-II brings its own items (rc.7). */
+enum class DefinitionFact { NONE, OWNER, SYNTHETIC, NOT_NEEDED }
 
 /**
  * Passive facts of the vehicle path (app: VehicleFeature.diagnosticFacts()). Reading them only looks

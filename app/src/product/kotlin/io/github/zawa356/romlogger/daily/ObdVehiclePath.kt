@@ -1,0 +1,475 @@
+package io.github.zawa356.romlogger.daily
+
+import android.content.SharedPreferences
+import io.github.zawa356.romlogger.bluetooth.BtDevice
+import io.github.zawa356.romlogger.bluetooth.BtLinkKind
+import io.github.zawa356.romlogger.bluetooth.BtPolicy
+import io.github.zawa356.romlogger.bluetooth.BtProblem
+import io.github.zawa356.romlogger.bluetooth.ObdBluetooth
+import io.github.zawa356.romlogger.core.acquisition.AcquisitionRequest
+import io.github.zawa356.romlogger.core.acquisition.AcquisitionSource
+import io.github.zawa356.romlogger.core.acquisition.ObservationSink
+import io.github.zawa356.romlogger.core.acquisition.RunSequencer
+import io.github.zawa356.romlogger.core.acquisition.SourceBinding
+import io.github.zawa356.romlogger.core.acquisition.SourceState
+import io.github.zawa356.romlogger.core.acquisition.SourceStatus
+import io.github.zawa356.romlogger.core.config.profile.ProfileLimits
+import io.github.zawa356.romlogger.core.diagnostics.DefinitionFact
+import io.github.zawa356.romlogger.core.diagnostics.DiagIssue
+import io.github.zawa356.romlogger.core.diagnostics.UsbPresence
+import io.github.zawa356.romlogger.core.diagnostics.VehicleDiagFacts
+import io.github.zawa356.romlogger.core.model.Provenance
+import io.github.zawa356.romlogger.core.model.RawObservation
+import io.github.zawa356.romlogger.core.util.SystemClock
+import io.github.zawa356.romlogger.core.vehicle.SsmEcuSource
+import io.github.zawa356.romlogger.core.vehicle.VehicleSafetyRefusedException
+import io.github.zawa356.romlogger.core.vehicle.daily.DailyLinkOpener
+import io.github.zawa356.romlogger.core.vehicle.daily.DailyRunAuthorization
+import io.github.zawa356.romlogger.core.vehicle.daily.DailyVehicleAccess
+import io.github.zawa356.romlogger.core.vehicle.daily.DailyVehicleLimits
+import io.github.zawa356.romlogger.core.vehicle.daily.RunStartTrigger
+import io.github.zawa356.romlogger.core.vehicle.openport.UsbBulkIo
+import io.github.zawa356.romlogger.j2534.measure.DefinitionConfidence
+import io.github.zawa356.romlogger.j2534.product.ObdCatalog
+import io.github.zawa356.romlogger.j2534.product.ObdSession
+import io.github.zawa356.romlogger.j2534.product.ObdSessionFactory
+import io.github.zawa356.romlogger.vehicle.BluetoothDeviceUi
+import io.github.zawa356.romlogger.vehicle.BluetoothLinkChoice
+import io.github.zawa356.romlogger.vehicle.ObdAdapterUi
+import io.github.zawa356.romlogger.vehicle.ParamSupportUi
+import io.github.zawa356.romlogger.vehicle.VehicleParamUi
+import io.github.zawa356.romlogger.vehicle.VehicleSourceMode
+import io.github.zawa356.romlogger.vehicle.VehicleStartRefused
+import io.github.zawa356.romlogger.vehicle.VehicleUi
+import io.github.zawa356.romlogger.vehicle.obd.LinkGuard
+import io.github.zawa356.romlogger.vehicle.obd.ObdBackend
+import io.github.zawa356.romlogger.vehicle.obd.ObdEcuSource
+import io.github.zawa356.romlogger.vehicle.obd.ObdLinks
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.ConcurrentHashMap
+
+/** The attached OpenPort as [DailyVehicleFeature] sees it (same device, permission and re-attach rules as K-line). */
+internal interface ObdUsbHost {
+    fun ready(): Boolean
+    /** Why a recording over the USB adapter cannot start now, or null. */
+    fun blocker(): String?
+    /** Opens the adapter attached now. A detach has ended the authorization of a run that may not come back. */
+    fun open(): UsbBulkIo
+}
+
+/**
+ * rc.7: the OBD modes of [DailyVehicleFeature] ([VehicleSourceMode.obd]): items, device choice, start checks
+ * and the source of a run. Read only. Everything about the K-line/SSM path stays in the feature.
+ */
+internal class ObdVehiclePath(
+    private val ui: MutableStateFlow<VehicleUi>,
+    private val prefs: SharedPreferences,
+    private val scope: CoroutineScope,
+    private val access: DailyVehicleAccess,
+    private val sequencer: RunSequencer,
+    private val bluetooth: ObdBluetooth,
+    private val backend: ObdBackend,
+    private val usb: ObdUsbHost,
+    /** Rebuilds the UI state ([DailyVehicleFeature.refreshUi]). */
+    private val refresh: () -> Unit,
+) {
+    // ---- items ----------------------------------------------------------------------------
+
+    private var cached: ObdCatalog? = null
+    /** Items read from a real vehicle since the app started, for the catalog [verifiedFor]. */
+    private val verified: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    @Volatile private var verifiedFor: String? = null
+
+    /** The set can change only between runs, so a run always sees one catalog. */
+    @Synchronized
+    fun catalog(): ObdCatalog {
+        val wanted = prefs.getString(KEY_MAKER, null)
+        cached?.takeIf { it.makerSetId == wanted }?.let { return it }
+        val c = try { backend.catalog(wanted) } catch (_: IllegalArgumentException) {
+            // A set this version does not have: back to the default, generic OBD-II only.
+            prefs.edit().remove(KEY_MAKER).apply()
+            backend.catalog(null)
+        }
+        cached = c
+        return c
+    }
+
+    fun setMakerSet(id: String?) = changeWhenIdle {
+        if (id != null && backend.makerSets().none { it.id == id }) return@changeWhenIdle
+        prefs.edit().apply { if (id == null) remove(KEY_MAKER) else putString(KEY_MAKER, id) }.apply()
+    }
+
+    fun params(): List<VehicleParamUi> {
+        val c = catalog()
+        if (verifiedFor != c.fingerprint) { verified.clear(); verifiedFor = c.fingerprint }
+        return c.items.map { i ->
+            val trusted = i.confidence == DefinitionConfidence.STANDARD || i.confidence == DefinitionConfidence.VEHICLE_VERIFIED
+            VehicleParamUi(i.parameterId, i.name, i.unit, ecuSpecific = false,
+                support = when {
+                    !i.readable -> ParamSupportUi.NOT_IN_DEFINITION
+                    // An answer says nothing about what an unverified definition means.
+                    trusted && i.parameterId in verified -> ParamSupportUi.VERIFIED
+                    else -> ParamSupportUi.CANDIDATE
+                },
+                detail = if (!i.readable) "この接続では取得できません" else if (!trusted) "実車未確認" else null,
+                kindLabel = if (trusted) "OBD" else "メーカー")
+        }
+    }
+
+    // ---- Bluetooth device -------------------------------------------------------------------
+
+    @Volatile private var scanned: List<BtDevice> = emptyList()
+    private val keys = LinkedHashMap<String, String>()
+
+    @Synchronized private fun keyOf(address: String): String = keys.getOrPut(address) { "bt${keys.size + 1}" }
+    @Synchronized private fun addressOf(key: String): String? = keys.entries.firstOrNull { it.value == key }?.key
+
+    /** Debug mode only; never chosen by itself. */
+    val syntheticSelected: Boolean
+        get() = ui.value.mode == VehicleSourceMode.ELM327_BLUETOOTH && ui.value.debugMode && prefs.getBoolean(KEY_SYNTHETIC, false)
+
+    private fun address(): String? = prefs.getString(KEY_ADDRESS, null)
+
+    private fun linkChoice(): BluetoothLinkChoice =
+        BluetoothLinkChoice.entries.firstOrNull { it.name == prefs.getString(KEY_LINK, null) } ?: BluetoothLinkChoice.AUTO
+
+    fun selectDevice(key: String) {
+        changeWhenIdle {
+            if (key == SYNTHETIC_KEY) {
+                if (ui.value.debugMode) prefs.edit().putBoolean(KEY_SYNTHETIC, true).apply()
+            } else addressOf(key)?.let { prefs.edit().putString(KEY_ADDRESS, it).putBoolean(KEY_SYNTHETIC, false).apply() }
+            forgetCheck()
+        }
+    }
+
+    fun setLink(link: BluetoothLinkChoice) = changeWhenIdle { prefs.edit().putString(KEY_LINK, link.name).apply(); forgetCheck() }
+
+    fun onDebugModeOff() = prefs.edit().remove(KEY_SYNTHETIC).apply()
+
+    private fun changeWhenIdle(change: () -> Unit) {
+        if (!sequencer.tryBeginMaintenance()) { message(RUN_LOCKED); return }
+        try { change(); ui.update { it.copy(message = null) } } finally { sequencer.endMaintenance() }
+        refresh()
+    }
+
+    /** The OBD part of the UI state. Reads the system's list of paired devices, opens nothing. */
+    fun adapterUi(scanning: Boolean = ui.value.obd.scanning): ObdAdapterUi {
+        val bt = ui.value.mode == VehicleSourceMode.ELM327_BLUETOOTH
+        val problem = if (bt) bluetooth.problem() else null
+        val paired = if (bt && problem == null) bluetooth.paired().sortedWith(compareBy({ !it.looksLikeObd }, { it.name.orEmpty() })) else emptyList()
+        val known = paired + scanned.filter { s -> paired.none { it.address == s.address } }
+        val chosen = address()
+        val devices = ArrayList<BluetoothDeviceUi>()
+        if (bt && problem == null) {
+            known.mapTo(devices) { BluetoothDeviceUi(keyOf(it.address), it.name?.takeIf(String::isNotBlank) ?: "名前のないアダプター", it.paired) }
+            if (chosen != null && known.none { it.address == chosen }) devices += BluetoothDeviceUi(keyOf(chosen), "選択中のアダプター", false)
+        }
+        if (bt && ui.value.debugMode) devices += BluetoothDeviceUi(SYNTHETIC_KEY, "合成アダプター（試験用）", false)
+        return ObdAdapterUi(devices, if (syntheticSelected) SYNTHETIC_KEY else chosen?.let(::keyOf), linkChoice(),
+            permissionMissing = problem == BtProblem.NO_PERMISSION, bluetoothOff = problem == BtProblem.OFF, scanning = scanning,
+            makerSets = backend.makerSets(), makerSetId = catalog().makerSetId)
+    }
+
+    fun scan() {
+        if (!sequencer.tryBeginMaintenance()) { message(RUN_LOCKED); return }
+        ui.update { it.copy(busy = true, message = null, obd = it.obd.copy(scanning = true)) }
+        scope.launch {
+            var problem: String? = null
+            try {
+                scanned = bluetooth.scan(SCAN_S)
+                if (scanned.isEmpty()) problem = "アダプターが見つかりません"
+            } catch (_: Exception) {
+                problem = bluetooth.problem()?.text ?: "検索できませんでした"
+            } finally {
+                sequencer.endMaintenance()
+                ui.update { it.copy(busy = false, message = problem, obd = it.obd.copy(scanning = false)) }
+            }
+            refresh()
+        }
+    }
+
+    // ---- connection check ---------------------------------------------------------------------
+
+    /** Result of the last check or of the newest open of a run. */
+    private class Seen(val issue: DiagIssue?)
+    @Volatile private var checked: Seen? = null
+
+    private fun forgetCheck() {
+        checked = null
+        if (ui.value.mode == VehicleSourceMode.ELM327_BLUETOOTH) ui.update { it.copy(adapterLine = NOT_CHECKED, adapterOk = false) }
+    }
+
+    /** The mode was changed to or from Bluetooth: the line of the other adapter says nothing any more. */
+    fun onModeChanged(adapterLine: String) {
+        checked = null
+        ui.update { it.copy(adapterLine = adapterLine, adapterOk = false) }
+    }
+
+    /** Asks the Bluetooth adapter who it is; nothing is sent to the vehicle. */
+    fun checkBluetooth() {
+        if (syntheticSelected) { ui.update { it.copy(adapterLine = "合成アダプターです", adapterOk = true) }; return }
+        val target = target()
+        if (target == null) { ui.update { it.copy(adapterLine = bluetoothBlocker() ?: NOT_CHECKED, adapterOk = false) }; return }
+        if (!sequencer.tryBeginMaintenance()) { message(RUN_LOCKED); return }
+        checked = Seen(DiagIssue.ADAPTER_CHECKING)
+        ui.update { it.copy(busy = true, adapterLine = "確認中…", adapterOk = false) }
+        scope.launch {
+            var line = "接続できませんでした。アダプターの電源と差し込みを確認してください"
+            var ok = false
+            val release = access.tryAcquireAdapter(DailyVehicleLimits.LINK_HANDOVER_MS)
+            try {
+                if (release == null) line = "アダプターを使用中です"
+                else {
+                    val text = backend.identifyElm327(bluetooth.open(target.first, target.second, LinkGuard()))
+                    val version = Regex("ELM327 v[0-9]+\\.[0-9]+[a-z]?", RegexOption.IGNORE_CASE).find(text)?.value
+                    line = "接続できました" + (version?.let { "（$it）" } ?: "")
+                    ok = true
+                }
+            } catch (_: Exception) {
+                // The reason may name the device: the fixed text above is shown instead.
+            } finally {
+                release?.invoke()
+                checked = Seen(if (ok) null else DiagIssue.ADAPTER_BLUETOOTH_FAILED)
+                sequencer.endMaintenance()
+                ui.update { it.copy(busy = false, adapterLine = line, adapterOk = ok) }
+            }
+            refresh()
+        }
+    }
+
+    // ---- start ----------------------------------------------------------------------------------
+
+    private fun target(): Pair<String, BtLinkKind>? {
+        val a = address() ?: return null
+        if (bluetoothBlocker() != null) return null
+        return a to BtPolicy.linkKind(bluetooth.paired().firstOrNull { it.address == a }, linkChoice())
+    }
+
+    private fun bluetoothBlocker(): String? {
+        bluetooth.problem()?.let { return it.text }
+        val a = address() ?: return "Bluetooth のアダプターが選ばれていません"
+        val device = bluetooth.paired().firstOrNull { it.address == a }
+        return if (device == null && BtPolicy.linkKind(null, linkChoice()) == BtLinkKind.CLASSIC) "端末の Bluetooth 設定で、アダプターをペアリングしてください" else null
+    }
+
+    fun startBlockers(): List<String> {
+        if (syntheticSelected) return emptyList()
+        return listOfNotNull("車両読取の安全確認（初回のみ）".takeIf { !access.acknowledgement.isAcknowledged },
+            if (ui.value.mode == VehicleSourceMode.OPENPORT_CAN) usb.blocker() else bluetoothBlocker())
+    }
+
+    class Bound(val binding: SourceBinding, val authorization: DailyRunAuthorization?)
+
+    /** The source of a run about to start; [VehicleStartRefused] with a text for the user otherwise. */
+    fun bind(ids: List<String>, targetHz: Double, trigger: RunStartTrigger, usbAutoStart: Boolean): Bound {
+        val bt = ui.value.mode == VehicleSourceMode.ELM327_BLUETOOTH
+        val cat = catalog()
+        val items = cat.items.associateBy { it.parameterId }
+        val limits = ProfileLimits()
+        when {
+            ids.isEmpty() || ids.distinct().size != ids.size -> refuse("ECU 項目の指定が不正です")
+            ids.size > limits.maxEcuParameters -> refuse("ECU 項目が多すぎます（${ids.size} > ${limits.maxEcuParameters}）")
+            targetHz != AcquisitionRequest.FASTEST && targetHz !in limits.ecuHz -> refuse("取得周期 $targetHz Hz は使えません")
+            ids.any { it !in items } -> refuse("この接続では使えない項目があります。計測する項目を選び直してください")
+            ids.none { items.getValue(it).readable } -> refuse("この接続で読める項目がありません。計測する項目を選び直してください")
+        }
+        val synthetic = syntheticSelected
+        // There is no sign that a drive began, so nobody but the owner starts it.
+        if (bt && !synthetic && trigger != RunStartTrigger.MANUAL && trigger != RunStartTrigger.REMOTE_REQUEST) {
+            refuse("Bluetooth では自動で開始しません。開始ボタンを押してください")
+        }
+        startBlockers().firstOrNull()?.let { refuse("開始できません: $it") }
+        val target = if (bt && !synthetic) target() ?: refuse("Bluetooth のアダプターを確認してください") else null
+        val auth = if (synthetic) null else when (val r = access.authorizeRun(trigger, usbAutoStart)) {
+            is DailyVehicleAccess.Result.Authorized -> r.authorization
+            is DailyVehicleAccess.Result.Refused -> refuse(r.reason)
+        }
+        val links = when {
+            auth == null -> SyntheticLinks(backend.synthetic(cat))
+            target != null -> RunLinks(auth, { true }) { guard ->
+                backend.elm327(cat, auth) { bluetooth.open(target.first, target.second, guard) }
+            }
+            else -> RunLinks(auth, usb::ready) { guard ->
+                backend.openPortCan(cat, auth, SystemClock) { EndableUsbIo(usb.open()).also { io -> guard.track(AutoCloseable { io.end() }) } }
+            }
+        }
+        val run = Run(auth, synthetic)
+        val source = ObdEcuSource(links, cat, scope, if (synthetic) Provenance.SYNTHETIC else Provenance.MEASURED, SystemClock,
+            // The USB calls are short; cutting them would leave the CAN channel open in the adapter.
+            stopGraceMs = if (bt) 1_000 else 3_000,
+            maxTargetHz = limits.ecuHz.endInclusive,
+            onOpened = { s -> run.opened = Seen(null); showAdapter(s) },
+            onOpenFailed = { e ->
+                if (e !is VehicleSafetyRefusedException && (bt || usb.ready())) {
+                    run.opened = Seen(if (bt) DiagIssue.ADAPTER_BLUETOOTH_FAILED else DiagIssue.ADAPTER_OPEN_FAILED)
+                }
+            })
+        run.source = source
+        synchronized(this) {
+            current?.watch?.cancel()
+            current = run
+            run.watch = scope.launch { source.state.collect { if (!run.stopped && current === run) onState(run, it) } }
+        }
+        ui.update { it.copy(message = null, linkLine = "接続中") }
+        return Bound(SourceBinding(Tapped(run, source), AcquisitionRequest(ids, targetHz)), auth)
+    }
+
+    private fun refuse(text: String): Nothing { message(text); throw VehicleStartRefused(text) }
+
+    private fun message(text: String) = ui.update { it.copy(message = text) }
+
+    // ---- run --------------------------------------------------------------------------------------
+
+    private class Run(val auth: DailyRunAuthorization?, val synthetic: Boolean) {
+        lateinit var source: ObdEcuSource
+        var watch: Job? = null
+        @Volatile var opened: Seen? = null
+        @Volatile var stopped = false
+
+        /** The source still retries by itself in state [st] (automatic runs wait for the vehicle). */
+        fun keepsWaiting(st: SourceState) = !stopped && auth?.automatic == true && auth.mayReconnect && !SsmEcuSource.isFinal(st)
+    }
+
+    @Volatile private var current: Run? = null
+    val active: Boolean get() = current?.stopped == false
+
+    /** After a USB detach: the run goes on when the adapter comes back. */
+    fun mayResume(): Boolean = current?.let { !it.stopped && it.auth?.mayReconnect == true && !SsmEcuSource.isFinal(it.source.state.value) } == true
+
+    fun onAdapterGone() { checked = null; current?.opened = null }
+
+    /**
+     * True: an OBD run was closing its link and its authorization is revoked right after that (at the
+     * latest after [REVOKE_LIMIT_MS]). False: nothing to wait for, the caller revokes.
+     */
+    fun endRun(): Boolean {
+        val run = synchronized(this) {
+            current?.watch?.cancel()
+            current?.opened?.let { checked = it }
+            current.also { current = null }
+        }
+        val auth = run?.auth ?: return false
+        val closing = run.source.closing?.takeIf { !it.isCompleted } ?: return false
+        scope.launch {
+            withTimeoutOrNull(REVOKE_LIMIT_MS) { closing.join() }
+            access.endRun(auth.runToken)
+        }
+        return true
+    }
+
+    private inner class Tapped(private val run: Run, private val source: ObdEcuSource) : AcquisitionSource by source {
+        override fun start(request: AcquisitionRequest, sink: ObservationSink) =
+            source.start(request) { o -> sink.onObservation(o); runCatching { onObservation(o) } }
+
+        override fun stop() { run.stopped = true; source.stop() }
+    }
+
+    private fun onObservation(o: RawObservation) {
+        if (o.provenance != Provenance.MEASURED) return
+        // add() is true once per item, so the list is rebuilt only a few times per run.
+        if (o.values.count { verified.add(it.parameterId) } > 0) refresh()
+    }
+
+    private fun showAdapter(s: ObdSession) = ui.update { it.copy(adapterLine = ObdEcuSource.safeText(s.info), adapterOk = true) }
+
+    private fun onState(run: Run, st: SourceState) {
+        val a = run.auth
+        val waiting = run.keepsWaiting(st)
+        val final = SsmEcuSource.isFinal(st)
+        val line = when {
+            waiting && ui.value.mode == VehicleSourceMode.OPENPORT_CAN && !usb.ready() -> "アダプター再接続待ち"
+            waiting && a!!.standingBy && st.status != SourceStatus.RUNNING -> "車両の応答待ち"
+            else -> when (st.status) {
+                SourceStatus.RUNNING -> "読取中・OBD" + if (run.synthetic) "（合成）" else ""
+                SourceStatus.CONNECTING -> if ((a?.consecutiveReconnects ?: 0) > 0) "再接続 ${reconnects(a)}" else "接続中"
+                SourceStatus.UNAVAILABLE -> "再接続待ち（${reconnects(a)}）"
+                SourceStatus.ERROR -> if (final) "停止: " + finalText(st.detail) else "再接続待ち: 車両の応答がありません"
+                else -> "停止中"
+            }
+        }
+        ui.update {
+            it.copy(linkLine = line, message = when {
+                final -> "車両の読み取りを止めました（GNSS/IMU の記録は続きます）。記録を停止してから開始し直してください"
+                st.status == SourceStatus.RUNNING && a?.automatic == true -> null
+                else -> it.message
+            })
+        }
+    }
+
+    private fun reconnects(a: DailyRunAuthorization?) = "${a?.consecutiveReconnects ?: 0}/${DailyVehicleLimits.MAX_CONSECUTIVE_RECONNECTS}"
+
+    private fun finalText(detail: String?): String = detail.orEmpty().let { d ->
+        when {
+            "reconnect limit" in d -> "再接続できませんでした"
+            "vbatt" in d || "pin 16" in d -> "車両の電圧が範囲外か、読めません"
+            else -> "安全のため終了しました"
+        }
+    }
+
+    // ---- diagnosis ----------------------------------------------------------------------------------
+
+    /** [usbFacts]: what the feature sees of the USB adapter; it counts only over USB. */
+    fun diagnosticFacts(usbFacts: VehicleDiagFacts): VehicleDiagFacts {
+        val run = current
+        val bt = ui.value.mode == VehicleSourceMode.ELM327_BLUETOOTH
+        val seen = if (run != null) run.opened else checked
+        val st = run?.source?.state?.value
+        return usbFacts.copy(
+            syntheticEcu = syntheticSelected,
+            usb = if (bt) UsbPresence.NOT_USED else usbFacts.usb,
+            // Over USB the check of the feature counts as long as no run has opened the adapter.
+            adapterAccepted = if (seen != null) seen.issue == null else !bt && run == null && usbFacts.adapterAccepted,
+            adapterIssue = if (seen != null) seen.issue else usbFacts.adapterIssue.takeIf { !bt && run == null },
+            definition = DefinitionFact.NOT_NEEDED,
+            reconnecting = run != null && !run.stopped && (run.auth?.consecutiveReconnects ?: 0) > 0 &&
+                (st?.status == SourceStatus.CONNECTING || st?.status == SourceStatus.UNAVAILABLE),
+            standingBy = run != null && st != null && run.keepsWaiting(st) && run.auth?.standingBy == true,
+            lastEcuFailure = null,
+        )
+    }
+
+    private class RunLinks(auth: DailyRunAuthorization, present: () -> Boolean, factory: (LinkGuard) -> ObdSessionFactory) : ObdLinks {
+        private val guard = LinkGuard()
+        private val opener = DailyLinkOpener(auth, adapterPresent = present)
+        private val sessions = factory(guard)
+
+        override fun open(): ObdSession {
+            val held = opener.open { sessions.open() }
+            return object : ObdSession by held.link { override fun close() = held.close() }
+        }
+
+        override fun reconnectDelayMs() = opener.nextReconnectDelayMs()
+        override fun abort() = guard.abort()
+    }
+
+    private class SyntheticLinks(private val sessions: ObdSessionFactory) : ObdLinks {
+        override fun open() = sessions.open()
+        override fun reconnectDelayMs() = DailyVehicleLimits.RECONNECT_BACKOFF_MS.first()
+        override fun abort() {}
+    }
+
+    /** After [end] every further transfer fails; the running one ends by its own short time limit. */
+    private class EndableUsbIo(private val io: UsbBulkIo) : UsbBulkIo by io {
+        @Volatile private var ended = false
+        fun end() { ended = true }
+        override fun bulkOut(bytes: ByteArray, timeoutMs: Int) = if (ended) -1 else io.bulkOut(bytes, timeoutMs)
+        override fun bulkIn(buffer: ByteArray, timeoutMs: Int) = if (ended) -1 else io.bulkIn(buffer, timeoutMs)
+    }
+
+    companion object {
+        const val NOT_CHECKED = "未確認"
+        const val SYNTHETIC_KEY = "synthetic"
+        const val RUN_LOCKED = "記録中は変更できません"
+        const val KEY_ADDRESS = "obd_bt_address"
+        const val KEY_SYNTHETIC = "obd_bt_synthetic"
+        const val KEY_LINK = "obd_bt_link"
+        const val KEY_MAKER = "obd_maker_set"
+        private const val SCAN_S = 8
+        private const val REVOKE_LIMIT_MS = 4_000L
+    }
+}

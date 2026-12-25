@@ -100,9 +100,14 @@ import java.io.IOException
  * OPENPORT: real adapter over [DailyVehicleTransportFactory] (owner acknowledgement, per-run
  * authorization, identify/firmware/pin 16 per open, allowlist, bounded reconnect) = MEASURED.
  * SYNTHETIC_SSM: the in-process synthetic SSM ECU = SYNTHETIC (never promotes support to VERIFIED).
+ * ELM327_BLUETOOTH, OPENPORT_CAN (rc.7): OBD-II without a definition XML, see [ObdVehiclePath].
  * Refusals are [VehicleStartRefused] with a Japanese message; nothing is clamped or dropped silently.
  */
-class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
+class DailyVehicleFeature internal constructor(
+    private val graph: AppGraph,
+    bluetooth: io.github.zawa356.romlogger.bluetooth.ObdBluetooth = io.github.zawa356.romlogger.bluetooth.AndroidObdBluetooth(graph.appContext),
+    obdBackend: io.github.zawa356.romlogger.vehicle.obd.ObdBackend = ProductObdBackend,
+) : VehicleFeature {
     private val ctx: Context = graph.appContext
     private val usb: UsbManager? = ctx.getSystemService(Context.USB_SERVICE) as? UsbManager
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -150,6 +155,8 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
 
     /** Review P1-4: definition snapshot of the current run generation. */
     private val snapshotLock = Any()
+    /** One rebuild at a time: the last one sees the newest state, an older one cannot replace its result. */
+    private val refreshLock = Any()
     private var runCatalog: ProductCatalog? = null
     private var runCatalogGeneration: Long = -1
 
@@ -217,6 +224,18 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         }, BuildConfig.VERSION_NAME, SystemClock)
     }
 
+    /** rc.7: the OBD modes; everything else in this class is the K-line/SSM path. */
+    private val obd = ObdVehiclePath(_ui, prefs, scope, access, graph.runSequencer, bluetooth, obdBackend, object : ObdUsbHost {
+        override fun ready() = openPort()?.let { usb?.hasPermission(it) } == true
+        override fun blocker(): String? {
+            val dev = openPort()
+            return adapterStartBlocker(dev?.deviceName, dev != null && usb?.hasPermission(dev) == true, identified)
+        }
+        override fun open() = openUsb(openPort()?.deviceName ?: throw IOException("adapter gone"), reattachable = false) {}
+    }) { scope.launch { refreshUi() } }
+
+    private val obdMode: Boolean get() = _ui.value.mode.obd
+
     init {
         scope.launch { refreshUi() }
         scope.launch { serverDefinition.status.collect { st -> _ui.update { it.copy(serverDefinition = st) } } }
@@ -224,15 +243,15 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
 
     // ---- VehicleFeature -------------------------------------------------------------------
 
-    override fun catalog(): ParameterCatalog? = activeCatalog()?.vocabulary()
+    override fun catalog(): ParameterCatalog? = if (obdMode) obd.catalog().vocabulary else activeCatalog()?.vocabulary()
 
-    override fun gauge(parameterId: String): GaugeHint? = activeCatalog()?.gauge(parameterId)
+    override fun gauge(parameterId: String): GaugeHint? = if (obdMode) null else activeCatalog()?.gauge(parameterId)
 
     override fun expectedHz(ecuIds: List<String>): Double? =
-        if (ecuIds.isEmpty()) null
+        if (ecuIds.isEmpty() || obdMode) null // OBD: depends on the adapter and the car; not guessed
         else activeCatalog()?.let { DailyCatalogBridge.fastestHz(it.bind(ecuIds, null), ecuIds, continuous = _ui.value.fastReads) }
 
-    override fun definitionFingerprint(): String? = activeCatalog()?.summary?.fingerprint
+    override fun definitionFingerprint(): String? = if (obdMode) obd.catalog().fingerprint else activeCatalog()?.summary?.fingerprint
 
     /** S13: links of the last remote switch: read before it, opened by it, opened to go back. */
     @Volatile private var beforeSwitch: Link? = null
@@ -249,6 +268,13 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     @Synchronized
     private fun bindEcu(ecuIds: List<String>, targetHz: Double, remoteSwitch: Boolean, restore: Boolean): List<SourceBinding> {
         val mode = _ui.value.mode
+        if (mode.obd) {
+            if (remoteSwitch) refuse("OBD での記録中は、遠隔から項目を変更できません")
+            val bound = obd.bind(ecuIds, targetHz, graph.runStartTrigger, graph.runtimePrefs.usbAutoStart.value)
+            runAuthToken = bound.authorization?.runToken
+            runAuthGeneration = graph.runSequencer.currentGeneration
+            return listOf(bound.binding)
+        }
         val cat = activeCatalog() ?: refuse("定義ファイルが読み込まれていません（設定 > 定義ファイル）")
         if (mode == VehicleSourceMode.OPENPORT && cat.summary.synthetic) {
             refuse("合成定義では実車を読み取りません。所有者の定義ファイルを読み込むか、合成 ECU モードにしてください")
@@ -333,6 +359,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                 factory = DailyCatalogBridge.syntheticTransportFactory(SystemClock)
                     ?: refuse("このビルドには合成 ECU がありません")
             }
+            VehicleSourceMode.ELM327_BLUETOOTH, VehicleSourceMode.OPENPORT_CAN -> error("handled by ObdVehiclePath")
         }
         val provenance = if (mode == VehicleSourceMode.OPENPORT) Provenance.MEASURED else Provenance.SYNTHETIC
         val ssm = SsmEcuSource(factory, pre.addresses, scope, SystemClock,
@@ -472,7 +499,8 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     override fun checkAdapter() {
         if (_ui.value.busy) return
         // Review P1-3: never beside a run (starting/recording) — the same device exclusion as recording.
-        if (graph.runSequencer.runActive || linkActive()) { message(RUN_LOCKED_ADAPTER); return }
+        if (graph.runSequencer.runActive || linkActive() || obd.active) { message(RUN_LOCKED_ADAPTER); return }
+        if (_ui.value.mode == VehicleSourceMode.ELM327_BLUETOOTH) { obd.checkBluetooth(); return }
         val mgr = usb ?: run { _ui.update { it.copy(adapterLine = "USB を使えません", adapterOk = false) }; return }
         val unknown = runCatching { mgr.deviceList.values.any { UsbAdapterCatalog.classify(it.vendorId, it.productId) == VehicleAdapterKind.UNKNOWN } }.getOrDefault(false)
         val dev = openPort()
@@ -550,14 +578,27 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         if (mode == VehicleSourceMode.SYNTHETIC_SSM && !_ui.value.debugMode) return
         if (!graph.runSequencer.tryBeginMaintenance()) { message("記録中（開始・停止の処理中を含む）は切り替えられません"); return }
         try {
+            val before = _ui.value.mode
             prefs.edit().putString(KEY_MODE, mode.name).apply()
             _ui.update { it.copy(mode = mode, message = null) }
+            if ((before == VehicleSourceMode.ELM327_BLUETOOTH) != (mode == VehicleSourceMode.ELM327_BLUETOOTH)) {
+                obd.onModeChanged(if (mode != VehicleSourceMode.ELM327_BLUETOOTH && openPort() != null) ADAPTER_ATTACHED else ObdVehiclePath.NOT_CHECKED)
+            }
             graph.requestSync()
         } finally {
             graph.runSequencer.endMaintenance()
         }
         scope.launch { refreshUi() }
     }
+
+    override fun refreshAdapters() {
+        if (_ui.value.mode == VehicleSourceMode.ELM327_BLUETOOTH) scope.launch { refreshUi() }
+    }
+
+    override fun scanBluetooth() { if (_ui.value.mode == VehicleSourceMode.ELM327_BLUETOOTH && !_ui.value.busy) obd.scan() }
+    override fun selectBluetoothDevice(key: String) = obd.selectDevice(key)
+    override fun setBluetoothLink(link: io.github.zawa356.romlogger.vehicle.BluetoothLinkChoice) = obd.setLink(link)
+    override fun setMakerSet(id: String?) = obd.setMakerSet(id)
 
     override fun setFastReads(enabled: Boolean) {
         if (!graph.runSequencer.tryBeginMaintenance()) { message("記録中（開始・停止の処理中を含む）は切り替えられません"); return }
@@ -573,9 +614,12 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     override fun setDebugMode(enabled: Boolean) {
         if (!graph.runSequencer.tryBeginMaintenance()) { message("記録中（開始・停止の処理中を含む）は切り替えられません"); return }
         try {
-            prefs.edit().putBoolean(KEY_DEBUG, enabled).putString(KEY_MODE, VehicleSourceMode.OPENPORT.name).apply()
+            // Only the synthetic source belongs to the debug mode; the owner's adapter choice stays.
+            val mode = _ui.value.mode.takeIf { it != VehicleSourceMode.SYNTHETIC_SSM } ?: VehicleSourceMode.OPENPORT
+            prefs.edit().putBoolean(KEY_DEBUG, enabled).putString(KEY_MODE, mode.name).apply()
+            if (!enabled) obd.onDebugModeOff()
             runtimeSupport.clear() // may belong to the other definition
-            _ui.update { it.copy(debugMode = enabled, mode = VehicleSourceMode.OPENPORT, message = null) }
+            _ui.update { it.copy(debugMode = enabled, mode = mode, message = null) }
             graph.requestSync()
         } finally {
             graph.runSequencer.endMaintenance()
@@ -600,18 +644,24 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     }
 
     override fun onUsbDetached() {
+        if (_ui.value.mode == VehicleSourceMode.ELM327_BLUETOOTH) {
+            // rc.7: not the adapter in use. Only what was known about the USB one is gone.
+            synchronized(linkLock) { identified = null; checkedAdapter = null }
+            return
+        }
         // S10: a USB-started run is kept for the detach grace time (UsbAutoStartController ends it after
         // that), so its ECU link must be able to come back with the adapter. Other runs: final, as before.
         val keep = graph.runtimePrefs.usbStartedRun && access.current?.automatic == true
         if (!keep) access.endRun()
         val resumes = keep && current?.let { l ->
             !l.stopped && l.auth?.mayReconnect == true && !SsmEcuSource.isFinal(l.ssm.state.value)
-        } == true
+        } == true || keep && obd.mayResume()
+        obd.onAdapterGone()
         // Same lock as endRunState, which hands the open result of the run over to checkedAdapter.
         synchronized(linkLock) { identified = null; checkedAdapter = null; current?.adapterOpen?.last = null }
         _ui.update {
             it.copy(adapterLine = ADAPTER_DETACHED, adapterOk = false,
-                message = if (current != null && _ui.value.mode == VehicleSourceMode.OPENPORT)
+                message = if (current != null && _ui.value.mode == VehicleSourceMode.OPENPORT || obd.active)
                     if (resumes) RESUME_MESSAGE
                     else "アダプターが外されたため ECU の読取を停止しました"
                 else it.message)
@@ -628,7 +678,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     }
 
     private fun endRunState(token: String?) {
-        if (token != null) access.endRun(token) else access.endRun()
+        if (!obd.endRun()) { if (token != null) access.endRun(token) else access.endRun() }
         runAuthToken = null; runAuthGeneration = 0
         synchronized(snapshotLock) { runCatalog = null; runCatalogGeneration = -1 }
         synchronized(linkLock) {
@@ -662,7 +712,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
         val syntheticDefinition =
             if (definitionKnown) _ui.value.definition?.synthetic else activeCatalog()?.summary?.synthetic
         val refused = startRefusedGeneration
-        return VehicleDiagFacts(
+        val facts = VehicleDiagFacts(
             syntheticEcu = _ui.value.mode == VehicleSourceMode.SYNTHETIC_SSM,
             usb = when {
                 dev != null -> UsbPresence.OPENPORT
@@ -686,6 +736,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
             lastEcuFailure = link?.ssm?.lastFailure
                 ?: pastEcuFailure?.takeIf { it.first == graph.runSequencer.currentGeneration }?.second,
         )
+        return if (obdMode) obd.diagnosticFacts(facts) else facts
     }
 
     /** S8: a permission held now wins over the last dialog result; that result only counts for the same device type. */
@@ -778,9 +829,7 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     private fun storedCatalog(): ProductCatalog? =
         runCatching { store.active() }.getOrNull()?.takeIf { _ui.value.debugMode || !it.summary.synthetic }
 
-    private fun storedMode(): VehicleSourceMode =
-        if (!prefs.getBoolean(KEY_DEBUG, false)) VehicleSourceMode.OPENPORT
-        else runCatching { VehicleSourceMode.valueOf(prefs.getString(KEY_MODE, null) ?: "") }.getOrDefault(VehicleSourceMode.OPENPORT)
+    private fun storedMode(): VehicleSourceMode = VehicleSourceMode.of(prefs.getString(KEY_MODE, null), prefs.getBoolean(KEY_DEBUG, false))
 
     private fun names(items: Map<String, io.github.zawa356.romlogger.core.vehicle.product.CatalogItem>, id: String): String =
         items[id]?.let { it.name + (it.unsupported?.let { r -> "（${reasonText(r)}）" } ?: "") } ?: id
@@ -905,6 +954,8 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
 
     /** The definition must fit the selected source, as for a run start ([ecuBindings]). */
     override fun capabilityView(registrationKey: String): CapabilityView? {
+        // rc.7: the Server plans remote changes from this list, and those are refused in the OBD modes: nothing is reported.
+        if (obdMode) return null
         val cat = activeCatalog() ?: return null
         if (cat.summary.synthetic != (_ui.value.mode == VehicleSourceMode.SYNTHETIC_SSM)) return null
         return CapabilityViews.of(cat, capabilities.current(registrationKey, cat.summary.fingerprint))
@@ -917,7 +968,10 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
     }
 
     /** Rebuilds the UI state from the catalog, acknowledgement and adapter check. Off the main thread. */
-    private fun refreshUi() {
+    private fun refreshUi() = synchronized(refreshLock) { rebuildUi() }
+
+    private fun rebuildUi() {
+        if (obdMode) { refreshObdUi(); return }
         val cat = activeCatalog()
         val verified = verifiedKey()?.let { prefs.getStringSet(it, emptySet()).orEmpty() }.orEmpty()
         val mode = _ui.value.mode
@@ -972,18 +1026,35 @@ class DailyVehicleFeature(private val graph: AppGraph) : VehicleFeature {
                 if (cat != null && !cat.summary.synthetic) blockers += "合成 ECU モードでは合成定義を使います"
                 if (DailyCatalogBridge.syntheticTransportFactory(SystemClock) == null) blockers += "このビルドには合成 ECU がありません"
             }
+            VehicleSourceMode.ELM327_BLUETOOTH, VehicleSourceMode.OPENPORT_CAN -> return // changed meanwhile: the change refreshes again
         }
         _ui.update {
             it.copy(
                 safetyAcknowledged = acked,
-                definition = cat?.summary?.let { s ->
-                    DefinitionUi(s.fileLabel, s.version, s.fingerprint.takeLast(12), s.importedAtMs, s.totalParameters,
-                        s.mappedParameters, s.skippedEntries, s.synthetic)
-                },
+                definition = definitionUi(cat),
                 params = params,
                 expectedHz = expectedHz,
                 startBlockers = blockers,
             )
+        }
+        definitionKnown = true
+    }
+
+    private fun definitionUi(cat: ProductCatalog?): DefinitionUi? = cat?.summary?.let { s ->
+        DefinitionUi(s.fileLabel, s.version, s.fingerprint.takeLast(12), s.importedAtMs, s.totalParameters,
+            s.mappedParameters, s.skippedEntries, s.synthetic)
+    }
+
+    /** rc.7: the definition XML is still shown and kept, but not used. */
+    private fun refreshObdUi() {
+        val definition = definitionUi(storedCatalog())
+        val params = obd.params()
+        val adapters = obd.adapterUi()
+        val blockers = obd.startBlockers()
+        _ui.update {
+            if (!it.mode.obd) it
+            else it.copy(safetyAcknowledged = access.acknowledgement.isAcknowledged, definition = definition, params = params,
+                expectedHz = emptyMap(), startBlockers = blockers, obd = adapters.copy(scanning = it.obd.scanning))
         }
         definitionKnown = true
     }

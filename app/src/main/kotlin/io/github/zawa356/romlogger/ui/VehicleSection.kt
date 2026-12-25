@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.zawa356.romlogger.core.vehicle.product.ServerDefinitionState
 import io.github.zawa356.romlogger.core.vehicle.product.ServerDefinitionStatus
+import io.github.zawa356.romlogger.vehicle.BluetoothLinkChoice
 import io.github.zawa356.romlogger.vehicle.DefinitionUi
 import io.github.zawa356.romlogger.vehicle.ParamSupportUi
 import io.github.zawa356.romlogger.vehicle.VehicleParamUi
@@ -51,6 +52,12 @@ data class VehicleCallbacks(
     val onSetSourceMode: (VehicleSourceMode) -> Unit = {},
     val onSetDebugMode: (Boolean) -> Unit = {},
     val onSetFastReads: (Boolean) -> Unit = {},
+    /** rc.7, [AdapterSection]: opens the system dialog for the Bluetooth permission. */
+    val onRequestBluetoothPermission: () -> Unit = {},
+    val onScanBluetooth: () -> Unit = {},
+    val onSelectBluetoothDevice: (String) -> Unit = {},
+    val onSetBluetoothLink: (BluetoothLinkChoice) -> Unit = {},
+    val onSetMakerSet: (String?) -> Unit = {},
     /** Expected cycles per second of these ECU items; null when unknown. */
     val expectedHzOf: (List<String>) -> Double? = { null },
 )
@@ -79,6 +86,8 @@ internal fun supportReadable(s: ParamSupportUi): Boolean = s == ParamSupportUi.C
 internal fun sourceModeLabel(m: VehicleSourceMode): String = when (m) {
     VehicleSourceMode.OPENPORT -> "実車（OpenPort・実測）"
     VehicleSourceMode.SYNTHETIC_SSM -> "合成SSM（試験用・合成データ）"
+    VehicleSourceMode.ELM327_BLUETOOTH -> "Bluetooth（ELM327）"
+    VehicleSourceMode.OPENPORT_CAN -> "OpenPort（CAN）"
 }
 
 /** One-line summary of the active definition (no addresses, no ROM IDs). */
@@ -154,6 +163,7 @@ fun VehicleSection(ui: VehicleUi, logging: Boolean, callbacks: VehicleCallbacks,
             if (logging) Text("記録中は取得元を変更できません", color = MeterColors.Dim, fontSize = 13.sp)
         }
 
+        AdapterSection(ui, logging, callbacks)
         Text("アダプター: ${ui.adapterLine}", color = if (ui.adapterOk) MeterColors.Ok else MeterColors.Caution)
         OutlinedButton(onClick = callbacks.onCheckAdapter, enabled = idle) { Text("アダプターを確認") }
         Text("アダプターの識別だけを行います（車両へは何も送信しません）。", color = MeterColors.Dim, fontSize = 13.sp)

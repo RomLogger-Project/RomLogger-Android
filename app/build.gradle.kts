@@ -122,6 +122,12 @@ tasks.withType<Test>().configureEach {
     systemProperty("robolectric.dependency.dir", layout.buildDirectory.dir("robolectric-sdk-jars").get().asFile.absolutePath)
 }
 
+// The product path (src/product) is only in the release variant: its tests are in src/testRelease. Of the
+// shared tests this one needs the debug-only bench probe.
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().matching { it.name == "compileReleaseUnitTestKotlin" }.configureEach {
+    exclude("**/OpenPortProbeActivityTest.kt")
+}
+
 kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
@@ -130,6 +136,7 @@ kotlin {
 
 dependencies {
     implementation(project(":core"))
+    implementation(project(":j2534"))
     implementation(libs.coroutines.android)
     implementation(libs.serialization.json)
     implementation(libs.okhttp)
