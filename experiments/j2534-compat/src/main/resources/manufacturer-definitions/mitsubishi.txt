@@ -1,5 +1,6 @@
 source | torque_outlander | https://torque-bhp.com/community/main-forum/07-mitsubishi-outlander/ | forum post, single facts only
 source | ovms_imiev | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_mitsubishi | MIT
+source | exploroz_142056 | https://www.exploroz.com/forum/142056/obd-2-transmission-temp | forum post, single facts only
 
 set | mitsubishi_cvt | Mitsubishi
 scope | Outlander with CVT, around 2007-2012; the poster is not sure which year the list belongs to
@@ -26,3 +27,9 @@ scope | i-MiEV, Peugeot iOn, Citroen C-Zero
 ecu | battery | 761 | 762 | 1 | ids from ovms_imiev
 param | hv_soc | battery | 21 | 01 | 33+ | 0:1 | u | 0.5 | -5 | % | 0..105 | PUBLISHED_UNVERIFIED | ovms_imiev | High voltage battery state of charge (battery unit) |
 param | hv_capacity | battery | 21 | 01 | 33+ | 27:2 | u | 0.1 | 0 | Ah | 1..100 | PUBLISHED_UNVERIFIED | ovms_imiev | High voltage battery capacity |
+
+set | mitsubishi_pajero_aisin | Mitsubishi
+scope | Pajero / Shogun with 3.2 diesel and the Aisin automatic transmission (NT onward, about 2009 on); read on a 2013/2014 NW
+note | According to the source the earlier Jatco transmission needs an offset that differs by 10 °C, so do not use this set there.
+ecu | transmission | 7E1 | 7E9 | 1 | request id from exploroz_142056
+param | atf | transmission | 21 | 02 | 6+ | 5:1 | u | 1 | -50 | °C | -40..180 | PUBLISHED_UNVERIFIED | exploroz_142056 | Automatic transmission fluid temperature | Two notations from two posters (byte F, ScanGauge bit offset in the second frame) give the same byte. The gauge version uses -48; two gauges side by side agreed within 2 °C.

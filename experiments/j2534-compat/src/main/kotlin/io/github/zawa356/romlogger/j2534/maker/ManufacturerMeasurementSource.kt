@@ -183,6 +183,12 @@ class ManufacturerMeasurementSource @JvmOverloads constructor(
     }
 
     private fun decode(p: ManufacturerParameter, record: ByteArray): Reading {
+        if (!p.decoder.isPresent(record)) {
+            // Not remembered: other fields of the same record are still worth asking for.
+            return Reading.Missing(
+                MissingReason.NOT_SUPPORTED_BY_ECU, "the record flags this field as not fitted", SupportEvidence.ECU_DECLARED_UNSUPPORTED,
+            )
+        }
         val value = p.decoder.decode(record)
             ?: return Reading.Missing(
                 MissingReason.DECODE_FAILED,

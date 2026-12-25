@@ -14,11 +14,11 @@ param | atf | engine | 22 | 1E1C | 2 | 0:2 | s | 0.0625 | 0 | °C | -40..200 | P
 set | ford_67_powerstroke | Ford
 scope | 6.7 l Power Stroke diesel, 2013
 ecu | engine | 7E0 | 7E8 | 1 | request id from ford_67
-param | oil_temp | engine | 22 | F45C | 1 | 0:1 | u | 1 | -40 | °C | -40..200 | PUBLISHED_UNVERIFIED | ford_67 | Engine oil temperature | 0xF4xx mirrors the standard PID 0x5C
-param | egt_11 | engine | 22 | F478 | 9+ | 1:2 | u | 0.1 | -40 | °C | -40..1100 | PUBLISHED_UNVERIFIED | ford_67 | Exhaust gas temperature 1 (after turbo) | 0xF4xx mirrors the standard PID 0x78
-param | egt_12 | engine | 22 | F478 | 9+ | 3:2 | u | 0.1 | -40 | °C | -40..1100 | PUBLISHED_UNVERIFIED | ford_67 | Exhaust gas temperature 2 (after SCR, before DPF) | as egt_11
-param | egt_13 | engine | 22 | F478 | 9+ | 5:2 | u | 0.1 | -40 | °C | -40..1100 | PUBLISHED_UNVERIFIED | ford_67 | Exhaust gas temperature 3 (before DPF) | as egt_11
-param | egt_14 | engine | 22 | F478 | 9+ | 7:2 | u | 0.1 | -40 | °C | -40..1100 | PUBLISHED_UNVERIFIED | ford_67 | Exhaust gas temperature 4 (after DPF) | as egt_11
+param | oil_temp | engine | 22 | F45C | 1 | 0:1 | u | 1 | -40 | °C | -40..200 | PUBLISHED_UNVERIFIED | ford_67 | Engine oil temperature | 0xF4xx mirrors the standard PID 0x5C, which has no sensor flags
+param | egt_11 | engine | 22 | F478 | 9+ | 1:2?0.0 | u | 0.1 | -40 | °C | -40..1100 | PUBLISHED_UNVERIFIED | ford_67 | Exhaust gas temperature 1 (after turbo) | 0xF4xx mirrors the standard PID 0x78: bit 0 to 3 of the first byte tell which sensors are fitted; the fields of the others are zero and would read -40 °C
+param | egt_12 | engine | 22 | F478 | 9+ | 3:2?0.1 | u | 0.1 | -40 | °C | -40..1100 | PUBLISHED_UNVERIFIED | ford_67 | Exhaust gas temperature 2 (after SCR, before DPF) | as egt_11
+param | egt_13 | engine | 22 | F478 | 9+ | 5:2?0.2 | u | 0.1 | -40 | °C | -40..1100 | PUBLISHED_UNVERIFIED | ford_67 | Exhaust gas temperature 3 (before DPF) | as egt_11
+param | egt_14 | engine | 22 | F478 | 9+ | 7:2?0.3 | u | 0.1 | -40 | °C | -40..1100 | PUBLISHED_UNVERIFIED | ford_67 | Exhaust gas temperature 4 (after DPF) | as egt_11
 
 set | ford_60_powerstroke | Ford
 scope | 6.0 l Power Stroke diesel (2003-2007)

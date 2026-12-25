@@ -4,6 +4,10 @@ source | ih8mud_900459 | https://forum.ih8mud.com/threads/anyone-know-the-pid-fo
 source | ih8mud_1070270 | https://forum.ih8mud.com/threads/200-series-obd-pids-for-atf-temp.1070270 | forum post, single facts only
 source | obdlink_atf | https://support.obdlink.com/support/solutions/articles/43000708843 | vendor support article, single facts only
 source | clublexus_992786 | https://clublexus.com/forums/es-6th-gen-2013-2018/992786-torque-app-settings-for-at-temperature.html | forum post, single facts only
+source | clublexus_1021434 | https://www.clublexus.com/forums/rx-3rd-gen-2010-2015/1021434-auto-trans-pid-e15-rx350-awd-using-obd-fusion.html | forum post, single facts only
+source | priuschat_1440444 | https://www.priuschat.com/goto/post?id=1440444 | forum post, single facts only
+source | priuschat_1428016 | https://www.priuschat.com/goto/post?id=1428016 | forum post, single facts only
+source | priuschat_2489140 | https://www.priuschat.com/goto/post?id=2489140 | forum post, single facts only
 source | tacomaworld_p5 | https://www.tacomaworld.com/threads/transmission-fluid-temperature-pids-for-torque-pro-and-now-apple.513531/page-5 | forum post, single facts only
 source | tacomaworld_p8 | https://www.tacomaworld.com/threads/transmission-fluid-temperature-pids-for-torque-pro-and-now-apple.513531/page-8 | forum post, single facts only
 source | grzoo_186 | https://www.gr-zoo.com/threads/pids-reverse-engineered-revisited.186/ | forum post, single facts only
@@ -20,9 +24,9 @@ param | atf_pan | powertrain | 21 | 82 | 4+ | 0:2 | u | 0.00390625 | -40 | °C |
 param | atf_converter | powertrain | 21 | 82 | 4+ | 2:2 | u | 0.00390625 | -40 | °C | -40..215 | PUBLISHED_UNVERIFIED | ih8mud_900459,ih8mud_1070270,obdlink_atf | Automatic transmission fluid temperature (torque converter outlet) | as atf_pan
 
 set | lexus_2182_7e1 | Toyota/Lexus
-scope | Lexus with automatic transmission; the poster does not name model or year (thread: ES, 2013-2018)
+scope | Lexus with automatic transmission: ES thread (2013-2018, poster names no model or year), RX 2013 (clublexus_1021434, request id not stated there)
 ecu | transmission | 7E1 | 7E9 | 1 | request id from clublexus_992786
-param | atf | transmission | 21 | 82 | 2+ | 0:2 | u | 0.00390625 | -40 | °C | -40..215 | PUBLISHED_UNVERIFIED | clublexus_992786,obdlink_atf | Automatic transmission fluid temperature | Same record and formula as the Land Cruiser entry, other request id
+param | atf | transmission | 21 | 82 | 2+ | 0:2 | u | 0.00390625 | -40 | °C | -40..215 | PUBLISHED_UNVERIFIED | clublexus_992786,clublexus_1021434,obdlink_atf | Automatic transmission fluid temperature | Same record and formula as the Land Cruiser entry, other request id
 
 set | toyota_tacoma_4cyl | Toyota/Lexus
 scope | Tacoma 2018 4-cylinder automatic 4x4; not the 2016 on V6
@@ -51,7 +55,7 @@ param | drive_oil_temp | engine | 22 | 1638 | 2 | 0:2 | u | 0.00390625 | -40 | �
 set | toyota_ft86_gen1 | Toyota/Lexus, Subaru
 scope | Toyota 86 / GT86, Scion FR-S, Subaru BRZ, first generation (FA20); reports on 2013 and 2017 cars, contradicted on a 2019 car
 ecu | engine | 7E0 | 7E8 | 1 | request id from asl_25902 and racechrono_10650
-param | oil_temp | engine | 21 | 01 | 29+ | 28:1 | u | 1 | -40 | °C | -39..200 | PUBLISHED_UNVERIFIED | racechrono_10650,asl_25902 | Engine oil temperature | Byte 28 of a long record. A 2019 car showed a constant -39 there. Raw 0 (-40) is treated as missing because readers saw it between real values.
+param | oil_temp | engine | 21 | 01 | 29+ | 28:1 | u | 1 | -40 | °C | -38..200 | PUBLISHED_UNVERIFIED | racechrono_10650,asl_25902 | Engine oil temperature | Byte 28 of a long record. A 2019 car showed a constant -39 there. Raw 1 (that constant) and raw 0 (-40, seen between real values) are therefore treated as missing; so is a real oil temperature below -38 °C.
 
 set | toyota_etnga | Toyota/Lexus, Subaru
 scope | bZ4X, Solterra (e-TNGA battery electric, 2022 on)
@@ -64,3 +68,24 @@ param | hv_current | hv_control | 22 | 1F9A | 6+ | 4:2 | s | 0.1 | 0 | A | -600.
 param | aux_voltage | hv_control | 22 | 15EE | 2+ | 0:2 | u | 0.001220703125 | 0 | V | 5..18 | PUBLISHED_UNVERIFIED | ovms_etnga | 12 V battery voltage |
 param | hv_soc | hv_battery | 22 | 1F5B | 1+ | 0:1 | u | 0.39215686274509803 | 0 | % | 0..100 | PUBLISHED_UNVERIFIED | ovms_etnga | High voltage battery state of charge (battery unit) |
 param | hv_temp_1 | hv_battery | 22 | 1814 | 2+ | 0:2 | s | 0.00390625 | -50 | °C | -40..80 | PUBLISHED_UNVERIFIED | ovms_etnga | High voltage battery temperature, first sensor |
+
+set | toyota_prius_gen3 | Toyota/Lexus
+scope | Prius 3rd generation (2010-2015)
+note | The 2016 Prius refuses service 21. The published voltage record 21 81 is left out: this package never requests 21 81, which is the VIN on other makes.
+ecu | hybrid | 7E2 | 7EA | 1 | request and answer id from priuschat_1440444
+param | hv_temp_1 | hybrid | 21 | 87 | 8+ | 2:2 | u | 0.00390625 | -50 | °C | -40..90 | PUBLISHED_UNVERIFIED | priuschat_1440444 | Hybrid battery temperature, sensor TB1 | Two notations in the source (bytes C and D, ScanGauge bit offset) give the same position. The poster asked for testers.
+param | hv_temp_2 | hybrid | 21 | 87 | 8+ | 4:2 | u | 0.00390625 | -50 | °C | -40..90 | PUBLISHED_UNVERIFIED | priuschat_1440444 | Hybrid battery temperature, sensor TB2 | Position from the ScanGauge notation and the one byte formula of the same source
+param | hv_temp_3 | hybrid | 21 | 87 | 8+ | 6:2 | u | 0.00390625 | -50 | °C | -40..90 | PUBLISHED_UNVERIFIED | priuschat_1440444 | Hybrid battery temperature, sensor TB3 | as hv_temp_2
+param | hv_current | hybrid | 21 | 98 | 2+ | 0:2 | u | 0.01 | -327.68 | A | -300..300 | PUBLISHED_UNVERIFIED | priuschat_1428016 | Hybrid battery current | One owner saw positive and negative values while driving electrically. Raw 0 is outside the plausible range on purpose.
+param | hv_soc | hybrid | 21 | 01 | 29+ | 28:1 | u | 0.39215686274509803 | 0 | % | 1..100 | PUBLISHED_UNVERIFIED | priuschat_1428016 | Hybrid battery state of charge | Posted as not tested yet
+
+set | toyota_prius_gen4 | Toyota/Lexus
+scope | Prius 4th generation (2016 on)
+note | The poster translated these from the gauge maker's list; nobody in the thread reports a reading.
+ecu | hybrid | 7D2 | 7DA | 1 | request and answer id from priuschat_2489140
+ecu | battery | 747 | 74F | 1 | request id from priuschat_2489140; answer id as in ovms_etnga
+param | inverter_coolant_temp | hybrid | 22 | 1093 | 1+ | 0:1 | u | 1 | -40 | °C | -39..150 | PUBLISHED_UNVERIFIED | priuschat_2489140 | Inverter coolant temperature | Posted in Fahrenheit as raw*9/5-40
+param | generator_inverter_temp | hybrid | 22 | 1089 | 1+ | 0:1 | u | 1 | -40 | °C | -39..150 | PUBLISHED_UNVERIFIED | priuschat_2489140 | Generator (MG1) inverter temperature | as inverter_coolant_temp
+param | converter_temp_upper | hybrid | 22 | 10AB | 2+ | 0:1 | u | 1 | -40 | °C | -39..150 | PUBLISHED_UNVERIFIED | priuschat_2489140 | Boost converter temperature, upper | as inverter_coolant_temp
+param | converter_temp_lower | hybrid | 22 | 10AB | 2+ | 1:1 | u | 1 | -40 | °C | -39..150 | PUBLISHED_UNVERIFIED | priuschat_2489140 | Boost converter temperature, lower | as inverter_coolant_temp
+param | hv_soc | battery | 22 | 7A76 | 1+ | 0:1 | u | 0.39215686274509803 | 0 | % | 1..100 | PUBLISHED_UNVERIFIED | priuschat_2489140,ovms_etnga | Hybrid battery state of charge |

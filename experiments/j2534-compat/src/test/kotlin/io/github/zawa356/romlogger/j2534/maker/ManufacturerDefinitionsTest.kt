@@ -57,30 +57,155 @@ class ManufacturerDefinitionsTest {
         }
     }
 
-    /** Values worked out by hand from the formulas as the sources print them. */
+    private fun parameter(id: String) = shipped.flatMap { it.parameters }.single { it.id == "mfr.$id" }
+
+    /** Values worked out by hand from the formulas as the sources print them; records are written out literally. */
     @Test
     fun conversionsAgreeWithThePublishedFormulas() {
-        fun check(id: String, vararg bytes: Int, expected: Double, tolerance: Double = 0.01) {
-            val p = shipped.flatMap { it.parameters }.single { it.id == "mfr.$id" }
-            val record = ByteArray(p.decoder.dataLength)
-            bytes.forEachIndexed { i, v -> record[p.decoder.byteOffset + i] = v.toByte() }
-            assertEquals(expected, assertNotNull(p.decoder.decode(record)), tolerance, id)
+        fun check(id: String, record: ByteArray, expected: Double, tolerance: Double = 0.01) {
+            val p = parameter(id)
+            assertEquals(expected, assertNotNull(p.decoder.decode(record), id), tolerance, id)
             assertTrue(expected in p.plausible, id)
         }
         fun c(fahrenheit: Double) = (fahrenheit - 32) / 1.8
-        val raw = 0x8000
-        check("toyota_lc200_57.atf_pan", 0x80, 0x00, expected = c((raw * 7.0 / 100 - 400) / 10), tolerance = 1.0) // the posted factor 0.07 is rounded
-        check("subaru_cvt.cvt_temp", 130, expected = c(130 * 9.0 / 5 - 58))
-        check("ford_escape_2013.atf", 0x05, 0xA0, expected = c((0x5A0 * 9.0 / 8 + 320) / 10))
-        check("ram_68rfe.atf", 0x2D, 0x00, expected = c(0x2D00 / 64.0))
-        check("gm_gen5_v8.oil_pressure", 100, expected = 100 * 0.578 * 6.894757, tolerance = 0.1)
-        check("mercedes_2130.atf", 140, expected = 90.0)
-        check("hyundai_cn7_16mpi.rpm", 0x10, 0x27, expected = 2500.0)
-        check("hyundai_cn7_16mpi.knock_retard_1", 0xF1, expected = -3.0)
-        check("renault_k9k.coolant_temp", 0x0E, 0x2E, expected = (0x0E2E - 2730) / 10.0)
-        check("vag_eup.hv_current", 0x07, 0xD4, expected = (0x07D4 - 2044) / 4.0)
-        check("mg_ev.hv_current", 0x9C, 0x40, expected = 0.0)
-        check("nissan_leaf_gen1.hv_voltage", 0x8C, 0xA0, expected = 360.0)
+        // The posted factor 0.07 is rounded, hence the tolerance.
+        check("toyota_lc200_57.atf_pan", b(0x80, 0x00, 0, 0), c((0x8000 * 7.0 / 100 - 400) / 10), tolerance = 1.0)
+        check("subaru_cvt.cvt_temp", b(130), c(130 * 9.0 / 5 - 58))
+        check("ford_escape_2013.atf", b(0x05, 0xA0), c((0x5A0 * 9.0 / 8 + 320) / 10))
+        check("ram_68rfe.atf", b(0x2D, 0x00), c(0x2D00 / 64.0))
+        check("gm_gen5_v8.oil_pressure", b(100), 100 * 0.578 * 6.894757, tolerance = 0.1)
+        check("renault_k9k.coolant_temp", b(0x0E, 0x2E), (0x0E2E - 2730) / 10.0)
+        check("vag_eup.hv_current", b(0x07, 0xD4), (0x07D4 - 2044) / 4.0)
+        check("mg_ev.hv_current", b(0x9C, 0x40), 0.0)
+        check("toyota_prius_gen4.inverter_coolant_temp", b(90), c(90 * 9.0 / 5 - 40))
+        check("byd_atto3.hv_voltage", b(0x90, 0x01), 400.0)
+        check("byd_atto3.hv_current", b(0xEC, 0x13), 10.0)
+        check("jaguar_ipace.hv_soc", b(0x1D, 0x4C), 75.0)
+        check("jaguar_ipace.hv_temp_max", b(130), 25.0)
+        check("mazda_cx5_tpms.tyre_1_pressure", b(168), 168 * 1373 / 1000.0 * 0.145037738 * 6.894757, tolerance = 0.1)
+        check("isuzu_dmax_2014.atf", b(130), 90.0)
+        check("nissan_patrol_y62.oil_temp", b(140), 90.0)
+    }
+
+    /** One field of a record: literal bytes at a literal position (counted from 0 after the echoed identifier) and the value they mean. */
+    private class Field(val id: String, val at: Int, val expected: Double, vararg val bytes: Int)
+
+    /**
+     * Byte positions as the sources give them, written down here a second time. Must not be
+     * derived from the parsed entry: a wrong position in a definition file has to fail.
+     * Torque letters: A = 0 … Z = 25, AA = 26, AB = 27, AC = 28, AH = 33, AI = 34, AY = 50.
+     */
+    private val positions = listOf(
+        Field("ford_67_powerstroke.egt_11", 1, 410.0, 0x11, 0x94),
+        Field("ford_67_powerstroke.egt_12", 3, 410.0, 0x11, 0x94),
+        Field("ford_67_powerstroke.egt_13", 5, 410.0, 0x11, 0x94),
+        Field("ford_67_powerstroke.egt_14", 7, 410.0, 0x11, 0x94),
+        Field("honda_odyssey.atf", 26, 90.0, 130),
+        Field("honda_odyssey.active_cylinders", 50, 3.0, 3),
+        Field("hyundai_e001_turbo.oil_temp", 34, 90.0, 184),
+        Field("hyundai_cn7_16mpi.oil_temp", 34, 90.0, 184),
+        Field("hyundai_cn7_16mpi.coolant_temp", 25, 90.0, 184),
+        Field("hyundai_cn7_16mpi.map", 16, 100.0, 0x00, 0x64),
+        Field("hyundai_cn7_16mpi.rpm", 7, 2500.0, 0x10, 0x27),
+        Field("hyundai_cn7_16mpi.knock_retard_1", 12, -3.0, 0xF1),
+        Field("hyundai_cn7_16mpi.knock_retard_2", 13, -3.0, 0xF1),
+        Field("hyundai_cn7_16mpi.knock_retard_3", 14, -3.0, 0xF1),
+        Field("hyundai_cn7_16mpi.knock_retard_4", 15, -3.0, 0xF1),
+        Field("kia_niro_ev.hv_soc", 4, 75.0, 150),
+        Field("kia_niro_ev.hv_current", 10, -30.0, 0xFE, 0xD4),
+        Field("kia_niro_ev.hv_voltage", 12, 360.0, 0x0E, 0x10),
+        Field("kia_niro_ev.hv_temp_max", 14, 25.0, 25),
+        Field("kia_niro_ev.hv_temp_min", 15, -5.0, 0xFB),
+        Field("kia_niro_ev.cell_max", 23, 4.0, 200),
+        Field("kia_niro_ev.cell_min", 25, 4.0, 200),
+        Field("mazda_mx5_nd2.accelerator", 1, 50.0, 100),
+        Field("mercedes_2130.atf", 11, 90.0, 140),
+        Field("mitsubishi_cvt.primary_speed", 0, 1600.0, 50),
+        Field("mitsubishi_cvt.secondary_speed", 1, 3200.0, 50),
+        Field("mitsubishi_cvt.speed_ratio", 4, 0.5, 50),
+        Field("mitsubishi_cvt.cvt_temp_count", 13, 160.0, 160),
+        Field("mitsubishi_cvt.lockup_current", 0, 300.0, 0x01, 0x2C),
+        Field("mitsubishi_cvt.coolant_temp", 1, 90.0, 130),
+        Field("mitsubishi_abs.wheel_fl", 0, 50.0, 0x13, 0x88),
+        Field("mitsubishi_abs.wheel_fr", 2, 50.0, 0x13, 0x88),
+        Field("mitsubishi_abs.wheel_rl", 4, 50.0, 0x13, 0x88),
+        Field("mitsubishi_abs.wheel_rr", 6, 50.0, 0x13, 0x88),
+        Field("mitsubishi_imiev.hv_soc", 0, 75.0, 160),
+        Field("mitsubishi_imiev.hv_capacity", 27, 45.0, 0x01, 0xC2),
+        Field("mitsubishi_pajero_aisin.atf", 5, 90.0, 140),
+        Field("nissan_leaf_gen1.hv_voltage", 192, 360.0, 0x8C, 0xA0),
+        Field("nissan_leaf_gen1.cell_1_voltage", 0, 4.0, 0x0F, 0xA0),
+        Field("nissan_leaf_gen1.pack_temp_1", 2, 25.0, 25),
+        Field("nissan_leaf_gen1.pack_temp_2", 5, 25.0, 25),
+        Field("nissan_leaf_gen1.pack_temp_4", 11, 25.0, 25),
+        Field("toyota_lc200_57.atf_pan", 0, 90.0, 0x82, 0x00),
+        Field("toyota_lc200_57.atf_converter", 2, 90.0, 0x82, 0x00),
+        Field("toyota_tacoma_4cyl.atf_pan", 0, 90.0, 0x82, 0x00),
+        Field("toyota_tacoma_4cyl.atf_converter", 2, 90.0, 0x82, 0x00),
+        Field("toyota_lc200_diesel.atf_pan", 4, 90.0, 0x82, 0x00),
+        Field("toyota_lc200_diesel.atf_outlet", 6, 90.0, 0x82, 0x00),
+        Field("toyota_ft86_gen1.oil_temp", 28, 90.0, 130),
+        Field("toyota_etnga.hv_voltage", 2, 360.0, 0x5A, 0x00),
+        Field("toyota_etnga.hv_current", 4, -30.0, 0xFE, 0xD4),
+        Field("toyota_prius_gen3.hv_temp_1", 2, 30.0, 0x50, 0x00),
+        Field("toyota_prius_gen3.hv_temp_2", 4, 30.0, 0x50, 0x00),
+        Field("toyota_prius_gen3.hv_temp_3", 6, 30.0, 0x50, 0x00),
+        Field("toyota_prius_gen3.hv_current", 0, 10.0, 0x83, 0xE8),
+        Field("toyota_prius_gen3.hv_soc", 28, 60.0, 153),
+        Field("toyota_prius_gen4.converter_temp_upper", 0, 50.0, 90),
+        Field("toyota_prius_gen4.converter_temp_lower", 1, 50.0, 90),
+    )
+
+    @Test
+    fun fieldsOfLongRecordsSitWhereTheSourcesPutThem() {
+        for (f in positions) {
+            val p = parameter(f.id)
+            val length = maxOf(p.decoder.dataLength, f.at + f.bytes.size)
+            // Every other byte differs from the wanted ones, so a neighbouring position gives another value.
+            val record = ByteArray(length) { 0xEF.toByte() }
+            f.bytes.forEachIndexed { i, v -> record[f.at + i] = v.toByte() }
+            assertEquals(f.expected, assertNotNull(p.decoder.decode(record), f.id), 0.01, f.id)
+            assertTrue(f.expected in p.plausible, f.id)
+        }
+    }
+
+    @Test
+    fun everyLongRecordFieldHasAnIndependentPosition() {
+        val long = shipped.flatMap { it.parameters }.filter { it.decoder.dataLength > it.decoder.byteCount }.map { it.id.removePrefix("mfr.") }
+        assertEquals(emptyList(), long - positions.map { it.id }.toSet(), "add the position from the source to the table above")
+        assertEquals(positions.size, positions.map { it.id }.toSet().size)
+    }
+
+    // --- records that say which fields are real --------------------------------------------
+
+    @Test
+    fun sensorsThatAreNotFittedGiveNoValue() {
+        val egt = (1..4).map { parameter("ford_67_powerstroke.egt_1$it").decoder }
+        assertTrue(egt.all { it.decode(ByteArray(9)) == null }, "all zero record is not -40 °C")
+        for (flags in 0..15) {
+            val record = b(flags, 0x11, 0x94, 0x11, 0x94, 0x11, 0x94, 0x11, 0x94)
+            egt.forEachIndexed { i, d ->
+                val fitted = flags and (1 shl i) != 0
+                assertEquals(fitted, d.isPresent(record))
+                assertEquals(if (fitted) 410.0 else null, d.decode(record))
+            }
+        }
+    }
+
+    /** Identifiers 0xF4xx copy the standard PID xx. Those PIDs start with a byte that names the fitted sensors. */
+    @Test
+    fun copiesOfStandardPidsWithSensorFlagsUseThem() {
+        // PIDs of SAE J1979 known to start with such a byte (from general descriptions, not from the standard's text).
+        val flagged = (0x65..0x87).toSet() - setOf(0x7D, 0x7E, 0x80, 0x84)
+        for (p in shipped.flatMap { it.parameters }.filter { it.record.service == ReadService.DATA_ID && it.record.identifier in 0xF400..0xF4FF }) {
+            if (p.record.identifier and 0xFF in flagged) assertTrue(p.decoder.validByte == 0, "${p.id} ignores the sensor flags")
+        }
+    }
+
+    @Test
+    fun knownBogusReadingsAreOutsideTheRange() {
+        val ft86 = parameter("toyota_ft86_gen1.oil_temp")
+        for (raw in 0..1) assertFalse(ft86.decoder.decode(ByteArray(29).also { it[28] = raw.toByte() })!! in ft86.plausible, "raw $raw")
     }
 
     // --- record fields -------------------------------------------------------------------
@@ -116,6 +241,7 @@ class ManufacturerDefinitionsTest {
         for (bad in listOf(
             ok.copy(dataLength = 0), ok.copy(dataLength = 5000), ok.copy(byteCount = 0), ok.copy(byteCount = 5, dataLength = 9), ok.copy(byteOffset = 3),
             ok.copy(byteOffset = -1), ok.copy(bitShift = 16), ok.copy(bitShift = 10, bitWidth = 7), ok.copy(bitWidth = -1), ok.copy(scale = 0.0), ok.copy(offset = Double.NaN),
+            ok.copy(validByte = 4), ok.copy(validByte = -2), ok.copy(validByte = 3, validBit = 8), ok.copy(validByte = 1),
         )) assertTrue(bad.errors().isNotEmpty(), "$bad")
     }
 
@@ -153,6 +279,11 @@ class ManufacturerDefinitionsTest {
         one("0:2", "1:2", "does not fit")
         one("0:2", "0:2/12:8", "does not fit")
         one("0:2", "0:2/0:0", "bit width")
+        one("0:2", "0:2?2.0", "validity flag in byte 2")
+        one("0:2", "0:2?99999999999.0", "validity flag")
+        one("0:2", "0:2?1.0", "inside the field")
+        one("0:2", "0:1?1.8", "validity bit 8")
+        one("0:2", "0:1?1", "offset:count")
         one("| u |", "| x |", "signedness")
         one("| 1 | 0 |", "| 0 | 0 |", "non-zero scale")
         one("| 1 | 0 |", "| a | 0 |", "not a number")

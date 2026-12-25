@@ -78,6 +78,14 @@ sealed interface DecoderRef {
         val bitShift: Int = 0,
         /** 0 = all bits of the byte field. */
         val bitWidth: Int = 0,
+        /**
+         * Byte of the record whose bit [validBit] says that this field is meaningful, or -1 when
+         * the record has no such flag. Records like PID 0x78 list the fitted sensors in their
+         * first byte and fill the fields of the others with zeros, which would decode to a
+         * plausible looking value.
+         */
+        val validByte: Int = -1,
+        val validBit: Int = 0,
     ) : DecoderRef {
         private val width: Int get() = if (bitWidth == 0) byteCount * 8 - bitShift else bitWidth
 
@@ -87,15 +95,22 @@ sealed interface DecoderRef {
             if (byteCount !in 1..4) add("field of $byteCount bytes, expected 1..4")
             if (byteOffset < 0 || byteOffset + byteCount > dataLength) add("field at $byteOffset+$byteCount does not fit into $dataLength bytes")
             if (bitShift < 0 || bitWidth < 0 || width < 1 || bitShift + width > byteCount * 8) add("bit field $bitShift+$bitWidth does not fit into $byteCount bytes")
+            if (validByte != -1 && validByte !in 0 until dataLength) add("validity flag in byte $validByte outside the record of $dataLength bytes")
+            if (validBit !in 0..7) add("validity bit $validBit outside 0..7")
+            if (validByte in byteOffset until byteOffset + byteCount && bitWidth == 0) add("validity flag lies inside the field itself")
             if (!scale.isFinite() || scale == 0.0 || !offset.isFinite()) add("needs a finite non-zero scale and a finite offset")
         }
 
         /** True when a record of [length] bytes has the length this definition states. */
         fun acceptsLength(length: Int): Boolean = if (exactLength) length == dataLength else length >= dataLength
 
-        /** Null when [record] has the wrong length or the field itself is invalid. */
+        /** False when [record] has the right length and its validity flag says that the field carries no value. */
+        fun isPresent(record: ByteArray): Boolean =
+            validByte !in record.indices || !acceptsLength(record.size) || (record[validByte].toInt() ushr validBit) and 1 == 1
+
+        /** Null when [record] has the wrong length, the field itself is invalid or flagged as not present. */
         fun decode(record: ByteArray): Double? {
-            if (!acceptsLength(record.size) || errors().isNotEmpty()) return null
+            if (!acceptsLength(record.size) || errors().isNotEmpty() || !isPresent(record)) return null
             var raw = 0L
             for (i in 0 until byteCount) {
                 val at = if (littleEndian) byteOffset + byteCount - 1 - i else byteOffset + i
