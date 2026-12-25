@@ -122,6 +122,7 @@ case "$VARIANT" in
     for perm in $perms; do case "$perm" in
       INTERNET|ACCESS_NETWORK_STATE|CHANGE_NETWORK_STATE|ACCESS_FINE_LOCATION|ACCESS_COARSE_LOCATION|FOREGROUND_SERVICE) ;;
       FOREGROUND_SERVICE_CONNECTED_DEVICE|FOREGROUND_SERVICE_LOCATION|POST_NOTIFICATIONS|HIGH_SAMPLING_RATE_SENSORS) ;;
+      BLUETOOTH|BLUETOOTH_ADMIN|BLUETOOTH_CONNECT|BLUETOOTH_SCAN) ;; # rc.7: ELM327 adapter
       WAKE_LOCK|RECEIVE_BOOT_COMPLETED|"$pkg".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION) ;;
       *) fail "release APK requests an unreviewed permission: $perm";; esac; done
     [ "$pkg" = io.github.zawa356.romlogger ] || fail "release APK package must be io.github.zawa356.romlogger (got: $pkg)"

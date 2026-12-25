@@ -49,6 +49,22 @@ class MainActivity : ComponentActivity() {
         refreshPermissions()
     }
 
+    /** rc.7: only from the button in the settings, never at a start or while driving. */
+    private val bluetoothPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        if (result.values.any { !it }) android.widget.Toast.makeText(this, "許可されていません。端末のアプリ設定からも許可できます", android.widget.Toast.LENGTH_LONG).show()
+        graph.vehicle?.refreshAdapters()
+    }
+
+    private fun missingBluetoothPermissions(): List<String> =
+        io.github.zawa356.romlogger.bluetooth.BtPolicy.permissions(android.os.Build.VERSION.SDK_INT, scan = true).filter {
+            androidx.core.content.ContextCompat.checkSelfPermission(this, it) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+
+    private fun requestBluetoothPermission() {
+        val missing = missingBluetoothPermissions()
+        if (missing.isNotEmpty()) bluetoothPermissionLauncher.launch(missing.toTypedArray()) else graph.vehicle?.refreshAdapters()
+    }
+
     /** S6: the owner picks a logger definition XML (SAF); only the vehicle feature reads it. */
     private val definitionPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val vehicle = graph.vehicle
@@ -79,7 +95,7 @@ class MainActivity : ComponentActivity() {
         val firstPreset = if (settingsFlow.value.activeDisplayPresetId != SelectedItems.ID) graph.displayReceiver.displayed()
             else io.github.zawa356.romlogger.core.config.display.DisplayPreset(1, SelectedItems.ID, 1, SelectedItems.NAME, emptyList())
         val definitionShown = (graph.vehicle?.ui ?: MutableStateFlow<io.github.zawa356.romlogger.vehicle.VehicleUi?>(null))
-            .map { it?.definition?.fingerprintShort }.distinctUntilChanged()
+            .map { it?.let { v -> Triple(v.definition?.fingerprintShort, v.mode.obd, v.obd.makerSetId) } }.distinctUntilChanged()
         val measuredShown = graph.session.snapshot.map { it.loggerState to it.profileRevisionId }.distinctUntilChanged()
         val presetFlow = combine(settingsFlow, definitionShown, measuredShown) { _, _, _ -> graph.meterPreset() }
             // S12: a received preset (remote.<id>) comes from the local store; unknown IDs show Standard.
@@ -249,6 +265,14 @@ class MainActivity : ComponentActivity() {
                         onCheckAdapter = { vehicleAction("checkAdapter") { v.checkAdapter() } },
                         onAcknowledgeSafety = { vehicleAction("setSafetyAcknowledged") { v.setSafetyAcknowledged(true) } },
                         onSetSourceMode = { m -> vehicleAction("setSourceMode") { v.setSourceMode(m) } },
+                        onRequestBluetoothPermission = ::requestBluetoothPermission,
+                        onScanBluetooth = {
+                            if (missingBluetoothPermissions().isNotEmpty()) requestBluetoothPermission()
+                            else vehicleAction("scanBluetooth") { v.scanBluetooth() }
+                        },
+                        onSelectBluetoothDevice = { key -> vehicleAction("selectBluetoothDevice") { v.selectBluetoothDevice(key) } },
+                        onSetBluetoothLink = { l -> vehicleAction("setBluetoothLink") { v.setBluetoothLink(l) } },
+                        onSetMakerSet = { id -> vehicleAction("setMakerSet") { v.setMakerSet(id) } },
                         onSetFastReads = { on -> vehicleAction("setFastReads") { v.setFastReads(on) } },
                         expectedHzOf = { ids -> runCatching { v.expectedHz(ids) }.getOrNull() },
                         onSetDebugMode = { on -> vehicleAction("setDebugMode") { v.setDebugMode(on) } },
@@ -298,6 +322,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshPermissions()
+        graph.vehicle?.refreshAdapters()
     }
 
     private fun refreshPermissions() {

@@ -11,6 +11,7 @@
 #      If S4-A1 wires the real path behind its gate, list those files (paths relative to
 #      app/src/main/kotlin, space separated) in ALLOW_ADAPTER_PATH_FILES; check 4 must then
 #      find the gate constant fixed to false.
+#      The same for the OBD paths of rc.7: only src/product may create an adapter-backed ObdSession.
 #   2. OpenPortProbe is launched only from the debug source set (release has no entry point).
 #   3. Real sensor mode stays debug-only (deviceSensorModeAllowed = BuildConfig.DEBUG).
 #   4. Gate constants (REQUIRED_GATE_CONSTANTS), each individually: present once and `false`;
@@ -25,6 +26,8 @@ fails=()
 hits=$(grep -rlE '\b(SsmEcuSource|OpenPortSession|AllowlistedSsmTransport)\s*\(' "$app" | grep -v '/usb/OpenPortProbe.kt$' || true)
 for f in ${ALLOW_ADAPTER_PATH_FILES:-}; do hits=$(echo "$hits" | grep -vF "$app/$f" || true); done
 [ -z "$hits" ] || fails+=("product app constructs an adapter-backed ECU source: $(echo "$hits" | sed "s|$root/||" | tr '\n' ' ')")
+obd=$(grep -rlE '\bObdProduct\b' "$app" | xargs -r grep -lE '\bObdProduct\s*\.|import .*ObdProduct\b' || true)
+[ -z "$obd" ] || fails+=("app/src/main uses ObdProduct (belongs in src/product): $(echo "$obd" | sed "s|$root/||" | tr '\n' ' ')")
 
 # 2
 probe_users=$(grep -rl 'OpenPortProbe\b' "$root/app/src" | grep -v '/usb/OpenPortProbe.kt$' | grep -v '/src/debug/' | grep -v '/src/test/' || true)

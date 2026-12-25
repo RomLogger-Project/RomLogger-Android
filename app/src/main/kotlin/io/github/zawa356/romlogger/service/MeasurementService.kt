@@ -178,7 +178,11 @@ class MeasurementService : Service() {
         scope.launch(Dispatchers.Main) {
             when {
                 requested && !waiting -> Unit // the receiver looks again
-                requested -> { if (graph.usbReady()) graph.usbAutoStart.onRemoteStart(); startMeasurement(restarted = false, requested = true) }
+                requested -> {
+                    if (!graph.usesUsbAdapter()) graph.usbAutoStart.onManualStart() // Bluetooth: no detach ends it
+                    else if (graph.usbReady()) graph.usbAutoStart.onRemoteStart()
+                    startMeasurement(restarted = false, requested = true)
+                }
                 waiting -> startMeasurement(restarted = false)
                 // It ended in the meantime.
                 else -> runCatching { ContextCompat.startForegroundService(applicationContext, startIntent(applicationContext)) }
