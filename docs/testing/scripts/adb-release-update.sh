@@ -161,8 +161,10 @@ update_to() {
   launch 40 || abort "launch_$v" "meter not shown after update"
   screenshot "$v-meter"
   open_settings
+  open_page "送信と登録"
   slow_find exact "登録済み: SyntheticCar" >/dev/null && r=shown || r=missing
   check "registration_kept_$v" shown $r "registration shown after update"
+  open_page "車両"
   slow_find regex "^▶ 項目の対応状況（読取可能 [1-9]" >/dev/null && r=active || r=missing
   check "definition_active_$v" active $r "definition active in $v"
   screenshot "$v-settings"
