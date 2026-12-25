@@ -22,10 +22,11 @@ import java.util.concurrent.CopyOnWriteArrayList
 /**
  * Candidate [J2534Backend] for CAN / ISO15765 over an [OpenPortCanWire] (Issue #50, J2-B).
  *
- * **Research candidate — it has never talked to an adapter.** In this sprint it can only be
- * built on a [FakeOpenPortCanAdapter] ([overFake]); the constructor that takes a wire is
- * private, there is no USB implementation of the wire, and nothing here refers to the
- * product's `OpenPortSession`.
+ * **Research candidate — it has never talked to an adapter.** It is built on a
+ * [FakeOpenPortCanAdapter] ([overFake]) or on the byte-level [OpenPortUsbCanWire] ([overUsb]),
+ * which opens channels only while no vehicle is connected and brings its own write guard. The
+ * constructor that takes any wire is private, and nothing here refers to the product's
+ * `OpenPortSession`.
  *
  * Modelled choice: **segmentation is done by the adapter**, not by the host. That is what
  * the public sources say about OpenPort 2.0 (see `docs/research/j2534-compat/openport-can.md`
@@ -47,6 +48,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 class OpenPortCanBackendCandidate private constructor(
     private val wire: OpenPortCanWire,
     private val options: Options,
+    override val name: String,
 ) : J2534Backend, TransmitPolicyProvider {
 
     data class Options(
@@ -57,8 +59,6 @@ class OpenPortCanBackendCandidate private constructor(
         /** An unfinished multi-part message older than this is dropped. */
         val partialMessageTimeoutMs: Long = 2_000L,
     )
-
-    override val name: String = "openport-can-candidate(fake wire only)"
 
     private val policy: TransmitPolicy = Obd2ReadOnlyPolicy()
     private val channels = CopyOnWriteArrayList<WireChannel>()
@@ -289,10 +289,16 @@ class OpenPortCanBackendCandidate private constructor(
         private const val MAX_ISOTP_PAYLOAD = 4095
         private const val MAX_DRAIN_RECORDS = 4096
 
-        /** The only way to build the candidate in this sprint: on the synthetic adapter. */
+        /** On the synthetic adapter. */
         @JvmStatic
         @JvmOverloads
         fun overFake(fake: FakeOpenPortCanAdapter, options: Options = Options()): OpenPortCanBackendCandidate =
-            OpenPortCanBackendCandidate(fake, options)
+            OpenPortCanBackendCandidate(fake, options, "openport-can-candidate(fake wire)")
+
+        /** On the USB byte form (unconfirmed on hardware). Sending also needs the wire's own mode to allow it. */
+        @JvmStatic
+        @JvmOverloads
+        fun overUsb(wire: OpenPortUsbCanWire, options: Options = Options()): OpenPortCanBackendCandidate =
+            OpenPortCanBackendCandidate(wire, options, "openport-can-candidate(usb, unconfirmed)")
     }
 }

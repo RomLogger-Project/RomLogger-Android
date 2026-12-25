@@ -33,19 +33,20 @@ private fun bytes(vararg v: Int) = ByteArray(v.size) { v[it].toByte() }
 /**
  * Contract of the fake-adapter path (SYNTHETIC only, no hardware):
  * PassThruDevice → OpenPortCanBackendCandidate → OpenPortCanWire → FakeOpenPortCanAdapter
- * → VirtualCanBus → VirtualObd2Ecu.
+ * → VirtualCanBus → VirtualObd2Ecu. The subclasses at the end of the file run every case over
+ * the semantic fake and over the USB byte form ([OpenPortUsbCanWire] ⇄ [FakeOpenPortCanUsb]).
  *
  * The pre-existing virtual path (PassThruDevice → VirtualCanBackend) keeps its own tests
  * (`Iso15765ObdEndToEndTest`, `VirtualCanBackendTest`); nothing here replaces them.
  */
-class OpenPortCanContractTest {
+abstract class OpenPortCanContract(private val backendOver: (FakeOpenPortCanAdapter) -> OpenPortCanBackendCandidate) {
     private val bus = VirtualCanBus()
     private val ecu = VirtualObd2Ecu(bus)
     private val extraEcus = mutableListOf<VirtualObd2Ecu>()
 
     // Small parts force multi-part reassembly on the host; short N_Cr keeps fault tests fast.
-    private val fake = FakeOpenPortCanAdapter(bus, options = FakeOpenPortCanAdapter.Options(partDataBytes = 6, nCrMicros = 150_000L))
-    private val dev = PassThruDevice(BackendFactory { OpenPortCanBackendCandidate.overFake(fake) }, SystemClock)
+    private val fake = FakeOpenPortCanAdapter(bus, options = FakeOpenPortCanAdapter.Options(partDataBytes = 6, nCrMicros = 150_000L, batteryMillivolts = 130))
+    private val dev = PassThruDevice(BackendFactory { backendOver(fake) }, SystemClock)
     private var deviceId = 0
 
     @After
@@ -312,3 +313,18 @@ class OpenPortCanContractTest {
         assertEquals(S.ERR_INVALID_PROTOCOL_ID, dev.passThruConnect(d, J2534Protocol.ISO9141, 0, 10_400, unsupportedProtocol))
     }
 }
+
+/** Semantic boundary only (no bytes). */
+class OpenPortCanContractTest : OpenPortCanContract({ OpenPortCanBackendCandidate.overFake(it) })
+
+private fun usb(fake: FakeOpenPortCanUsb, dialect: OpenPortCanDialect = OpenPortCanDialect.NUMBERED) =
+    OpenPortCanBackendCandidate.overUsb(OpenPortUsbCanWire(fake, SystemClock, OpenPortUsbCanWire.Mode.READ_ONLY_REQUESTS, dialect = dialect))
+
+/** Bytes, firmware 1.17 style: the command number comes back. */
+class OpenPortCanUsbNumberedContractTest : OpenPortCanContract({ usb(FakeOpenPortCanUsb(it)) })
+
+/** Bytes, firmware 1.15 style: numbered commands, replies without a number; 3-byte packets. */
+class OpenPortCanUsbUnnumberedReplyContractTest : OpenPortCanContract({ usb(FakeOpenPortCanUsb(it, numbersReplies = false, packetSize = 3)) })
+
+/** Bytes, the form without numbers and budget. */
+class OpenPortCanUsbPlainDialectContractTest : OpenPortCanContract({ usb(FakeOpenPortCanUsb(it), OpenPortCanDialect.PLAIN) })

@@ -7,10 +7,7 @@ import io.github.zawa356.romlogger.j2534.api.J2534Exception
  * (Issue #50, sprint 2, task J2-B). Research only.
  *
  * The interface is deliberately *semantic*: it names what the host asks of the adapter and
- * what the adapter reports, not the bytes on USB. The adapter's line/record encoding is not
- * part of this sprint (see `docs/research/j2534-compat/openport-can.md` §6: the command set
- * is described by public sources but details differ between them, so no codec is
- * implemented).
+ * what the adapter reports, not the bytes on USB. The byte form lives in [OpenPortUsbCanWire].
  *
  * Modelled split of responsibilities (public sources agree on these; none of it has been
  * observed on our own adapter — everything here is UNCONFIRMED for real hardware):
@@ -22,8 +19,8 @@ import io.github.zawa356.romlogger.j2534.api.J2534Exception
  *   indication, a start indication for segmented messages and the data in one or more
  *   parts that the host concatenates.
  *
- * The only implementation in this sprint is [FakeOpenPortCanAdapter]. No implementation
- * against real USB exists, and none may be added without a separate owner approval.
+ * Implementations: [FakeOpenPortCanAdapter] (synthetic) and [OpenPortUsbCanWire] (USB byte form,
+ * adapter only; it refuses to open a channel while a vehicle seems connected).
  *
  * Every method throws [J2534Exception] carrying the J2534 status the adapter (or the
  * transport) reported, e.g. ERR_DEVICE_NOT_CONNECTED once the adapter is gone.
