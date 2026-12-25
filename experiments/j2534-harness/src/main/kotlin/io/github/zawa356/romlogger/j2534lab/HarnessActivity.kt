@@ -24,6 +24,7 @@ import io.github.zawa356.romlogger.j2534lab.usb.toDescriptor
  *   adb shell am start -n io.github.zawa356.romlogger.j2534lab/.HarnessActivity --es mode synthetic
  *   ... --es mode enumerate     UsbManager.deviceList only (no permission request, no open)
  *   ... --es mode adapter       only if this app already has USB permission; no WriteMsgs
+ *   ... --es mode can-adapter   same condition; CAN channels on an adapter without a vehicle, no transmit
  *   ... --es mode grant         asks the USB permission dialog (owner present only)
  *
  * Every result is one JSON object per line on logcat tag J2534LAB and on screen; the last
@@ -83,9 +84,10 @@ class HarnessActivity : Activity() {
                     MODE_SYNTHETIC -> runSynthetic()
                     MODE_ENUMERATE -> runEnumerate()
                     MODE_ADAPTER -> runAdapter()
+                    MODE_CAN_ADAPTER -> runCanAdapter()
                     MODE_GRANT -> runOnUiThread { requestGrant() }
                     else -> emit(Json.obj("type" to "summary", "mode" to mode, "result" to "UNKNOWN_MODE",
-                        "modes" to listOf(MODE_SYNTHETIC, MODE_ENUMERATE, MODE_ADAPTER, MODE_GRANT)))
+                        "modes" to listOf(MODE_SYNTHETIC, MODE_ENUMERATE, MODE_ADAPTER, MODE_CAN_ADAPTER, MODE_GRANT)))
                 }
             } catch (e: Throwable) {
                 emit(Json.obj("type" to "summary", "mode" to mode, "result" to "CRASH", "error" to "${e.javaClass.name}: ${e.message}"))
@@ -126,6 +128,19 @@ class HarnessActivity : Activity() {
         emit(probe.run().toJson())
     }
 
+    private fun runCanAdapter() {
+        val m = usbManager()
+        val device = m?.let(::findOpenPort)
+        if (m == null || device == null) {
+            emit(Json.obj("type" to "summary", "mode" to MODE_CAN_ADAPTER, "result" to "NO_DEVICE"))
+            return
+        }
+        // Same permission rule as runAdapter: checked, never requested.
+        val probe = CanAdapterProbe(m.hasPermission(device), UsbBulkIoFactory { HarnessUsbBulkIo.open(m, device) }, SystemClock)
+        val r = probe.run { emit(it.toJson()) }
+        emit(r.summaryJson())
+    }
+
     private fun requestGrant() {
         val m = usbManager()
         val device = m?.let(::findOpenPort)
@@ -161,6 +176,7 @@ class HarnessActivity : Activity() {
         const val MODE_SYNTHETIC = "synthetic"
         const val MODE_ENUMERATE = "enumerate"
         const val MODE_ADAPTER = "adapter"
+        const val MODE_CAN_ADAPTER = CanAdapterProbe.MODE
         const val MODE_GRANT = "grant"
         private const val ACTION_PERMISSION = "io.github.zawa356.romlogger.j2534lab.USB_PERMISSION"
     }
