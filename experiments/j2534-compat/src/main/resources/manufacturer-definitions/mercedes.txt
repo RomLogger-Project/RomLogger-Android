@@ -1,0 +1,9 @@
+source | mbworld_872937 | https://mbworld.org/forums/coupe-roadster/872937-pid-transmission-oil-temp.html | forum post, single facts only
+source | mbworld_814692 | https://mbworld.org/forums/r-class-w251/814692-transmission-temperature-using-torque-pro.html | forum post, single facts only
+source | mbworld_798801 | https://mbworld.org/forums/c63-amg-w204/798801-transmission-temperature.html | forum post, single facts only
+
+set | mercedes_2130 | Mercedes-Benz
+scope | W204 C-Class and a CLS63 AMG with 7-speed automatic; does not work on W251 R-Class and 2016 AMG GT S
+note | Reports contradict each other: two posters read plausible values, two others a constant -51 °C, which is outside the plausible range here and therefore shown as missing.
+ecu | transmission | 7E1 | 7E9 | 1 | request id from mbworld_872937 and mbworld_814692
+param | atf | transmission | 21 | 30 | 12+ | 11:1 | u | 1 | -50 | °C | -40..180 | PUBLISHED_UNVERIFIED | mbworld_872937,mbworld_814692,mbworld_798801 | Automatic transmission fluid temperature | Record length not published

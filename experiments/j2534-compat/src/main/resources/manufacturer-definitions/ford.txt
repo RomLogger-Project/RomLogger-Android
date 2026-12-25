@@ -1,0 +1,39 @@
+# The 7.3 l Power Stroke lists (1999-2003) use SAE J1850 (header C410F1), not CAN, and are not usable here.
+source | obdlink_atf | https://support.obdlink.com/support/solutions/articles/43000708843 | vendor support article, single facts only
+source | ford_67 | https://www.ford-trucks.com/forums/1322804-torque-pro-ford-6-7l-extended-pids.html?nojs=1 | forum post, single facts only
+source | ford_60 | https://www.ford-trucks.com/forums/1692085-torque-pro-custom-pids.html | forum post, single facts only
+source | ford_73_p7 | https://www.ford-trucks.com/forums/1322163-updated-torque-pids-7.html | forum post, single facts only
+source | taurus_2175 | https://ecoboostownerforums.com/topic/2175-torque-pids-for-taurus | forum post, single facts only
+source | f150_20273 | https://www.f150gen14.com/forum/threads/pid-experimenting.20273/post-391198 | forum post, single facts only
+
+set | ford_escape_2013 | Ford
+scope | Escape 2013 (the example vehicle of the source; it offers the entry for Ford in general)
+ecu | engine | 7E0 | 7E8 | 1 | the source selects 'ECM'
+param | atf | engine | 22 | 1E1C | 2 | 0:2 | s | 0.0625 | 0 | °C | -40..200 | PUBLISHED_UNVERIFIED | obdlink_atf,taurus_2175 | Automatic transmission fluid temperature | Posted in Fahrenheit as (raw*9/8+320)/10, which is raw/16 in Celsius
+
+set | ford_67_powerstroke | Ford
+scope | 6.7 l Power Stroke diesel, 2013
+ecu | engine | 7E0 | 7E8 | 1 | request id from ford_67
+param | oil_temp | engine | 22 | F45C | 1 | 0:1 | u | 1 | -40 | °C | -40..200 | PUBLISHED_UNVERIFIED | ford_67 | Engine oil temperature | 0xF4xx mirrors the standard PID 0x5C
+param | egt_11 | engine | 22 | F478 | 9+ | 1:2 | u | 0.1 | -40 | °C | -40..1100 | PUBLISHED_UNVERIFIED | ford_67 | Exhaust gas temperature 1 (after turbo) | 0xF4xx mirrors the standard PID 0x78
+param | egt_12 | engine | 22 | F478 | 9+ | 3:2 | u | 0.1 | -40 | °C | -40..1100 | PUBLISHED_UNVERIFIED | ford_67 | Exhaust gas temperature 2 (after SCR, before DPF) | as egt_11
+param | egt_13 | engine | 22 | F478 | 9+ | 5:2 | u | 0.1 | -40 | °C | -40..1100 | PUBLISHED_UNVERIFIED | ford_67 | Exhaust gas temperature 3 (before DPF) | as egt_11
+param | egt_14 | engine | 22 | F478 | 9+ | 7:2 | u | 0.1 | -40 | °C | -40..1100 | PUBLISHED_UNVERIFIED | ford_67 | Exhaust gas temperature 4 (after DPF) | as egt_11
+
+set | ford_60_powerstroke | Ford
+scope | 6.0 l Power Stroke diesel (2003-2007)
+ecu | engine | 7E0 | 7E8 | 1 | request id from another entry of ford_60
+param | oil_temp | engine | 22 | 1310 | 2 | 0:2 | u | 0.01 | -40 | °C | -40..200 | PREDICTED | ford_60,ford_73_p7 | Engine oil temperature | The identifier is published for this engine; the formula is published for the 7.3 l engine and assumed to be the same
+
+set | ford_35_ecoboost_2011 | Ford
+scope | Taurus 2011 with 3.5 l EcoBoost
+note | The source does not name request ids. Its knock entry (03EC) is left out: the poster says the formula is wrong.
+ecu | engine | 7E0 | 7E8 | 1 | not stated by the source
+param | iat2 | engine | 22 | 03CA | 1 | 0:1 | u | 1 | -40 | °C | -40..200 | PREDICTED | taurus_2175 | Intake air temperature 2 | Identifier and formula published; request id 7E0 assumed
+param | wastegate | engine | 22 | 0462 | 1 | 0:1 | u | 0.78125 | 0 | % | 0..100 | PREDICTED | taurus_2175 | Wastegate duty | Identifier and formula published; request id 7E0 assumed
+param | fuel_rail_desired | engine | 22 | 03DC | 2 | 0:2 | u | 10 | 0 | kPa | 0..30000 | PREDICTED | taurus_2175 | Fuel rail pressure, desired | Identifier and formula published (as psi); request id 7E0 assumed
+
+set | ford_f150_2021 | Ford
+scope | F-150 2021 with 2.7 l EcoBoost; also reported on a 2022 3.5 l PowerBoost
+ecu | engine | 7E0 | 7E8 | 1 | not stated by the source
+param | oil_pressure | engine | 22 | 0415 | 2 | 0:2 | u | 1 | 0 | kPa | 0..1200 | PREDICTED | f150_20273 | Engine oil pressure | Identifier and unit published and compared with FORScan by the poster; request id 7E0 assumed

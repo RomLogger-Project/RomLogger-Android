@@ -1,0 +1,34 @@
+# Tyre pressure (22 C00B) is left out: the sources disagree about the wheel order.
+source | gdincu_cn7 | https://github.com/gdincu/HyundaiElantraCN7-OBD2-PIDs (44af1a5) | CC BY 4.0, single facts restated
+source | ncars_8469 | https://n-cars.net/forums/threads/i-finally-found-the-oil-temperature-pid.8469/page-2 | forum post, single facts only
+source | stinger_255440 | https://mail.stingerforum.org/goto/post?id=255440 | forum post, single facts only
+source | ovms_niro | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_kianiroev | MIT
+
+set | hyundai_e001_turbo | Hyundai/Kia
+scope | i30 N (before the 2021 facelift; one report for 2021), Veloster N 2022, Kia Stinger thread
+ecu | engine | 7E0 | 7E8 | 1 | request id from stinger_255440
+param | oil_temp | engine | 22 | E001 | 35+ | 34:1 | u | 0.75 | -48 | °C | -47..200 | PUBLISHED_UNVERIFIED | ncars_8469,stinger_255440,gdincu_cn7 | Engine oil temperature | An owner's regression against the dashboard gave raw*0.7435-49.2; the dashboard reads higher above about 100 °C
+
+set | hyundai_cn7_16mpi | Hyundai/Kia
+scope | Elantra / Avante CN7 2023, 1.6 MPI Smartstream
+ecu | engine | 7E0 | 7E8 | 1 | request id from gdincu_cn7
+param | oil_temp | engine | 22 | E001 | 35+ | 34:1 | u | 0.75 | -48 | °C | -47..200 | PUBLISHED_UNVERIFIED | gdincu_cn7,stinger_255440 | Engine oil temperature |
+param | coolant_temp | engine | 22 | E001 | 35+ | 25:1 | u | 0.75 | -48 | °C | -47..150 | PUBLISHED_UNVERIFIED | gdincu_cn7 | Engine coolant temperature |
+param | map | engine | 22 | E001 | 35+ | 16:2le | u | 0.00390625 | 0 | kPa | 5..256 | PUBLISHED_UNVERIFIED | gdincu_cn7 | Intake manifold pressure, absolute | Low byte first
+param | rpm | engine | 22 | E001 | 35+ | 7:2le | u | 0.25 | 0 | rpm | 0..9000 | PUBLISHED_UNVERIFIED | gdincu_cn7 | Engine speed | Low byte first. Compare with the standard PID 0x0C to check the byte positions of this record.
+param | knock_retard_1 | engine | 22 | E00A | 16+ | 12:1 | s | 0.2 | 0 | deg | -25..25 | PUBLISHED_UNVERIFIED | gdincu_cn7 | Knock control retard, cylinder 1 |
+param | knock_retard_2 | engine | 22 | E00A | 16+ | 13:1 | s | 0.2 | 0 | deg | -25..25 | PUBLISHED_UNVERIFIED | gdincu_cn7 | Knock control retard, cylinder 2 |
+param | knock_retard_3 | engine | 22 | E00A | 16+ | 14:1 | s | 0.2 | 0 | deg | -25..25 | PUBLISHED_UNVERIFIED | gdincu_cn7 | Knock control retard, cylinder 3 |
+param | knock_retard_4 | engine | 22 | E00A | 16+ | 15:1 | s | 0.2 | 0 | deg | -25..25 | PUBLISHED_UNVERIFIED | gdincu_cn7 | Knock control retard, cylinder 4 |
+
+set | kia_niro_ev | Hyundai/Kia
+scope | Kia e-Niro / Niro EV; the module of the source also serves the Hyundai Kona Electric generation
+note | Byte positions converted from the frame based decoding of the source: consecutive frame n, byte b = record byte 3+7*(n-1)+b.
+ecu | battery | 7E4 | 7EC | 1 | ids from ovms_niro
+param | hv_soc | battery | 22 | 0101 | 26+ | 4:1 | u | 0.5 | 0 | % | 0..100 | PUBLISHED_UNVERIFIED | ovms_niro,gdincu_cn7 | High voltage battery state of charge (battery unit) | Same byte in gdincu_cn7
+param | hv_current | battery | 22 | 0101 | 26+ | 10:2 | s | 0.1 | 0 | A | -500..500 | PUBLISHED_UNVERIFIED | ovms_niro | High voltage battery current |
+param | hv_voltage | battery | 22 | 0101 | 26+ | 12:2 | u | 0.1 | 0 | V | 100..500 | PUBLISHED_UNVERIFIED | ovms_niro | High voltage battery voltage |
+param | hv_temp_max | battery | 22 | 0101 | 26+ | 14:1 | s | 1 | 0 | °C | -40..80 | PUBLISHED_UNVERIFIED | ovms_niro | High voltage battery temperature, highest |
+param | hv_temp_min | battery | 22 | 0101 | 26+ | 15:1 | s | 1 | 0 | °C | -40..80 | PUBLISHED_UNVERIFIED | ovms_niro,gdincu_cn7 | High voltage battery temperature, lowest | Same byte in gdincu_cn7
+param | cell_max | battery | 22 | 0101 | 26+ | 23:1 | u | 0.02 | 0 | V | 2..5 | PUBLISHED_UNVERIFIED | ovms_niro | Highest cell voltage |
+param | cell_min | battery | 22 | 0101 | 26+ | 25:1 | u | 0.02 | 0 | V | 2..5 | PUBLISHED_UNVERIFIED | ovms_niro | Lowest cell voltage |

@@ -46,11 +46,11 @@
 2. `VehicleDefinition` を作る。架空の例は試験 `VehicleDefinitionContractTest` を参照。
 3. `VehicleDefinitions.validate(def)` が空リストを返すこと（§4 の契約）。
 4. メーカー固有項目は **既定で送信不可**（`VehicleDefinitions.sendRefusal` が拒否）。送れるようにするには §5 の安全審査を通し、審査記録への参照を付けた `ReviewedAllowlist` に ID を載せる。allowlist は定義データとは別に管理し、定義の追加と同じ変更で黙って足さない。
-5. そのプロトコルの送信方針（`TransmitPolicy`）が当該要求を通すことも別途必要。**現在、標準 OBD の方針はモード 0x21/0x22 などを通さない**ので、メーカー固有の読み取りサービスを使うには専用の読み取り専用方針の設計・審査・試験が要る（未実装）。
+5. そのプロトコルの送信方針（`TransmitPolicy`）が当該要求を通すことも別途必要。**現在、標準 OBD の方針はモード 0x21/0x22 などを通さない**ので、メーカー固有の読み取りサービスを使うには専用の読み取り専用方針が要る。CAN 上の 0x21/0x22 には `maker/ManufacturerReadOnlyPolicy` を使う（既定で無効、合成PASS・実車 NOT RUN）。定義ファイルの形式と手順は [manufacturer-data.md](manufacturer-data.md)。
 6. まず仮想ECUで試験する。架空車両は `vehicle/synthetic/SyntheticVehicles.kt` に倣い、名前に「Fictional」「synthetic」を入れ、実車の仕様ではないと明記する。実車名を付けた fixture は作らない。
 7. 実車で確かめるまで、文書上の状態は「合成PASS／実車 NOT RUN」。
 
-`DecoderRef.Linear` で表せない換算（ビット抽出、表引き、複数項目の合成）は今は未対応。必要になったら `DecoderRef` に種類を足し、契約試験を足す（汎用の式エンジンやスクリプト実行は入れない）。
+`DecoderRef.Linear` で表せないもののうち、長い応答の一部・ビット抽出・下位バイト先は `DecoderRef.RecordSlice` で表す。表引きと複数項目の合成は未対応。必要になったら `DecoderRef` に種類を足し、契約試験を足す（汎用の式エンジンやスクリプト実行は入れない）。
 
 ## 3. 新しい計測ソース（プロトコル）を追加する
 

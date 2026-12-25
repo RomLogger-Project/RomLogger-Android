@@ -1,0 +1,17 @@
+source | k9k_pids | https://github.com/MeganeClubUkraine/k9k_pids (cbefbdb) | MIT
+source | ovms_zoe | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_renaultzoe | MIT
+
+set | renault_k9k | Renault/Dacia
+scope | 1.5 dCi (K9K 636 / 836 / 837): Megane 3, Dacia Lodgy
+ecu | engine | 7E0 | 7E8 | 1 | request id from k9k_pids
+param | boost | engine | 22 | 2401 | 2 | 0:2 | u | 0.1 | 0 | kPa | 50..400 | PUBLISHED_UNVERIFIED | k9k_pids | Boost pressure, absolute |
+param | coolant_temp | engine | 22 | 2001 | 2 | 0:2 | u | 0.1 | -273 | °C | -40..150 | PUBLISHED_UNVERIFIED | k9k_pids | Engine coolant temperature |
+param | turbine_inlet_temp | engine | 22 | 2439 | 2 | 0:2 | u | 0.1 | -273 | °C | -40..1100 | PUBLISHED_UNVERIFIED | k9k_pids | Exhaust temperature before turbine |
+param | rail_pressure | engine | 22 | 2801 | 2 | 0:2 | u | 1 | 0 | bar | 0..2000 | PUBLISHED_UNVERIFIED | k9k_pids | Fuel rail pressure |
+
+set | renault_zoe_ph1 | Renault/Dacia
+scope | Zoe phase 1 (2012-2019); the source also uses it for the Kangoo Z.E.
+ecu | vehicle_control | 7E4 | 7EC | 1 | ids from ovms_zoe
+param | hv_voltage | vehicle_control | 22 | 3203 | 2 | 0:2 | u | 0.5 | 0 | V | 100..500 | PUBLISHED_UNVERIFIED | ovms_zoe | High voltage battery voltage |
+param | hv_current | vehicle_control | 22 | 3204 | 2 | 0:2 | u | 0.25 | -8192 | A | -500..500 | PUBLISHED_UNVERIFIED | ovms_zoe | High voltage battery current | Sign convention as delivered by the ECU, not checked
+param | inverter_temp | vehicle_control | 22 | 33F6 | 1 | 0:1 | u | 1 | -40 | °C | -39..150 | PUBLISHED_UNVERIFIED | ovms_zoe | Inverter temperature | Raw 0 means no value according to the source

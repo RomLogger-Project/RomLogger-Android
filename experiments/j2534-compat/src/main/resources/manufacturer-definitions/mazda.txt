@@ -1,0 +1,13 @@
+source | mazdas247_5961484 | https://mazdas247.com/forum/goto/post?id=5961484 | forum post, single facts only
+source | obdlink_atf | https://support.obdlink.com/support/solutions/articles/43000708843 | vendor support article, single facts only
+source | racechrono_2094 | https://racechrono.com/forum/discussion/2094/setting-up-data-channels-for-nd2-miata | forum post, single facts only
+
+set | mazda_skyactiv_at | Mazda
+scope | Cars with automatic transmission: Mazda3 2014 and 2022, CX-5 2016.5, CX-9 2011-2014
+ecu | transmission | 7E1 | 7E9 | 1 | request id from mazdas247_5961484
+param | atf | transmission | 22 | 1E1C | 2 | 0:2 | s | 0.0625 | 0 | °C | -40..200 | PUBLISHED_UNVERIFIED | mazdas247_5961484,obdlink_atf | Automatic transmission fluid temperature | Two sources give raw/16, two round it to raw*0.063. A fourth post dividing by 80 is an arithmetic slip (it would read 20 °C at operating temperature).
+
+set | mazda_mx5_nd2 | Mazda
+scope | MX-5 ND2 (2019 on)
+ecu | engine | 7E0 | 7E8 | 1 | the source uses the application default
+param | accelerator | engine | 22 | 032B | 2 | 1:1 | u | 0.5 | 0 | % | 0..100 | PREDICTED | racechrono_2094 | Accelerator pedal position | Byte and scale published; request id 7E0 assumed because the source uses the default address

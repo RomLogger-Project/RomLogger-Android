@@ -1,0 +1,7 @@
+source | ramforum_151001 | https://www.ramforum.com/threads/transmission-temperature-pid.151001/ | forum post, single facts only
+source | opendbc | https://github.com/commaai/opendbc (b60b030) | MIT, control unit addresses only
+
+set | ram_68rfe | Chrysler/Dodge/Jeep/Ram
+scope | Ram 2016 with 6.7 l Cummins and 68RFE automatic; did not work for the owner of a 2012 truck
+ecu | transmission | 7E1 | 7E9 | 1 | not stated by the source
+param | atf | transmission | 22 | B010 | 2 | 0:2 | u | 0.008680555555555556 | -17.77777777777778 | °C | -17..200 | PREDICTED | ramforum_151001,opendbc | Automatic transmission fluid temperature | Identifier and formula published (raw/64 °F); the source sends to all units, 7E1 is assumed because it is the usual transmission address

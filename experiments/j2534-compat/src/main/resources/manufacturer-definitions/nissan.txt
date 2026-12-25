@@ -1,0 +1,11 @@
+# Combustion engine cars: no source with identifier and formula was found (see the document).
+source | ovms_leaf | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_nissanleaf | MIT
+
+set | nissan_leaf_gen1 | Nissan
+scope | Leaf ZE0 / AZE0 (2010-2017) and e-NV200; later cars answer with other record lengths
+ecu | battery | 79B | 7BB | 1 | ids from ovms_leaf
+param | hv_voltage | battery | 21 | 02 | 196 | 192:2 | u | 0.01 | 0 | V | 200..450 | PUBLISHED_UNVERIFIED | ovms_leaf | High voltage battery voltage |
+param | cell_1_voltage | battery | 21 | 02 | 196 | 0:2 | u | 0.001 | 0 | V | 2..5 | PUBLISHED_UNVERIFIED | ovms_leaf | Cell pair 1 voltage |
+param | pack_temp_1 | battery | 21 | 04 | 14 | 2:1 | s | 1 | 0 | °C | -40..80 | PUBLISHED_UNVERIFIED | ovms_leaf | Battery temperature, sensor 1 | Signedness assumed
+param | pack_temp_2 | battery | 21 | 04 | 14 | 5:1 | s | 1 | 0 | °C | -40..80 | PUBLISHED_UNVERIFIED | ovms_leaf | Battery temperature, sensor 2 | Signedness assumed
+param | pack_temp_4 | battery | 21 | 04 | 14 | 11:1 | s | 1 | 0 | °C | -40..80 | PUBLISHED_UNVERIFIED | ovms_leaf | Battery temperature, sensor 4 | Signedness assumed; sensor 3 is unused

@@ -1,0 +1,66 @@
+# Format: docs/research/j2534-compat/manufacturer-data.md. Nothing here was tried on a vehicle by this project.
+# param | name | ecu | service | identifier | record length | field | u/s | scale | offset | unit | range | confidence | sources | label | note
+source | ih8mud_900459 | https://forum.ih8mud.com/threads/anyone-know-the-pid-for-trans-temp.900459/ | forum post, single facts only
+source | ih8mud_1070270 | https://forum.ih8mud.com/threads/200-series-obd-pids-for-atf-temp.1070270 | forum post, single facts only
+source | obdlink_atf | https://support.obdlink.com/support/solutions/articles/43000708843 | vendor support article, single facts only
+source | clublexus_992786 | https://clublexus.com/forums/es-6th-gen-2013-2018/992786-torque-app-settings-for-at-temperature.html | forum post, single facts only
+source | tacomaworld_p5 | https://www.tacomaworld.com/threads/transmission-fluid-temperature-pids-for-torque-pro-and-now-apple.513531/page-5 | forum post, single facts only
+source | tacomaworld_p8 | https://www.tacomaworld.com/threads/transmission-fluid-temperature-pids-for-torque-pro-and-now-apple.513531/page-8 | forum post, single facts only
+source | grzoo_186 | https://www.gr-zoo.com/threads/pids-reverse-engineered-revisited.186/ | forum post, single facts only
+source | racechrono_10650 | https://racechrono.com/forum/discussion/comment/10650 | forum post, single facts only
+source | asl_25902 | https://forum.autosportlabs.com/viewtopic.php?p=25902 | forum post, single facts only
+source | opendbc | https://github.com/commaai/opendbc (b60b030) | MIT, control unit addresses only
+source | ovms_etnga | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_toyota_etnga | MIT
+
+set | toyota_lc200_57 | Toyota/Lexus
+scope | Land Cruiser 200 / LX570, 5.7 V8 petrol with 6-speed automatic; reported on 2013 and 2014 cars
+note | The 8-speed cars (2016 on) answered 7F 21 12 to this request. One post gives 7E1 as request id, another says 7E1 stays silent; 7E0 is the one reported as working.
+ecu | powertrain | 7E0 | 7E8 | 1 | request id from ih8mud_900459
+param | atf_pan | powertrain | 21 | 82 | 4+ | 0:2 | u | 0.00390625 | -40 | °C | -40..215 | PUBLISHED_UNVERIFIED | ih8mud_900459,ih8mud_1070270,obdlink_atf | Automatic transmission fluid temperature (pan) | The common Fahrenheit form (raw*0.07-400)/10 differs from raw/256-40 by less than 1 °C below 150 °C. Record length not published.
+param | atf_converter | powertrain | 21 | 82 | 4+ | 2:2 | u | 0.00390625 | -40 | °C | -40..215 | PUBLISHED_UNVERIFIED | ih8mud_900459,ih8mud_1070270,obdlink_atf | Automatic transmission fluid temperature (torque converter outlet) | as atf_pan
+
+set | lexus_2182_7e1 | Toyota/Lexus
+scope | Lexus with automatic transmission; the poster does not name model or year (thread: ES, 2013-2018)
+ecu | transmission | 7E1 | 7E9 | 1 | request id from clublexus_992786
+param | atf | transmission | 21 | 82 | 2+ | 0:2 | u | 0.00390625 | -40 | °C | -40..215 | PUBLISHED_UNVERIFIED | clublexus_992786,obdlink_atf | Automatic transmission fluid temperature | Same record and formula as the Land Cruiser entry, other request id
+
+set | toyota_tacoma_4cyl | Toyota/Lexus
+scope | Tacoma 2018 4-cylinder automatic 4x4; not the 2016 on V6
+ecu | powertrain | 7E0 | 7E8 | 1 | the posts leave the request id blank
+param | atf_pan | powertrain | 21 | 82 | 4+ | 0:2 | u | 0.00390625 | -40 | °C | -40..215 | PREDICTED | tacomaworld_p5,obdlink_atf | Automatic transmission fluid temperature (pan) | Identifier and formula are published; request id 7E0 is taken over from the Land Cruiser 200 reports
+param | atf_converter | powertrain | 21 | 82 | 4+ | 2:2 | u | 0.00390625 | -40 | °C | -40..215 | PREDICTED | tacomaworld_p5,obdlink_atf | Automatic transmission fluid temperature (torque converter outlet) | Identifier and formula are published; request id 7E0 is taken over from the Land Cruiser 200 reports
+
+set | toyota_tacoma3 | Toyota/Lexus
+scope | Tacoma 3rd generation (2016-2023); readings reported on 2017 and 2020 cars, no data on one 2018 car
+ecu | transmission | 701 | 709 | 1 | request id from tacomaworld_p8; answer = request + 8 as for the other Toyota units in opendbc
+param | atf_pan | transmission | 22 | 1627 | 2 | 0:2 | u | 0.00390625 | -40 | °C | -40..215 | PUBLISHED_UNVERIFIED | tacomaworld_p8,opendbc | Automatic transmission fluid temperature (pan) | Posted in Fahrenheit; one reader doubted the accuracy. Record length inferred from the formula.
+param | atf_converter | transmission | 22 | 1628 | 2 | 0:2 | u | 0.00390625 | -40 | °C | -40..215 | PUBLISHED_UNVERIFIED | tacomaworld_p8,opendbc | Automatic transmission fluid temperature (after converter) | as atf_pan
+
+set | toyota_lc200_diesel | Toyota/Lexus
+scope | Land Cruiser 200 V8 twin turbo diesel; reported on 2007, 2010 and 2013 cars. Did not answer on a 2014 petrol V8
+ecu | transmission | 7E1 | 7E9 | 1 | request id from ih8mud_1070270
+param | atf_pan | transmission | 21 | D9 | 8+ | 4:2 | u | 0.00390625 | -40 | °C | -40..215 | PUBLISHED_UNVERIFIED | ih8mud_1070270 | Automatic transmission fluid temperature (pan) | Record length not published
+param | atf_outlet | transmission | 21 | D9 | 8+ | 6:2 | u | 0.00390625 | -40 | °C | -40..215 | PUBLISHED_UNVERIFIED | ih8mud_1070270 | Automatic transmission fluid temperature (outlet) | Record length not published
+
+set | toyota_gr_yaris | Toyota/Lexus
+scope | GR Yaris (G16E-GTS), year not stated
+ecu | engine | 700 | 708 | 1 | request id from grzoo_186; answer = request + 8 (opendbc lists 700 as Toyota engine unit)
+param | oil_pressure | engine | 22 | 1074 | 2 | 0:2 | u | 0.00078125 | 0 | bar | 0..12 | PUBLISHED_UNVERIFIED | grzoo_186,opendbc | Engine oil pressure | Record length inferred from the formula
+param | drive_oil_temp | engine | 22 | 1638 | 2 | 0:2 | u | 0.00390625 | -40 | °C | -40..215 | PUBLISHED_UNVERIFIED | grzoo_186,opendbc | Transmission or 4WD coupling oil temperature (meaning disputed) | Listed as transmission oil; the poster believes it is the 4WD clutch pack. Same encoding as the Tacoma entries.
+
+set | toyota_ft86_gen1 | Toyota/Lexus, Subaru
+scope | Toyota 86 / GT86, Scion FR-S, Subaru BRZ, first generation (FA20); reports on 2013 and 2017 cars, contradicted on a 2019 car
+ecu | engine | 7E0 | 7E8 | 1 | request id from asl_25902 and racechrono_10650
+param | oil_temp | engine | 21 | 01 | 29+ | 28:1 | u | 1 | -40 | °C | -39..200 | PUBLISHED_UNVERIFIED | racechrono_10650,asl_25902 | Engine oil temperature | Byte 28 of a long record. A 2019 car showed a constant -39 there. Raw 0 (-40) is treated as missing because readers saw it between real values.
+
+set | toyota_etnga | Toyota/Lexus, Subaru
+scope | bZ4X, Solterra (e-TNGA battery electric, 2022 on)
+ecu | hv_control | 7D2 | 7DA | 1 | ids from ovms_etnga
+ecu | hv_battery | 747 | 74F | 1 | ids from ovms_etnga
+param | vehicle_speed | hv_control | 22 | 1F0D | 1+ | 0:1 | u | 1 | 0 | km/h | 0..210 | PUBLISHED_UNVERIFIED | ovms_etnga | Vehicle speed |
+param | accelerator | hv_control | 22 | 1060 | 1+ | 0:1 | u | 0.5 | 0 | % | 0..100 | PUBLISHED_UNVERIFIED | ovms_etnga | Accelerator position |
+param | hv_voltage | hv_control | 22 | 1F9A | 6+ | 2:2 | u | 0.015625 | 0 | V | 100..500 | PUBLISHED_UNVERIFIED | ovms_etnga | High voltage battery voltage |
+param | hv_current | hv_control | 22 | 1F9A | 6+ | 4:2 | s | 0.1 | 0 | A | -600..600 | PUBLISHED_UNVERIFIED | ovms_etnga | High voltage battery current | Sign convention as delivered by the ECU, not checked
+param | aux_voltage | hv_control | 22 | 15EE | 2+ | 0:2 | u | 0.001220703125 | 0 | V | 5..18 | PUBLISHED_UNVERIFIED | ovms_etnga | 12 V battery voltage |
+param | hv_soc | hv_battery | 22 | 1F5B | 1+ | 0:1 | u | 0.39215686274509803 | 0 | % | 0..100 | PUBLISHED_UNVERIFIED | ovms_etnga | High voltage battery state of charge (battery unit) |
+param | hv_temp_1 | hv_battery | 22 | 1814 | 2+ | 0:2 | s | 0.00390625 | -50 | °C | -40..80 | PUBLISHED_UNVERIFIED | ovms_etnga | High voltage battery temperature, first sensor |

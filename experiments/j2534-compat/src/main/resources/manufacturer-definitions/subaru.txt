@@ -1,0 +1,9 @@
+# BRZ first generation and Solterra: see toyota.txt.
+source | bitog_309031 | https://bobistheoilguy.com/forums/threads/subaru-cvt-fluid-temp-checks.309031/ | forum post, single facts only
+source | torque_forester | https://torque-bhp.com/community/main-forum/help-writing-custom-pid/ | forum post, single facts only
+
+set | subaru_cvt | Subaru
+scope | 2014 on, Lineartronic CVT TR580 / TR690
+note | Nobody in the sources reports a successful 0x22 read. A 2017 Forester delivered the same byte through service 0xA8 (SSM address read), which this package does not send.
+ecu | transmission | 7E1 | 7E9 | 1 | request id from bitog_309031
+param | cvt_temp | transmission | 22 | 1017 | 1 | 0:1 | u | 1 | -50 | °C | -40..180 | PUBLISHED_UNVERIFIED | bitog_309031,torque_forester | CVT fluid temperature | Posted as Fahrenheit raw*9/5-58, which is raw-50 in Celsius; the offset 50 is confirmed by torque_forester for the 0xA8 route. The poster of the identifier got no answer.
