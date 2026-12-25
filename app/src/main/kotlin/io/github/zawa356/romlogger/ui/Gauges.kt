@@ -4,23 +4,23 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
@@ -28,15 +28,11 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import io.github.zawa356.romlogger.core.config.display.Freshness
 import io.github.zawa356.romlogger.core.config.display.GaugeValueFormatter
 import io.github.zawa356.romlogger.core.config.display.WarningLevel
@@ -47,55 +43,9 @@ import kotlin.math.sin
 
 private const val START_ANGLE = 135f
 private const val SWEEP = 270f
-/** Line height of one line of text, in font sizes. */
-private const val LINE = 1.2f
-/** Kept free next to the name of a tile, so that an alert does not move or shrink the name. */
-private val ALERT_WIDTH = 74.dp
 private val TileShape = RoundedCornerShape(8.dp)
-
-/**
- * S6: largest font that fits [text] on one line in [maxWidth] x [maxHeight] (capped at [largest]),
- * so values stay big on a wide head unit and never overflow a small portrait tile.
- */
-@Composable
-internal fun fitTextSize(text: String, maxWidth: Dp, maxHeight: Dp, largest: Dp): TextUnit {
-    val ems = text.sumOf { if (it.code < 128) 0.62 else 1.0 }.coerceAtLeast(2.0).toFloat()
-    val size = minOf(maxWidth.value / ems, maxHeight.value, largest.value).coerceAtLeast(12f)
-    return with(LocalDensity.current) { size.dp.toSp() }
-}
-
-/**
- * What a gauge shows, readable from the driver's seat: the name grows with its tile. The line is as high as
- * the letters (the theme's fixed line height is that of a paragraph).
- */
-@Composable
-private fun GaugeName(text: String, maxWidth: Dp, size: TextUnit) {
-    Text(text, color = MeterColors.Text, fontSize = size, lineHeight = size * LINE, fontWeight = FontWeight.Medium,
-        maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = maxWidth))
-}
-
-@Composable
-private fun TextUnit.asDp(): Dp = with(LocalDensity.current) { toDp() }
-
-/**
- * Small provenance/freshness line shown under every value: 合成 / 実測 / 古い, and for a
- * missing value the reason ([missing], e.g. "欠測: ECU非対応"). A missing value is never 0.
- */
-@Composable
-fun ValueBadges(display: WidgetDisplay, modifier: Modifier = Modifier, missing: String? = null) {
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        when (display.provenance) {
-            Provenance.SYNTHETIC -> Text("合成", color = MeterColors.Synthetic, fontSize = 14.sp, lineHeight = 17.sp, fontWeight = FontWeight.Bold)
-            Provenance.MEASURED -> Text("実測", color = MeterColors.Ok, fontSize = 14.sp, lineHeight = 17.sp)
-            null -> Unit
-        }
-        val age = display.ageMs
-        if (display.freshness == Freshness.STALE && age != null) {
-            Text("古い ${GaugeValueFormatter.ageText(age)}", color = MeterColors.Caution, fontSize = 14.sp, lineHeight = 17.sp)
-        }
-        if (missing != null) Text(missing, color = MeterColors.Caution, fontSize = 14.sp, lineHeight = 17.sp, maxLines = 1)
-    }
-}
+/** Text height that the last line of a tile keeps where the tile allows it. */
+private val SMALLEST_NOTE = 12.dp
 
 /** Shown only for a current value: an old one says nothing about now. */
 private fun alerts(display: WidgetDisplay) = display.freshness == Freshness.FRESH && display.warning != WarningLevel.NONE
@@ -103,39 +53,94 @@ private fun alerts(display: WidgetDisplay) = display.freshness == Freshness.FRES
 private fun Modifier.tile(display: WidgetDisplay): Modifier = clip(TileShape).background(MeterColors.Panel)
     .then(if (alerts(display)) Modifier.border(3.dp, MeterColors.Alert, TileShape) else Modifier)
 
-/** Direction of a value outside its limits, as text: the colour alone is not enough on a red meter. */
-@Composable
-private fun AlertBadge(display: WidgetDisplay, modifier: Modifier = Modifier) {
-    Text(
-        if (display.warning == WarningLevel.HIGH) "▲ 上限" else "▼ 下限", color = Color.Black, fontSize = 15.sp, lineHeight = 18.sp,
-        fontWeight = FontWeight.Bold, maxLines = 1,
-        modifier = modifier.background(MeterColors.Alert, RoundedCornerShape(3.dp)).padding(horizontal = 5.dp),
-    )
+private class Note(val text: String, val color: Color)
+
+/**
+ * What is unusual about a value: outside its limits (as text, because every gauge is red already), old,
+ * missing with the reason, or synthetic. A normal measured value has no note.
+ */
+private fun note(display: WidgetDisplay, missing: String?): Note? {
+    val age = display.ageMs
+    val synthetic = if (display.provenance == Provenance.SYNTHETIC) "合成" else null
+    return when {
+        missing != null -> Note(missing, MeterColors.Caution)
+        display.freshness == Freshness.STALE && age != null ->
+            Note(listOfNotNull(synthetic, "古い ${GaugeValueFormatter.ageText(age)}").joinToString(" "), MeterColors.Caution)
+        alerts(display) ->
+            Note(listOfNotNull(synthetic, if (display.warning == WarningLevel.HIGH) "▲ 上限" else "▼ 下限").joinToString(" "), MeterColors.Alert)
+        synthetic != null -> Note(synthetic, MeterColors.Synthetic)
+        else -> null
+    }
 }
+
+private fun peakText(display: WidgetDisplay): String? {
+    val low = display.peakLow ?: return null
+    val high = display.peakHigh ?: return null
+    return "最小 ${low.text}  最大 ${high.text}"
+}
+
+/**
+ * Characters to keep room for, so that the size of a number does not change with its digits: those of the
+ * scale's ends, or the longest value seen when the item has no scale.
+ */
+@Composable
+private fun reservedChars(display: WidgetDisplay): Int {
+    var seen by remember(display.parameterId, display.min, display.max) { mutableIntStateOf(0) }
+    if (display.value == null) return display.text.length
+    val decimals = display.text.substringAfter('.', "").length
+    val ends = maxOf(GaugeValueFormatter.format(display.min, decimals).length, GaugeValueFormatter.format(display.max, decimals).length)
+    val now = maxOf(display.text.length, if (ends <= MAX_SCALE_CHARS) ends else 4)
+    if (now > seen) seen = now
+    return maxOf(now, seen)
+}
+private const val MAX_SCALE_CHARS = 7
+
+/** The number, with its unit to the right, as large as fits. */
+@Composable
+private fun ValueText(display: WidgetDisplay, modifier: Modifier, largest: Dp, align: Alignment, unit: Boolean) {
+    BoxWithConstraints(modifier, contentAlignment = align) {
+        val family = if (display.value == null) null else FontFamily.Monospace
+        val template = if (display.value == null) display.text else "8".repeat(reservedChars(display))
+        val shownUnit = display.unit.takeIf { unit && it.isNotEmpty() && display.value != null }
+        val unitEms = shownUnit?.let { textEms(it) * UNIT_PART + 0.12f } ?: 0f
+        val place = textSize(template, FontWeight.Bold, family)
+        val fit = minOf(maxWidth / (place.width + unitEms) * SPARE, maxHeight / maxOf(place.height, LINE) * SPARE, largest)
+        val size = if (display.value == null) minOf(fit, largest * 0.4f) else fit
+        val density = LocalDensity.current
+        Row {
+            Text(display.text, Modifier.alignByBaseline(), color = valueColor(display), fontSize = size.fixedSp(density), lineHeight = (size * LINE).fixedSp(density),
+                fontWeight = FontWeight.Bold, fontFamily = family, maxLines = 1, softWrap = false, style = ScaledText)
+            if (shownUnit != null) {
+                Text(shownUnit, Modifier.alignByBaseline().padding(start = size * 0.1f), color = MeterColors.GaugeText,
+                    fontSize = (size * UNIT_PART).fixedSp(density), lineHeight = (size * UNIT_PART * LINE).fixedSp(density), maxLines = 1, softWrap = false, style = ScaledText)
+            }
+        }
+    }
+}
+private const val UNIT_PART = 0.32f
 
 /** Fractions of a gauge's square, shared by the drawing and the texts so that they never overlap. */
 internal object GaugeGeometry {
     const val STROKE = 0.05f
     const val OUTER_RADIUS = 0.5f - STROKE / 2f
-    /** The needle covers only the outer part of the dial; the value has the inner circle for itself. */
-    const val NEEDLE_FROM = 0.33f
+    /** The needle covers only the outer part of the dial; the texts have the inner circle for themselves. */
+    const val NEEDLE_FROM = 0.37f
     const val NEEDLE_TO = 0.49f
-    const val TICK_FROM = 0.40f
+    const val TICK_FROM = 0.41f
     const val TICK_TO = OUTER_RADIUS - STROKE / 2f
-    const val VALUE_WIDTH = 0.56f
-    const val VALUE_HEIGHT = 0.2f
-    const val NAME_WIDTH = 0.5f
-    const val NAME_HEIGHT = 0.1f
-    const val UNIT_HEIGHT = 0.06f
     /** The two scale ends stand below the ends of the arc, inside its open bottom. */
     const val SCALE_WIDTH = 0.56f
-    const val SCALE_BOTTOM = 0.04f
     const val TICKS = 10
 }
 
+/** A place inside the square of a round gauge, in fractions of its side. */
+private fun Modifier.slot(side: Dp, top: Float, bottom: Float, width: Float) =
+    offset(x = side * ((1f - width) / 2f), y = side * top).size(side * width, side * (bottom - top))
+
 /**
- * Analog arc gauge (270°), lit red on black with a white value. Drawing objects are created in
- * drawWithCache (rebuilt only on size change); per-frame work is a few arcs and lines.
+ * Analog arc gauge (270°), lit red on black with a white value. White marks stay on the arc at the largest
+ * (thick) and the smallest (thin) value of the run. Drawing objects are created in drawWithCache (rebuilt
+ * only on size change); per-frame work is a few arcs and lines.
  */
 @Composable
 fun AnalogGauge(display: WidgetDisplay, modifier: Modifier = Modifier, missing: String? = null) {
@@ -176,6 +181,12 @@ fun AnalogGauge(display: WidgetDisplay, modifier: Modifier = Modifier, missing: 
                         drawArc(MeterColors.Alert, START_ANGLE, SWEEP * warnLowFraction, false, topLeft, arcSize, style = limit)
                     }
                     for ((from, to) in ticks) drawLine(MeterColors.GaugeScale, from, to, strokeWidth = side * 0.013f)
+                    display.peakLow?.let {
+                        drawLine(MeterColors.GaugeText, at(it.fraction, GaugeGeometry.TICK_FROM), at(it.fraction, 0.5f), strokeWidth = side * 0.012f)
+                    }
+                    display.peakHigh?.let {
+                        drawLine(MeterColors.Text, at(it.fraction, GaugeGeometry.TICK_FROM), at(it.fraction, 0.5f), strokeWidth = side * 0.024f)
+                    }
                     if (fraction != null) {
                         drawLine(lit, at(fraction, GaugeGeometry.NEEDLE_FROM), at(fraction, GaugeGeometry.NEEDLE_TO),
                             strokeWidth = side * 0.022f, cap = StrokeCap.Round)
@@ -184,71 +195,59 @@ fun AnalogGauge(display: WidgetDisplay, modifier: Modifier = Modifier, missing: 
             },
         contentAlignment = Alignment.Center,
     ) {
-        val dim = minOf(maxWidth, maxHeight)
-        val valueSize = fitTextSize(display.text, dim * GaugeGeometry.VALUE_WIDTH, dim * GaugeGeometry.VALUE_HEIGHT, if (fraction == null) 28.dp else 96.dp)
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            GaugeName(display.label, dim * GaugeGeometry.NAME_WIDTH,
-                fitTextSize(display.label, dim * GaugeGeometry.NAME_WIDTH, dim * GaugeGeometry.NAME_HEIGHT, 56.dp))
-            Text(
-                display.text, color = valueColor(display), fontSize = valueSize, lineHeight = valueSize * LINE,
-                fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false,
-            )
-            val unitSize = fitTextSize(display.unit, dim * GaugeGeometry.NAME_WIDTH, dim * GaugeGeometry.UNIT_HEIGHT, 28.dp)
-            Text(display.unit, color = MeterColors.GaugeText, fontSize = unitSize, lineHeight = unitSize * LINE, maxLines = 1)
-            // Its place is always kept: the value does not jump, and gauges side by side are level.
-            if (alerts(display)) AlertBadge(display, Modifier.padding(vertical = 3.dp))
-            else AlertBadge(display, Modifier.padding(vertical = 3.dp).alpha(0f).clearAndSetSemantics { })
-            ValueBadges(display, missing = missing)
-        }
-        Box(Modifier.size(dim)) {
-            Row(
-                Modifier.align(Alignment.BottomCenter).padding(bottom = dim * GaugeGeometry.SCALE_BOTTOM).width(dim * GaugeGeometry.SCALE_WIDTH),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                val scaleSize = fitTextSize("-00000", dim * GaugeGeometry.SCALE_WIDTH / 2f, dim * GaugeGeometry.UNIT_HEIGHT, 24.dp)
-                Text(GaugeValueFormatter.format(display.min, 0), color = MeterColors.GaugeText, fontSize = scaleSize, maxLines = 1)
-                Text(GaugeValueFormatter.format(display.max, 0), color = MeterColors.GaugeText, fontSize = scaleSize, maxLines = 1)
+        val side = minOf(maxWidth, maxHeight)
+        val note = note(display, missing)
+        val peaks = peakText(display)
+        Box(Modifier.size(side)) {
+            FitText(display.label, MeterColors.Text, 56.dp, Modifier.slot(side, 0.17f, 0.31f, 0.50f), maxLines = 2, weight = FontWeight.Medium)
+            ValueText(display, Modifier.slot(side, 0.31f, 0.57f, 0.68f), 140.dp, Alignment.Center, unit = false)
+            FitText(display.unit, MeterColors.GaugeText, 28.dp, Modifier.slot(side, 0.57f, 0.65f, 0.4f))
+            if (peaks != null) FitText(peaks, MeterColors.Text, 26.dp, Modifier.slot(side, 0.655f, 0.76f, 0.70f))
+            if (note != null) FitText(note.text, note.color, 26.dp, Modifier.slot(side, 0.76f, 0.85f, 0.56f), weight = FontWeight.Bold)
+            Row(Modifier.slot(side, 0.88f, 0.96f, GaugeGeometry.SCALE_WIDTH), horizontalArrangement = Arrangement.SpaceBetween) {
+                val density = LocalDensity.current
+                val ends = listOf(display.min, display.max).map { GaugeValueFormatter.format(it, 0) }
+                val size = minOf(side * GaugeGeometry.SCALE_WIDTH * 0.45f / ends.maxOf { it.length }.coerceAtLeast(5) / 0.62f, side * 0.06f, 24.dp)
+                for (e in ends) Text(e, color = MeterColors.GaugeText, fontSize = size.fixedSp(density), lineHeight = (size * LINE).fixedSp(density), maxLines = 1, softWrap = false, style = ScaledText)
             }
         }
     }
 }
 
-/** Large numeric tile (IAM, knock, coolant...). The value fills the tile (never overflows it). */
+/** The last line of a tile: what is unusual first, then the smallest and largest value. */
+@Composable
+private fun BoxScope.Footer(display: WidgetDisplay, missing: String?, height: Dp) {
+    val note = note(display, missing)
+    // On a very small tile the note has the line for itself.
+    val peaks = if (note != null && height < SMALLEST_NOTE * LINE) null else peakText(display)
+    Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(height), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        val noteEms = note?.let { textEms(it.text, FontWeight.Bold) } ?: 0f
+        val peakEms = peaks?.let { textEms(it) } ?: 0f
+        // Side by side both have the same size: widths in proportion to their lengths.
+        if (note != null) FitText(note.text, note.color, 26.dp, Modifier.weight(noteEms.coerceAtLeast(0.1f), fill = true).height(height),
+            weight = FontWeight.Bold, align = Alignment.CenterStart)
+        if (peaks != null) FitText(peaks, MeterColors.GaugeText, 26.dp, Modifier.weight(peakEms.coerceAtLeast(0.1f), fill = true).height(height),
+            align = Alignment.CenterStart)
+    }
+}
+
+/** Large numeric tile (IAM, knock, coolant...): name, value and one line with peaks, each in its own fixed part of the height. */
 @Composable
 fun DigitalTile(display: WidgetDisplay, modifier: Modifier = Modifier, missing: String? = null) {
-    BoxWithConstraints(
-        modifier.tile(display).padding(horizontal = 10.dp, vertical = 6.dp),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        val nameWidth = maxWidth - ALERT_WIDTH
-        val nameSize = fitTextSize(display.label, nameWidth, maxHeight * 0.22f, 44.dp)
-        val unitSize = fitTextSize(display.unit, maxWidth * 0.35f, nameSize.asDp() * 0.7f, 28.dp)
-        val unitWidth = if (display.unit.isEmpty()) 0.dp else unitSize.asDp() * (display.unit.length + 1) * 0.65f
-        val valueSize = fitTextSize(
-            display.text, maxWidth - unitWidth, (maxHeight - nameSize.asDp() * LINE - 20.dp) / 1.25f,
-            if (display.value == null) 32.dp else 96.dp,
-        )
-        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                GaugeName(display.label, nameWidth, nameSize)
-                if (alerts(display)) AlertBadge(display)
-            }
-            Row(verticalAlignment = Alignment.Bottom) {
-                Text(
-                    display.text, color = valueColor(display), fontSize = valueSize, lineHeight = valueSize * LINE,
-                    fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false,
-                )
-                if (display.unit.isNotEmpty()) {
-                    Text(" ${display.unit}", color = MeterColors.GaugeText, fontSize = unitSize, lineHeight = unitSize * LINE, maxLines = 1,
-                        modifier = Modifier.padding(bottom = 6.dp))
-                }
-            }
-            ValueBadges(display, missing = missing)
-        }
+    BoxWithConstraints(modifier.tile(display).padding(horizontal = 12.dp, vertical = 6.dp)) {
+        val h = maxHeight
+        val footer = footerHeight(h)
+        val name = h * 0.27f
+        FitText(display.label, MeterColors.Text, 44.dp, Modifier.fillMaxWidth().height(name), maxLines = 2, weight = FontWeight.Medium, align = Alignment.CenterStart)
+        ValueText(display, Modifier.offset(y = name).fillMaxWidth().height(h - name - footer), 170.dp, Alignment.CenterStart, unit = true)
+        Footer(display, missing, footer)
     }
 }
 
-/** Horizontal bar; for ranges crossing zero the fill starts at zero. */
+/** Never left out: an old, missing or synthetic value must stay recognisable on the smallest tile. */
+private fun footerHeight(tile: Dp): Dp = (tile * 0.17f).coerceIn(minOf(SMALLEST_NOTE * LINE, tile * 0.24f), 32.dp)
+
+/** Horizontal bar; for ranges crossing zero the fill starts at zero. The peaks are marked on the bar. */
 @Composable
 fun BarGauge(display: WidgetDisplay, modifier: Modifier = Modifier, missing: String? = null) {
     val fraction = display.fraction
@@ -256,32 +255,37 @@ fun BarGauge(display: WidgetDisplay, modifier: Modifier = Modifier, missing: Str
         GaugeValueFormatter.fraction(0.0, display.min, display.max)
     } else 0f
     val fill = valueColor(display).let { if (it == MeterColors.Text) MeterColors.Gauge else it }
-    BoxWithConstraints(modifier.tile(display).padding(horizontal = 10.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
-        val nameWidth = maxWidth * 0.45f
-        val nameSize = fitTextSize(display.label, nameWidth, maxHeight * 0.25f, 40.dp)
-        val valueSize = fitTextSize(display.text, maxWidth * 0.35f, maxHeight * 0.32f, 56.dp)
-        Column(verticalArrangement = Arrangement.Center) {
-            Row(verticalAlignment = Alignment.Bottom) {
-                GaugeName(display.label, nameWidth, nameSize)
-                Spacer(Modifier.weight(1f))
-                if (alerts(display)) { AlertBadge(display); Spacer(Modifier.width(6.dp)) }
-                Text(display.text, color = valueColor(display), fontSize = valueSize, lineHeight = valueSize * LINE, fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace, maxLines = 1)
-                if (display.unit.isNotEmpty()) Text(" ${display.unit}", color = MeterColors.GaugeText, fontSize = 12.sp)
-            }
-            Box(
-                Modifier.fillMaxWidth().height(14.dp).clip(RoundedCornerShape(4.dp)).background(MeterColors.GaugeTrack)
-                    .drawWithCache {
-                        onDrawBehind {
-                            if (fraction != null) {
-                                val a = minOf(origin, fraction) * size.width
-                                val b = maxOf(origin, fraction) * size.width
-                                drawRect(fill, topLeft = Offset(a, 0f), size = Size(maxOf(b - a, 2f), size.height))
-                            }
-                        }
-                    },
-            )
-            ValueBadges(display, missing = missing)
+    BoxWithConstraints(modifier.tile(display).padding(horizontal = 12.dp, vertical = 6.dp)) {
+        val h = maxHeight
+        val w = maxWidth
+        val footer = footerHeight(h)
+        val bar = (h * 0.16f).coerceIn(6.dp, 36.dp)
+        val gap = h * 0.05f
+        val texts = h - footer - bar - gap * 2
+        // Wide and low: name and value side by side; otherwise the name stands above the value.
+        if (w >= texts * 3.2f) {
+            FitText(display.label, MeterColors.Text, 44.dp, Modifier.size(w * 0.44f, texts), maxLines = 2, weight = FontWeight.Medium, align = Alignment.CenterStart)
+            ValueText(display, Modifier.offset(x = w * 0.46f).size(w * 0.54f, texts), 120.dp, Alignment.CenterEnd, unit = true)
+        } else {
+            FitText(display.label, MeterColors.Text, 44.dp, Modifier.fillMaxWidth().height(texts * 0.38f), maxLines = 2, weight = FontWeight.Medium, align = Alignment.CenterStart)
+            ValueText(display, Modifier.offset(y = texts * 0.38f).fillMaxWidth().height(texts * 0.62f), 140.dp, Alignment.CenterStart, unit = true)
         }
+        Box(
+            Modifier.offset(y = texts + gap).fillMaxWidth().height(bar).clip(RoundedCornerShape(4.dp)).background(MeterColors.GaugeTrack)
+                .drawWithCache {
+                    onDrawBehind {
+                        if (fraction != null) {
+                            val a = minOf(origin, fraction) * size.width
+                            val b = maxOf(origin, fraction) * size.width
+                            drawRect(fill, topLeft = Offset(a, 0f), size = Size(maxOf(b - a, 2f), size.height))
+                        }
+                        fun mark(at: Float, color: Color, width: Dp) =
+                            drawRect(color, topLeft = Offset((at * size.width - width.toPx() / 2f).coerceIn(0f, size.width - width.toPx()), 0f), size = Size(width.toPx(), size.height))
+                        display.peakLow?.let { mark(it.fraction, MeterColors.GaugeText, 2.dp) }
+                        display.peakHigh?.let { mark(it.fraction, MeterColors.Text, 4.dp) }
+                    }
+                },
+        )
+        Footer(display, missing, footer)
     }
 }

@@ -1,29 +1,41 @@
 package io.github.zawa356.romlogger.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -34,52 +46,63 @@ import io.github.zawa356.romlogger.core.acquisition.LoggerState
 import io.github.zawa356.romlogger.core.config.AppSettings
 import io.github.zawa356.romlogger.core.config.SelectedItems
 import io.github.zawa356.romlogger.core.config.display.DisplayPreset
+import io.github.zawa356.romlogger.core.config.display.GaugeValueFormatter
+import io.github.zawa356.romlogger.service.NoteLevel
 import io.github.zawa356.romlogger.vehicle.VehicleUi
+import java.util.Locale
 
-@Composable
-private fun SectionTitle(text: String) {
-    Text(text, color = MeterColors.Text, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
+/** Pages of the settings, in the order of the menu. */
+enum class SettingsPage(val label: String) {
+    ITEMS("計測と表示"),
+    VEHICLE("車両"),
+    AUTOMATION("自動開始・AI"),
+    SERVER("送信と登録"),
+    PERMISSIONS("権限"),
+    ADVANCED("詳細設定"),
 }
 
 @Composable
-private fun <T> RadioList(options: List<T>, selected: T, label: (T) -> String, onSelect: (T) -> Unit) {
-    Column {
-        for (o in options) {
-            Row(
-                Modifier.fillMaxWidth().selectable(selected = o == selected, onClick = { onSelect(o) }, role = Role.RadioButton)
-                    .padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RadioButton(selected = o == selected, onClick = null)
-                Text(label(o), color = MeterColors.Text, modifier = Modifier.padding(start = 8.dp))
+internal fun SectionTitle(text: String) {
+    Text(text, color = MeterColors.Text, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
+}
+
+/** One short explanation, only where the label alone is not enough. */
+@Composable
+internal fun Hint(text: String) = Text(text, color = MeterColors.GaugeText, fontSize = 15.sp)
+
+/** Name of a display preset in every list. */
+internal fun displayPresetLabel(id: String, p: DisplayPreset): String = if (id == p.presetId) p.name else "受信: ${p.name}"
+
+private class Choice(val id: String, val title: String, val detail: String?)
+
+/** Cards to choose one of; a tap applies the choice at once. */
+@Composable
+private fun ChoiceCards(choices: List<Choice>, selected: String, columns: Int, enabled: Boolean, onSelect: (String) -> Unit) {
+    val shape = RoundedCornerShape(10.dp)
+    for (row in choices.chunked(columns)) {
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            for (c in row) {
+                val on = c.id == selected
+                Column(
+                    Modifier.weight(1f).fillMaxHeight().clip(shape).background(MeterColors.Panel)
+                        .border(3.dp, if (on) MeterColors.Value else MeterColors.Panel, shape)
+                        .selectable(selected = on, enabled = enabled, role = Role.RadioButton) { if (!on) onSelect(c.id) }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(c.title, color = MeterColors.Text, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                    c.detail?.let { Text(it, color = MeterColors.GaugeText, fontSize = 14.sp, lineHeight = 19.sp) }
+                }
             }
+            repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
         }
     }
 }
 
-/** S6: sync state for the settings screen (from the meter state; never contains the token). */
-@Composable
-private fun SyncStateSection(sync: SyncUi) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(syncLabel(sync.phase), color = syncColor(sync.phase))
-        Text("未送信: ${sync.pendingRecords?.let { "${it}件" } ?: "不明"}", color = MeterColors.Text)
-        if (sync.quarantined > 0) Text("隔離: ${sync.quarantined}件（送信できない記録）", color = MeterColors.Caution)
-        Text("最終ACK: ${sync.lastAckAgeMs?.let { "${io.github.zawa356.romlogger.core.config.display.GaugeValueFormatter.ageText(it)}前" } ?: "なし"}",
-            color = MeterColors.Dim)
-        sync.authError?.let { Text("認証エラー: $it（登録し直してください）", color = MeterColors.Warn) }
-        Text("通信できない間も記録は端末内に保存され、つながると自動で再送します。", color = MeterColors.Dim, fontSize = 13.sp)
-    }
-}
-
 /**
- * Settings (used while parked). Persists nothing itself: it validates and hands values to
- * the callbacks. The stored token is never displayed; only "設定済み/未設定" is shown and
- * the input field starts empty. Changes apply to future data only.
- *
- * S6 order: recording, vehicle safety (first use), vehicle name, presets, vehicle/definition
- * (only with the vehicle feature), GNSS upload, USB auto start, remote, sync, permissions,
- * enrollment; developer items (manual connection, IDs, token, USB diagnostics, error details,
- * Lab acquisition switch, unknown remote ack, retention) under a collapsed 詳細設定.
+ * Settings (used while parked): a menu of pages beside the open page (narrow screens: above it). A choice
+ * or switch applies at once; only typed values have a save button. The stored token is never displayed.
+ * Changes apply to future data only. Persists nothing itself: values go to the callbacks.
  */
 @Composable
 fun SettingsScreen(
@@ -90,8 +113,6 @@ fun SettingsScreen(
     loggerState: LoggerState,
     onSaveSettings: (AppSettings) -> Unit,
     onSaveToken: (String) -> Unit,
-    onStart: () -> Unit,
-    onStop: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     runtime: RuntimeUi = RuntimeUi(),
@@ -103,170 +124,227 @@ fun SettingsScreen(
     sync: SyncUi? = null,
     profileLabel: (String) -> String = { it },
 ) {
-    // Keyed by the form fields only: switches stored in AppSettings outside the form (e.g. the
-    // debug device-sensor mode) must not discard unsaved edits.
+    val logging = loggerState == LoggerState.LOGGING || loggerState == LoggerState.STARTING
+    // No settings writes while an enrollment is switching the connection (would race with it).
+    val enrolling = enrollment.state == io.github.zawa356.romlogger.core.enrollment.EnrollmentState.InProgress
+    val pages = SettingsPage.entries.filter { it != SettingsPage.VEHICLE || vehicle != null }
+    // What is missing before the first recording comes first.
+    var page by rememberSaveable { mutableStateOf(if (vehicle != null && !vehicle.safetyAcknowledged) SettingsPage.VEHICLE else SettingsPage.ITEMS) }
+    val attention = buildSet {
+        if (vehicle != null && vehicle.startBlockers.isNotEmpty()) add(SettingsPage.VEHICLE)
+        if (sync?.authError != null) add(SettingsPage.SERVER)
+        if (runtime.permissionNotes.any { it.level == NoteLevel.CAUTION }) add(SettingsPage.PERMISSIONS)
+    }
+
+    @Composable
+    fun Content(columns: Int, modifier: Modifier) = key(page) { // every page starts at its top
+        Column(modifier.verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            when (page) {
+                SettingsPage.ITEMS -> ItemsPage(settings, displayPresets, measurementProfileIds, columns, logging, enrolling, vehicle, vehicleCallbacks, profileLabel, onSaveSettings)
+                SettingsPage.VEHICLE -> if (vehicle != null) {
+                    if (!vehicle.safetyAcknowledged) VehicleSafetyCard(vehicleCallbacks)
+                    VehicleSection(vehicle, logging, vehicleCallbacks)
+                }
+                SettingsPage.AUTOMATION -> {
+                    UsbAutoStartSection(runtime, runtimeCallbacks, showStatus = false)
+                    RemotePermissionSection(runtime, runtimeCallbacks)
+                    RemoteSessionSection(runtime, runtimeCallbacks, includeAcknowledge = false)
+                }
+                SettingsPage.SERVER -> {
+                    if (sync != null) SyncStateSection(sync)
+                    GnssUploadSection(runtime, runtimeCallbacks)
+                    SectionTitle("端末登録")
+                    EnrollmentSection(enrollment, settings.serverBaseUrl, logging, enrollmentCallbacks)
+                }
+                SettingsPage.PERMISSIONS -> PermissionSection(runtime, runtimeCallbacks)
+                SettingsPage.ADVANCED -> AdvancedPage(settings, tokenConfigured, logging, enrolling, runtime, runtimeCallbacks, vehicle, vehicleCallbacks, sync, onSaveSettings, onSaveToken)
+            }
+        }
+    }
+
+    Column(modifier.fillMaxSize().background(MeterColors.Background)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text("← メーター", fontSize = 18.sp) }
+            Text("設定", color = MeterColors.Text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        }
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            if (maxWidth >= 700.dp) {
+                val columns = if (maxWidth >= 1000.dp) 3 else 2
+                Row(Modifier.fillMaxSize()) {
+                    Column(Modifier.width(210.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        for (p in pages) PageTab(p, p == page, p in attention, Modifier.fillMaxWidth()) { page = p }
+                    }
+                    Content(columns, Modifier.weight(1f).fillMaxHeight())
+                }
+            } else {
+                Column(Modifier.fillMaxSize()) {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), Arrangement.spacedBy(4.dp)) {
+                        for (p in pages) PageTab(p, p == page, p in attention) { page = p }
+                    }
+                    Content(1, Modifier.weight(1f).fillMaxWidth())
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PageTab(page: SettingsPage, selected: Boolean, attention: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Row(
+        modifier.clip(RoundedCornerShape(10.dp)).background(if (selected) MeterColors.Track else MeterColors.Background)
+            .selectable(selected = selected, role = Role.Tab, onClick = onClick).padding(horizontal = 14.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(page.label, color = if (selected) MeterColors.Value else MeterColors.Text, fontSize = 19.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal, maxLines = 1)
+        if (attention) Text("!", color = MeterColors.Caution, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun ColumnScope.ItemsPage(
+    settings: AppSettings,
+    displayPresets: List<Pair<String, DisplayPreset>>,
+    measurementProfileIds: List<String>,
+    columns: Int,
+    logging: Boolean,
+    enrolling: Boolean,
+    vehicle: VehicleUi?,
+    vehicleCallbacks: VehicleCallbacks,
+    profileLabel: (String) -> String,
+    onSaveSettings: (AppSettings) -> Unit,
+) {
+    var pickingItems by remember { mutableStateOf(false) }
+    var arranging by remember { mutableStateOf(false) }
+    SectionTitle("画面に出す項目")
+    ChoiceCards(displayPresets.map { (id, p) -> Choice(id, displayPresetLabel(id, p), p.widgets.joinToString("、") { it.label }.ifEmpty { null }) },
+        settings.activeDisplayPresetId, columns, !enrolling) { onSaveSettings(settings.copy(activeDisplayPresetId = it)) }
+
+    SectionTitle("記録する項目")
+    val offered = measurementProfileIds.filter { it != SelectedItems.ID || settings.selectedEcuParameters.isNotEmpty() }
+    ChoiceCards(offered.map { id ->
+        Choice(id, profileLabel(id), listOfNotNull(
+            if (id == SelectedItems.ID) "${settings.selectedEcuParameters.size}項目" else null,
+            vehicle?.expectedHz?.get(id)?.let { String.format(Locale.ROOT, "毎秒 約%.0f回", it) },
+        ).joinToString("、").ifEmpty { null })
+    }, settings.activeMeasurementProfileId, columns, !enrolling) { onSaveSettings(settings.copy(activeMeasurementProfileId = it)) }
+    if (logging) Hint("記録する項目の変更は、次の記録から使います。")
+
+    if (vehicle == null) return
+    SectionTitle("自分で選ぶ")
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Button(onClick = { pickingItems = true }, enabled = vehicle.params.isNotEmpty() && !enrolling) { Text("項目を選ぶ") }
+        OutlinedButton(onClick = { arranging = true }, enabled = settings.selectedDisplayParameters.isNotEmpty() && !enrolling) { Text("順番と形を変える") }
+    }
+    if (vehicle.params.isEmpty()) Hint("定義XMLを読み込むと選べます。")
+    if (pickingItems) {
+        ItemPickerDialog(vehicle.params, settings.selectedEcuParameters, settings.selectedDisplayParameters, vehicleCallbacks.expectedHzOf,
+            onDismiss = { pickingItems = false },
+            onSave = { measured, displayed ->
+                pickingItems = false
+                // Items that stay keep the order the user gave them.
+                val kept = settings.selectedDisplayParameters.filter { it in displayed }
+                onSaveSettings(settings.copy(selectedEcuParameters = measured, selectedDisplayParameters = kept + (displayed - kept.toSet()),
+                    activeMeasurementProfileId = SelectedItems.ID,
+                    activeDisplayPresetId = if (displayed.isEmpty()) settings.activeDisplayPresetId else SelectedItems.ID))
+            })
+    }
+    if (arranging) {
+        ItemArrangeDialog(settings.selectedDisplayParameters, settings.selectedDisplayStyles, vehicleCallbacks.widgetOf,
+            name = { id -> vehicle.params.firstOrNull { it.parameterId == id }?.name ?: id },
+            onDismiss = { arranging = false },
+            onSave = { order, styles ->
+                arranging = false
+                onSaveSettings(settings.copy(selectedDisplayParameters = order, selectedDisplayStyles = styles, activeDisplayPresetId = SelectedItems.ID))
+            })
+    }
+}
+
+/** Sync state (from the meter state; never contains the token). */
+@Composable
+private fun SyncStateSection(sync: SyncUi) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        SectionTitle("送信")
+        Text(syncLabel(sync.phase), color = syncColor(sync.phase))
+        Text("未送信: ${sync.pendingRecords?.let { "${it}件" } ?: "不明"}", color = MeterColors.Text)
+        if (sync.quarantined > 0) Text("送信できない記録: ${sync.quarantined}件", color = MeterColors.Caution)
+        Text("最後の送信: ${sync.lastAckAgeMs?.let { "${GaugeValueFormatter.ageText(it)}前" } ?: "なし"}", color = MeterColors.Text)
+        sync.authError?.let { Text("認証エラー: $it（登録し直してください）", color = MeterColors.Warn) }
+    }
+}
+
+/** Typed connection values, the token, retention and the developer switches. */
+@Composable
+private fun AdvancedPage(
+    settings: AppSettings,
+    tokenConfigured: Boolean,
+    logging: Boolean,
+    enrolling: Boolean,
+    runtime: RuntimeUi,
+    runtimeCallbacks: RuntimeCallbacks,
+    vehicle: VehicleUi?,
+    vehicleCallbacks: VehicleCallbacks,
+    sync: SyncUi?,
+    onSaveSettings: (AppSettings) -> Unit,
+    onSaveToken: (String) -> Unit,
+) {
+    // Keyed by the form fields only: switches stored in AppSettings outside the form must not discard unsaved edits.
     val initial = remember(settings) { SettingsForm.fromSettings(settings) }
     var url by remember(initial) { mutableStateOf(initial.serverBaseUrl) }
     var device by remember(initial) { mutableStateOf(initial.deviceId) }
     var vehicleId by remember(initial) { mutableStateOf(initial.vehicleId) }
     var days by remember(initial) { mutableStateOf(initial.ackedRetentionDays) }
-    var presetId by remember(initial) { mutableStateOf(initial.displayPresetId) }
-    var profileId by remember(initial) { mutableStateOf(initial.measurementProfileId) }
-    var errors by remember { mutableStateOf(emptyList<String>()) }
-    var message by remember { mutableStateOf<String?>(null) }
     var token by remember { mutableStateOf("") }
     var tokenMessage by remember { mutableStateOf<String?>(null) }
-    var pickingItems by remember { mutableStateOf(false) }
-    var showAdvanced by remember { mutableStateOf(false) }
-    val logging = loggerState == LoggerState.LOGGING || loggerState == LoggerState.STARTING
-    // No settings writes while an enrollment is switching the connection (would race with it).
-    val enrolling = enrollment.state == io.github.zawa356.romlogger.core.enrollment.EnrollmentState.InProgress
-
-    Column(
-        modifier.fillMaxSize().background(MeterColors.Background).verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("← メーター", fontSize = 16.sp) }
-            Text("設定", color = MeterColors.Text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        }
-
-        SectionTitle("記録")
-        Text("状態: ${loggerLabel(loggerState)}", color = loggerColor(loggerState))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            // Review P1-3: also not while an adapter check / definition import runs (the service enforces it too).
-            Button(onClick = onStart, enabled = !logging && vehicle?.busy != true) { Text("記録開始") }
-            OutlinedButton(onClick = onStop, enabled = logging) { Text("記録停止") }
-        }
-        Text("登録しなくても端末内に記録できます。", color = MeterColors.Dim, fontSize = 13.sp)
-
-        if (vehicle != null && !vehicle.safetyAcknowledged) VehicleSafetyCard(vehicleCallbacks)
-
-        SectionTitle("車両")
-        Text("車両名: ${enrollment.vehicleDisplayName ?: "未登録"}", color = MeterColors.Text)
-
-        SectionTitle("計測プリセット")
-        val offeredProfiles = measurementProfileIds.filter { it != SelectedItems.ID || settings.selectedEcuParameters.isNotEmpty() }
-        if (offeredProfiles.isEmpty()) {
-            Text("選択可能なプロファイルなし", color = MeterColors.Dim)
-        } else {
-            RadioList(offeredProfiles, profileId, label = { id ->
-                profileLabel(id) + (vehicle?.expectedHz?.get(id)?.let { String.format(java.util.Locale.ROOT, "（見込み 毎秒 約%.0f回）", it) } ?: "")
-            }) { profileId = it }
-        }
-        if (vehicle != null) {
-            OutlinedButton(onClick = { pickingItems = true }, enabled = vehicle.params.isNotEmpty() && !enrolling) { Text("項目を選ぶ") }
-            Text(if (vehicle.params.isEmpty()) "定義XMLを読み込むと、計測・表示する項目を自由に選べます。"
-                else "定義XMLにある項目から、計測する項目と画面に出す項目を自由に選べます。", color = MeterColors.Dim, fontSize = 13.sp)
-            if (pickingItems) {
-                ItemPickerDialog(vehicle.params, settings.selectedEcuParameters, settings.selectedDisplayParameters, vehicleCallbacks.expectedHzOf,
-                    onDismiss = { pickingItems = false },
-                    onSave = { measured, displayed ->
-                        pickingItems = false
-                        errors = emptyList()
-                        message = "選んだ項目を保存しました"
-                        onSaveSettings(settings.copy(selectedEcuParameters = measured, selectedDisplayParameters = displayed,
-                            activeMeasurementProfileId = SelectedItems.ID,
-                            activeDisplayPresetId = if (displayed.isEmpty()) settings.activeDisplayPresetId else SelectedItems.ID))
-                    })
-            }
-        }
-        SectionTitle("表示プリセット")
-        RadioList(displayPresets.map { it.first }, presetId,
-            label = { id ->
-                displayPresets.firstOrNull { it.first == id }?.let { (_, p) -> if (id == p.presetId) p.name else "受信した表示: ${p.name}" } ?: id
-            }) { presetId = it }
-        Text("計測プリセットは記録する項目、表示プリセットは画面に出す項目です（表示しない項目も記録されます）。" +
-            "設定変更はこれ以降のログにのみ適用されます（過去の記録は変更しません）。", color = MeterColors.Dim, fontSize = 13.sp)
-
-        // Normal save keeps the stored connection; unsaved manual-connection edits are not included.
-        Button(onClick = {
-            val input = SettingsFormInput(initial.serverBaseUrl, initial.deviceId, initial.vehicleId, days, presetId, profileId)
-            when (val r = SettingsForm.validate(input, settings)) {
-                is SettingsFormResult.Valid -> { errors = emptyList(); message = "保存しました"; onSaveSettings(r.settings) }
-                is SettingsFormResult.Invalid -> { errors = r.errors; message = null }
-            }
-        }, enabled = !enrolling) { Text("設定を保存") }
-        for (e in errors) Text("・$e", color = MeterColors.Warn)
-        message?.let { Text(it, color = MeterColors.Ok) }
-
-        if (vehicle != null) {
-            SectionTitle("実車（ECU・読み取り専用）")
-            VehicleSection(vehicle, logging, vehicleCallbacks)
-        }
-
-        SectionTitle("位置送信")
-        GnssUploadSection(runtime, runtimeCallbacks)
-
-        SectionTitle("USB自動開始")
-        UsbAutoStartSection(runtime, runtimeCallbacks, showStatus = false)
-
-        if (runtime.remoteTestAvailable || runtime.remotePermissionAvailable) {
-            SectionTitle("遠隔機能")
-            RemotePermissionSection(runtime, runtimeCallbacks)
-            RemoteSessionSection(runtime, runtimeCallbacks, includeAcknowledge = false)
-        }
-
-        if (sync != null) {
-            SectionTitle("同期状態")
-            SyncStateSection(sync)
-        }
-
-        SectionTitle("権限")
-        PermissionSection(runtime, runtimeCallbacks)
-
-        SectionTitle("端末登録")
-        EnrollmentSection(enrollment, settings.serverBaseUrl, logging, enrollmentCallbacks)
-
-        TextButton(onClick = { showAdvanced = !showAdvanced }) {
-            Text(if (showAdvanced) "▼ 詳細設定（開発者向け）" else "▶ 詳細設定（開発者向け）", fontSize = 16.sp)
-        }
-        if (showAdvanced) {
-            SectionTitle("データ保持")
-            OutlinedTextField(days, { days = it }, label = { Text("ACK済みデータ保持日数") }, singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
-            Text("保持日数は上の「設定を保存」で保存されます。", color = MeterColors.Dim, fontSize = 13.sp)
-
-            SectionTitle("手動接続")
-            Text("通常はペアリングコードで登録してください。手動の値は下の「手動接続設定を保存」で保存されます（検証エラーは上に表示）。", color = MeterColors.Dim, fontSize = 13.sp)
-            OutlinedTextField(url, { url = it }, label = { Text("Server URL（手動）") }, singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(device, { device = it }, label = { Text("端末ID (UUID)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(vehicleId, { vehicleId = it }, label = { Text("車両ID (UUID)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            // Manual save changes only the connection; other unsaved edits are not included.
-            Button(onClick = {
-                val input = SettingsFormInput(url, device, vehicleId, initial.ackedRetentionDays, initial.displayPresetId, initial.measurementProfileId)
-                when (val r = SettingsForm.validate(input, settings)) {
-                    is SettingsFormResult.Valid -> { errors = emptyList(); message = "保存しました"; onSaveSettings(r.settings) }
-                    is SettingsFormResult.Invalid -> { errors = r.errors; message = null }
-                }
-            }, enabled = !enrolling) { Text("手動接続設定を保存") }
-
-            SectionTitle("端末トークン")
-            Text(if (tokenConfigured) "トークン: 設定済み（表示しません）" else "トークン: 未設定",
-                color = if (tokenConfigured) MeterColors.Ok else MeterColors.Caution)
-            OutlinedTextField(token, { token = it }, label = { Text("新しいトークン（上書き）") }, singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                modifier = Modifier.fillMaxWidth())
-            Button(enabled = !enrolling, onClick = {
-                val err = SettingsForm.tokenError(token)
-                if (err == null) {
-                    onSaveToken(token)
-                    token = ""
-                    tokenMessage = "トークンを保存しました"
-                } else {
-                    tokenMessage = err
-                }
-            }) { Text("トークンを保存") }
-            tokenMessage?.let { Text(it, color = MeterColors.Dim) }
-
-            SectionTitle("診断")
-            UsbStatusLine(runtime)
-            sync?.lastError?.let { Text("同期の最終エラー: $it", color = MeterColors.Dim) }
-            DeviceSensorSection(runtime, runtimeCallbacks)
-            if (vehicle != null) DebugModeSection(vehicle, logging, vehicleCallbacks)
-            if (runtime.remoteTestAvailable || runtime.remotePermissionAvailable) UnknownRemoteAckButton(runtimeCallbacks)
-        }
+    var daysResult by remember { mutableStateOf<List<String>?>(null) }
+    var connectionResult by remember { mutableStateOf<List<String>?>(null) }
+    // Each button saves its own fields only; an empty list means saved.
+    fun save(input: SettingsFormInput): List<String> = when (val r = SettingsForm.validate(input, settings)) {
+        is SettingsFormResult.Valid -> { onSaveSettings(r.settings); emptyList() }
+        is SettingsFormResult.Invalid -> r.errors
     }
+
+    @Composable
+    fun Result(errors: List<String>?) {
+        if (errors != null && errors.isEmpty()) Text("保存しました", color = MeterColors.Ok)
+        for (e in errors.orEmpty()) Text(e, color = MeterColors.Warn)
+    }
+
+    if (vehicle != null) DebugModeSection(vehicle, logging, vehicleCallbacks)
+    DeviceSensorSection(runtime, runtimeCallbacks)
+    UsbStatusLine(runtime)
+    sync?.lastError?.let { Text("同期の最終エラー: $it", color = MeterColors.GaugeText) }
+    if (runtime.remoteTestAvailable || runtime.remotePermissionAvailable) UnknownRemoteAckButton(runtimeCallbacks)
+
+    SectionTitle("データ保持")
+    OutlinedTextField(days, { days = it; daysResult = null }, label = { Text("送信済みデータの保持日数") }, singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+    Button(enabled = !enrolling, onClick = { daysResult = save(initial.copy(ackedRetentionDays = days)) }) { Text("保持日数を保存") }
+    Result(daysResult)
+
+    SectionTitle("手動接続")
+    OutlinedTextField(url, { url = it; connectionResult = null }, label = { Text("Server URL（手動）") }, singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(device, { device = it; connectionResult = null }, label = { Text("端末ID (UUID)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(vehicleId, { vehicleId = it; connectionResult = null }, label = { Text("車両ID (UUID)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    Button(enabled = !enrolling, onClick = { connectionResult = save(initial.copy(serverBaseUrl = url, deviceId = device, vehicleId = vehicleId)) }) { Text("手動接続設定を保存") }
+    Result(connectionResult)
+
+    SectionTitle("端末トークン")
+    Text(if (tokenConfigured) "設定済み" else "未設定", color = if (tokenConfigured) MeterColors.Ok else MeterColors.Caution)
+    OutlinedTextField(token, { token = it }, label = { Text("新しいトークン（上書き）") }, singleLine = true,
+        visualTransformation = PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+        modifier = Modifier.fillMaxWidth())
+    Button(enabled = !enrolling, onClick = {
+        val err = SettingsForm.tokenError(token)
+        if (err == null) {
+            onSaveToken(token)
+            token = ""
+            tokenMessage = "トークンを保存しました"
+        } else {
+            tokenMessage = err
+        }
+    }) { Text("トークンを保存") }
+    tokenMessage?.let { Text(it, color = MeterColors.GaugeText) }
 }

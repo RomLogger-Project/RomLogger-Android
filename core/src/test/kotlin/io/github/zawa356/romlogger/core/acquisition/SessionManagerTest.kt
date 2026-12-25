@@ -81,6 +81,24 @@ class SessionManagerTest {
         }
     }
 
+    @Test fun peaksCoverEverySampleOfTheRunAndCanBeCleared() {
+        val s = session(spool())
+        val ecu = FakeSource(ChannelKind.ECU)
+        fun peak() = s.snapshot.value.peaks["ecu.boost"]
+        s.start(rev(params = SP.ECU_ALL), listOf(bind(ecu, listOf("ecu.boost"))))
+        for (v in listOf(10.0, 95.0, -60.0, 20.0)) ecu.emit(now.get(), "ecu.boost" to v)
+        assertEquals(ValuePeak(-60.0, 95.0), peak())
+        s.clearPeaks()
+        assertEquals(null, peak())
+        ecu.emit(now.get(), "ecu.boost" to 5.0)
+        assertEquals(ValuePeak(5.0, 5.0), peak())
+        s.stop()
+        assertEquals(ValuePeak(5.0, 5.0), peak(), "still readable after the drive")
+        s.start(rev(params = SP.ECU_ALL), listOf(bind(FakeSource(ChannelKind.ECU), listOf("ecu.boost"))))
+        assertEquals(null, peak())
+        s.stop()
+    }
+
     @Test fun sequenceIsUniqueAcrossChannelsAndKinds() {
         val sp = spool()
         val s = session(sp)

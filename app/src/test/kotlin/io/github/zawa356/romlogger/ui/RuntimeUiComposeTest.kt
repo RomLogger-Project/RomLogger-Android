@@ -69,8 +69,7 @@ class RuntimeUiComposeTest {
             }
         }
         compose.onNodeWithText("位置情報（GNSS）をServerへ送信").assertExists()
-        compose.onNodeWithText("OFFにしても、端末内の記録（位置情報を含む）は続きます", substring = true).assertExists()
-        compose.onNodeWithText("あとでONに戻しても、それらは送信されません", substring = true).assertExists()
+        compose.onNodeWithText("OFFの間の位置は端末にだけ残り、後でONに戻しても送信しません。").assertExists()
         compose.onNodeWithText("切替を反映中", substring = true).assertExists()
         // Second switch in the section (the first is USB auto-start).
         compose.onAllNodes(isToggleable())[1].assertIsOn().performClick()
@@ -97,7 +96,7 @@ class RuntimeUiComposeTest {
 
     @Test fun remotePermissionIsHiddenUnlessTheBuildOffersIt() {
         compose.setContent { RomLoggerTheme { RuntimeSection(RuntimeUi(), RuntimeCallbacks()) } }
-        compose.onNodeWithText("遠隔からの計測・表示の変更を許可").assertDoesNotExist()
+        compose.onNodeWithText("AIからの操作を許可").assertDoesNotExist()
     }
 
     @Test fun remotePermissionSwitchForwardsTheChoice() {
@@ -105,7 +104,7 @@ class RuntimeUiComposeTest {
         compose.setContent {
             RomLoggerTheme { RemotePermissionSection(RuntimeUi(remotePermissionAvailable = true), RuntimeCallbacks(onSetRemotePermission = { set += it })) }
         }
-        compose.onNodeWithText("遠隔からの計測・表示の変更を許可").assertExists()
+        compose.onNodeWithText("AIからの操作を許可").assertExists()
         compose.onNodeWithText("この記録で試験を開始").assertDoesNotExist()
         compose.onNode(androidx.compose.ui.test.isToggleable()).performClick()
         org.junit.Assert.assertEquals(listOf(true), set)
@@ -138,8 +137,7 @@ class RuntimeUiComposeTest {
             }
         }
         compose.onNodeWithText("【debug】端末のGNSS/IMUを実測で記録").assertExists()
-        compose.onNodeWithText("アダプターへは何も送信しません", substring = true).assertExists()
-        compose.onNodeWithText("GNSSは未記録になります（値を補いません）", substring = true).assertExists()
+        compose.onNodeWithText("ECUは取得しません", substring = true).assertExists()
         // Third switch in the section (USB auto-start, GNSS upload, device sensors).
         compose.onAllNodes(isToggleable())[2].assertIsOff().performClick()
         assertEquals(true, mode)
@@ -166,11 +164,10 @@ class RuntimeUiComposeTest {
             cautions = listOf("位置権限なし: GNSS未記録（ECU/IMUは継続）"),
         )
         compose.setContent { RomLoggerTheme { MeterScreen(state, onOpenSettings = {}) } }
-        compose.onNodeWithText("SYNTHETIC / 合成データ").assertExists()
+        compose.onNodeWithText("合成データ").assertExists()
         compose.onNodeWithText("記録中").assertExists()
-        compose.onNodeWithText("USB接続 / 自動開始").assertExists()
-        compose.onNodeWithText("位置権限なし: GNSS未記録（ECU/IMUは継続）").assertExists()
-        compose.onNodeWithText("最終ACK 3.0s前").assertExists()
+        compose.onNodeWithText("位置権限なし ›").assertExists()
+        for (t in listOf("USB接続 / 自動開始", "位置権限なし: GNSS未記録（ECU/IMUは継続）", "最終ACK 3.0s前")) assertTrue(t, headerItems(state).any { it.text == t })
         compose.onNodeWithText("42").assertExists() // boost value (synthetic)
         // Widgets without a value show 未取得, never 0.
         assertTrue(compose.onAllNodesWithText("未取得").fetchSemanticsNodes().size >= 5)
@@ -200,12 +197,10 @@ class RuntimeUiComposeTest {
         )
         assertFalse(state.anySynthetic)
         compose.setContent { RomLoggerTheme { MeterScreen(state, onOpenSettings = {}) } }
-        compose.onNodeWithText("SYNTHETIC / 合成データ").assertDoesNotExist()
+        compose.onNodeWithText("合成データ").assertDoesNotExist()
         compose.onNodeWithText("合成").assertDoesNotExist()
-        compose.onNodeWithText("ECU:非対応").assertExists()
-        compose.onNodeWithText("GNSS:接続中").assertExists()
-        compose.onNodeWithText("IMU:取得中").assertExists()
-        assertTrue(compose.onAllNodesWithText("実測").fetchSemanticsNodes().isNotEmpty())
+        compose.onNodeWithText("ECU 非対応 ›").assertExists()
+        for (t in listOf("ECU:非対応", "GNSS:接続中", "IMU:取得中")) assertTrue(t, headerItems(state).any { it.text == t })
         compose.onNodeWithText("古い", substring = true).assertExists() // GNSS speed 10 s old (stale after 3 s)
         assertTrue(compose.onAllNodesWithText("未取得").fetchSemanticsNodes().isNotEmpty()) // ECU widgets, never 0
     }

@@ -82,7 +82,7 @@ object MeterUiStateBuilder {
         runStartedAtMs: Long? = null,
         vehicle: VehicleUi? = null,
     ): MeterUiState {
-        val widgets = WidgetStateResolver.resolveAll(preset, snapshot.latest, nowMs)
+        val widgets = WidgetStateResolver.resolveAll(preset, snapshot.latest, nowMs, snapshot.peaks)
         val anySynthetic = widgets.any { it.provenance == Provenance.SYNTHETIC } ||
             snapshot.latest.values.any { it.provenance == Provenance.SYNTHETIC }
         val sources = ChannelKind.entries.mapNotNull { ch ->
@@ -143,7 +143,7 @@ internal fun missingReason(d: WidgetDisplay, sources: List<SourceChip>, loggerSt
         SourceStatus.UNSUPPORTED, SourceStatus.UNAVAILABLE, SourceStatus.PERMISSION_DENIED, SourceStatus.ERROR ->
             "欠測: ${channelLabel(ch)}${sourceLabel(st)}"
         SourceStatus.CONNECTING -> "${channelLabel(ch)}接続待ち"
-        SourceStatus.RUNNING -> if (loggerState == LoggerState.LOGGING) "この項目は未受信" else null
+        SourceStatus.RUNNING -> if (loggerState == LoggerState.LOGGING) "未受信" else null
         SourceStatus.IDLE -> null
     }
 }

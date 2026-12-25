@@ -107,12 +107,14 @@ record install_v1 PASS "$(basename "$V1") versionCode=$C1, meter shown"
 
 open_settings || abort open_settings "settings not shown"
 set_debug_mode true || abort debug_mode "debug mode not switched on"
+open_page "車両" || abort vehicle_page "車両 page not found"
 tap_slow exact "合成SSM（試験用・合成データ）" || abort source_mode "合成SSM option not found"
 tap_slow exact "合成デモ定義を読込（合成）" || abort definition "合成デモ定義 button not found"
 sleep 4
 slow_find regex "^▶ 項目の対応状況（読取可能 [1-9]" >/dev/null || abort definition "definition not active after import"
 record setup_v1 PASS "synthetic SSM source and synthetic definition active"
 
+open_page "送信と登録" || abort pairing "送信と登録 page not found"
 tap_slow exact "Server URL (https://...)" || abort pairing "Server URL field not found"
 type_text "$URL" || abort pairing "keyboard not closed after the URL"
 dump_ui; find_node exact "$URL" >/dev/null || abort pairing "typed URL not in the field"

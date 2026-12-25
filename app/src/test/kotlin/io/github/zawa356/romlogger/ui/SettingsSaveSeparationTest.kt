@@ -27,20 +27,20 @@ class SettingsSaveSeparationTest {
     private fun show(saved: MutableList<AppSettings>, enrollment: EnrollmentUi = EnrollmentUi()) = compose.setContent {
         RomLoggerTheme {
             SettingsScreen(base, true, BuiltInDisplayPresets.all.map { it.presetId to it }, listOf("standard"), LoggerState.STOPPED,
-                onSaveSettings = { saved += it }, onSaveToken = {}, onStart = {}, onStop = {}, onBack = {},
+                onSaveSettings = { saved += it }, onSaveToken = {}, onBack = {},
                 enrollment = enrollment)
         }
     }
 
-    @Test fun normalSaveIgnoresUnsavedManualConnectionEdits() {
+    @Test fun retentionSaveIgnoresUnsavedManualConnectionEdits() {
         val saved = mutableListOf<AppSettings>()
         show(saved)
-        compose.onNodeWithText("▶ 詳細設定（開発者向け）").performScrollTo().performClick()
+        compose.onNodeWithText(SettingsPage.ADVANCED.label).performScrollTo().performClick()
         compose.onNodeWithText("Server URL（手動）").performScrollTo().performTextClearance()
         compose.onNodeWithText("Server URL（手動）").performTextInput("https://other.example.test")
-        compose.onNodeWithText("ACK済みデータ保持日数").performScrollTo().performTextClearance()
-        compose.onNodeWithText("ACK済みデータ保持日数").performTextInput("3")
-        compose.onNodeWithText("設定を保存").performScrollTo().performClick()
+        compose.onNodeWithText("送信済みデータの保持日数").performScrollTo().performTextClearance()
+        compose.onNodeWithText("送信済みデータの保持日数").performTextInput("3")
+        compose.onNodeWithText("保持日数を保存").performScrollTo().performClick()
         assertEquals(1, saved.size)
         assertEquals("https://logger.example.test", saved[0].serverBaseUrl)
         assertEquals(base.deviceId, saved[0].deviceId)
@@ -50,9 +50,9 @@ class SettingsSaveSeparationTest {
     @Test fun manualSaveChangesOnlyTheConnection() {
         val saved = mutableListOf<AppSettings>()
         show(saved)
-        compose.onNodeWithText("▶ 詳細設定（開発者向け）").performScrollTo().performClick()
-        compose.onNodeWithText("ACK済みデータ保持日数").performScrollTo().performTextClearance()
-        compose.onNodeWithText("ACK済みデータ保持日数").performTextInput("3")
+        compose.onNodeWithText(SettingsPage.ADVANCED.label).performScrollTo().performClick()
+        compose.onNodeWithText("送信済みデータの保持日数").performScrollTo().performTextClearance()
+        compose.onNodeWithText("送信済みデータの保持日数").performTextInput("3")
         compose.onNodeWithText("Server URL（手動）").performScrollTo().performTextClearance()
         compose.onNodeWithText("Server URL（手動）").performTextInput("https://other.example.test")
         compose.onNodeWithText("手動接続設定を保存").performScrollTo().performClick()
@@ -63,6 +63,8 @@ class SettingsSaveSeparationTest {
 
     @Test fun savesDisabledWhileEnrolling() {
         show(mutableListOf(), EnrollmentUi(state = EnrollmentState.InProgress))
-        compose.onNodeWithText("設定を保存").performScrollTo().assertIsNotEnabled()
+        compose.onNodeWithText("Monitor").assertIsNotEnabled()
+        compose.onNodeWithText(SettingsPage.ADVANCED.label).performScrollTo().performClick()
+        compose.onNodeWithText("保持日数を保存").performScrollTo().assertIsNotEnabled()
     }
 }

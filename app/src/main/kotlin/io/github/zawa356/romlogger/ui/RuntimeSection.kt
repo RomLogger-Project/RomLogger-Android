@@ -99,11 +99,7 @@ fun PermissionSection(ui: RuntimeUi, callbacks: RuntimeCallbacks) {
             OutlinedButton(onClick = callbacks.onRequestPermissions, enabled = ui.canRequestPermissions) { Text("権限を許可") }
             OutlinedButton(onClick = callbacks.onOpenAppSettings) { Text("アプリ設定を開く") }
         }
-        Text(
-            "拒否しても記録は止まりません（位置なし=GNSS未記録、通知なし=常駐通知が非表示）。" +
-                "再度表示されない場合はアプリ設定から許可してください。",
-            color = MeterColors.Dim, fontSize = 13.sp,
-        )
+        Hint("許可しなくても記録できます。")
     }
 }
 
@@ -115,20 +111,15 @@ fun UsbAutoStartSection(ui: RuntimeUi, callbacks: RuntimeCallbacks, showStatus: 
             Text("USB接続で記録を自動開始", color = MeterColors.Text, modifier = Modifier.weight(1f))
             Switch(checked = ui.usbAutoStart, onCheckedChange = callbacks.onSetUsbAutoStart)
         }
-        Text(
-            "アダプターを接続したとき、または接続したままアプリを開いたときに記録を開始し、自動開始した記録はアダプターが外れて" +
-                "${UsbAutoStartController.DEFAULT_DETACH_GRACE_MS / 1000}秒以内に戻らなければ停止します。" +
-                "手動で開始した記録は止めません。自動開始した記録は、エンジン始動前など ECU が応答しない間も最長約30分待って読み取りを始めます。" +
-                "停止ボタンで止めたときは、アダプターが${UsbAutoStartController.DEFAULT_DETACH_GRACE_MS / 1000}秒以上外れるか、本体が同じ時間以上スリープする（エンジン停止など）まで自動開始しません。",
-            color = MeterColors.Dim, fontSize = 13.sp,
-        )
+        Hint("アダプターが外れて${UsbAutoStartController.DEFAULT_DETACH_GRACE_MS / 1000}秒たつと止まります。" +
+            "停止ボタンで止めた後は、次にエンジンをかけるまで自動では始まりません。")
         if (showStatus) UsbStatusLine(ui)
     }
 }
 
 @Composable
 fun UsbStatusLine(ui: RuntimeUi) {
-    Text("USB: ${ui.usbStatus ?: "接続なし"}", color = MeterColors.Dim)
+    Text("USB: ${ui.usbStatus ?: "接続なし"}", color = MeterColors.GaugeText)
 }
 
 /** GNSS upload privacy switch (S3-D). */
@@ -139,14 +130,7 @@ fun GnssUploadSection(ui: RuntimeUi, callbacks: RuntimeCallbacks) {
             Text("位置情報（GNSS）をServerへ送信", color = MeterColors.Text, modifier = Modifier.weight(1f))
             Switch(checked = ui.gnssUpload, onCheckedChange = callbacks.onSetGnssUpload)
         }
-        Text(
-            "OFFにしても、端末内の記録（位置情報を含む）は続きます。OFFの間に記録した位置情報と、" +
-                "OFFにした時点で未送信だった位置情報はServerへ送りません。あとでONに戻しても、それらは送信されません" +
-                "（ONに戻した後の記録から送信します）。送信済みのデータはServerから削除されません。" +
-                "加速度・ジャイロ（IMU）とECUのデータの送信には影響しません。" +
-                "位置の値を含まない記録の区切りや取得状態の通知は、OFF中も送信します。",
-            color = MeterColors.Dim, fontSize = 13.sp,
-        )
+        Hint("OFFの間の位置は端末にだけ残り、後でONに戻しても送信しません。")
         if (ui.gnssUploadPending) Text("切替を反映中…（通信中の送信の完了を待っています）", color = MeterColors.Caution)
         if (ui.gnssUploadFailed) Text(gnssUploadFailureText(ui.gnssUpload), color = MeterColors.Caution)
     }
@@ -158,24 +142,12 @@ fun RemotePermissionSection(ui: RuntimeUi, callbacks: RuntimeCallbacks) {
     if (!ui.remotePermissionAvailable) return
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("遠隔からの計測・表示の変更を許可", color = MeterColors.Text, modifier = Modifier.weight(1f))
+            Text("AIからの操作を許可", color = MeterColors.Text, modifier = Modifier.weight(1f))
             Switch(checked = ui.remotePermission, onCheckedChange = callbacks.onSetRemotePermission)
         }
-        Text(
-            "ONにすると、記録中だけServerから計測計画（読み取り項目と周期だけ）を受け取り、記録を続けたまま切り替えます。" +
-                "設定は次の記録やアプリの再起動後も続き、OFFにすると新しい変更を受け取りません。" +
-                "AIに頼んだ記録開始も受け取ります。停止した後でも、停止より後に頼んだものなら記録を始めます。" +
-                "そのため、記録していない間も通知を出してServerへ10秒ごとに確認します（アダプターがない状態が30分続くと終わります）。" +
-                "Serverからこの設定をONにすることはできません。" +
-                "ECUを読み取れていない間は計測を切り替えません。" +
-                "切替の直後にECUを正常に読み取れなかった場合は、安全を確認できるときだけ元の計測に1回戻し、" +
-                "戻せないときはその記録のECU読取を停止します（位置と加速度の記録は続きます）。" +
-                "メーターの表示項目の変更も受け取り、走行中でもすぐに切り替えます。計測には影響しません。" +
-                "OFFの間も、受け取り済みの変更の結果だけはServerへ報告します。",
-            color = MeterColors.Dim, fontSize = 13.sp,
-        )
+        Hint("計測する項目と画面表示の変更、記録の開始ができます。ECUへの書き込みは行いません。")
         ui.remoteDisplay.lastProblem?.let {
-            Text("前回の表示変更は反映していません（${displayReasonText(it)}）", color = MeterColors.Dim)
+            Text("前回の表示変更は反映していません（${displayReasonText(it)}）", color = MeterColors.GaugeText)
         }
         if (ui.aiChangesSuspended) AiSuspensionSection(callbacks)
     }
@@ -226,14 +198,7 @@ fun RemoteSessionSection(ui: RuntimeUi, callbacks: RuntimeCallbacks, includeAckn
         }
         if (ui.aiChangesSuspended && !ui.remotePermissionAvailable) AiSuspensionSection(callbacks)
         if (includeAcknowledge) UnknownRemoteAckButton(callbacks)
-        Text(
-            "記録中のみ開始できます。開始すると、承認済みの計測計画（読み取り項目と周期だけ）をServerから受け取り、" +
-                "この記録の中で切り替えます。記録の停止・別の記録・60分経過・アプリ再起動で自動的に終了します。" +
-                "Serverから有効にすることはできません。状態はメーター上部に表示されます。" +
-                "「結果不明」は再実行しません。端末の実際の計測状態を確認してから確認済みにしてください" +
-                "（Server側は管理者が別途終結します）。",
-            color = MeterColors.Dim, fontSize = 13.sp,
-        )
+        Hint("記録中だけ使えます。60分で自動的に終わります。")
     }
 }
 
@@ -251,12 +216,7 @@ fun DeviceSensorSection(ui: RuntimeUi, callbacks: RuntimeCallbacks) {
             Text("【debug】端末のGNSS/IMUを実測で記録", color = MeterColors.Text, modifier = Modifier.weight(1f))
             Switch(checked = ui.deviceSensorMode, onCheckedChange = callbacks.onSetDeviceSensorMode)
         }
-        Text(
-            "ONにすると次回の記録開始から、位置（GNSS）と加速度・ジャイロ（IMU）を端末のセンサーで実測します。" +
-                "ECUは未対応のまま取得せず、アダプターへは何も送信しません。合成データは記録しません。" +
-                "位置権限がない場合、GNSSは未記録になります（値を補いません）。OFFで合成データ（MOCK）に戻ります。",
-            color = MeterColors.Dim, fontSize = 13.sp,
-        )
+        Hint("次の記録から、GNSSとIMUを端末のセンサーで実測します。ECUは取得しません。")
     }
 }
 

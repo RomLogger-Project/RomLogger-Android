@@ -53,7 +53,7 @@ class EnrollmentSectionComposeTest {
         show(EnrollmentUi(vehicleDisplayName = "合成車両A", connectionConfigured = true, pendingRecords = 12),
             url = "https://logger.example.test") { u, c -> calls += u to c }
         compose.onNodeWithText("登録済み: 合成車両A").assertExists()
-        compose.onNodeWithText("接続設定: 有効").assertExists()
+        compose.onNodeWithText("接続設定が未完了", substring = true).assertDoesNotExist()
         // S6: no re-entry while registered; the fields appear only on request.
         compose.onNodeWithText("ペアリングコード（8桁）").assertDoesNotExist()
         compose.onNodeWithText("別のServer・車両で登録し直す").performClick()

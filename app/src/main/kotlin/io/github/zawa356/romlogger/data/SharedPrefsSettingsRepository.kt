@@ -48,6 +48,7 @@ class SharedPrefsSettingsRepository internal constructor(
         private const val K_PRESET = "active_display_preset_id"
         private const val K_SELECTED_ECU = "selected_ecu_parameters"
         private const val K_SELECTED_DISPLAY = "selected_display_parameters"
+        private const val K_SELECTED_STYLES = "selected_display_styles"
         private const val K_MODE = "acquisition_mode"
         private const val K_GNSS_HZ = "gnss_hz"
         private const val K_IMU_HZ = "imu_hz"
@@ -66,6 +67,9 @@ class SharedPrefsSettingsRepository internal constructor(
                 activeDisplayPresetId = p.getString(K_PRESET, null) ?: defaultDisplayPresetId,
                 selectedEcuParameters = p.idList(K_SELECTED_ECU),
                 selectedDisplayParameters = p.idList(K_SELECTED_DISPLAY),
+                selectedDisplayStyles = p.idList(K_SELECTED_STYLES).mapNotNull { line ->
+                    line.split('\t').takeIf { it.size == 2 }?.let { it[0] to it[1] }
+                }.toMap(),
                 acquisitionMode = p.getString(K_MODE, null)
                     ?.let { name -> AcquisitionMode.entries.firstOrNull { it.name == name } }
                     ?: d.acquisitionMode,
@@ -88,6 +92,7 @@ class SharedPrefsSettingsRepository internal constructor(
                 .putString(K_PRESET, s.activeDisplayPresetId)
                 .putString(K_SELECTED_ECU, s.selectedEcuParameters.joinToString("\n"))
                 .putString(K_SELECTED_DISPLAY, s.selectedDisplayParameters.joinToString("\n"))
+                .putString(K_SELECTED_STYLES, s.selectedDisplayStyles.entries.joinToString("\n") { "${it.key}\t${it.value}" })
                 .putString(K_MODE, s.acquisitionMode.name)
                 .putString(K_GNSS_HZ, s.gnssHz.toString())
                 .putString(K_IMU_HZ, s.imuHz.toString())

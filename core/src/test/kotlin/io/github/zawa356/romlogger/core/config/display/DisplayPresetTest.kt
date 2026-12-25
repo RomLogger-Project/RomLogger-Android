@@ -1,6 +1,7 @@
 package io.github.zawa356.romlogger.core.config.display
 
 import io.github.zawa356.romlogger.core.acquisition.LatestValue
+import io.github.zawa356.romlogger.core.acquisition.ValuePeak
 import io.github.zawa356.romlogger.core.model.ChannelKind
 import io.github.zawa356.romlogger.core.model.ParamValue
 import io.github.zawa356.romlogger.core.model.Provenance
@@ -23,6 +24,19 @@ class DisplayPresetTest {
 
     private fun rejected(p: DisplayPreset): List<String> =
         assertIs<PresetValidation.Rejected>(DisplayPresetValidator.validate(p)).reasons
+
+    @Test fun peaksAreShownInTheUnitOfTheWidget() {
+        val now = 1_000_000L
+        val latest = LatestValue(ParamValue("ecu.engine_speed", 10.0), ChannelKind.ECU, Provenance.MEASURED, now)
+        val w = widget(min = -100.0, max = 100.0, decimals = 1)
+        val d = WidgetStateResolver.resolve(w, latest, now, ValuePeak(-50.0, 250.0))
+        assertEquals(PeakDisplay("-50.0", 0.25f) to PeakDisplay("250.0", 1f), d.peakLow to d.peakHigh)
+        // A negative scale swaps the two.
+        val n = WidgetStateResolver.resolve(w.copy(scale = -1.0), latest, now, ValuePeak(-50.0, 20.0))
+        assertEquals("-20.0" to "50.0", n.peakLow!!.text to n.peakHigh!!.text)
+        assertNull(WidgetStateResolver.resolve(w, latest, now).peakHigh)
+        assertNull(WidgetStateResolver.resolve(w, null, now, ValuePeak(1.0, 2.0)).peakHigh)
+    }
 
     @Test fun builtInsLoadAndUseKnownParameters() {
         val ids = BuiltInDisplayPresets.all.map { it.presetId }
