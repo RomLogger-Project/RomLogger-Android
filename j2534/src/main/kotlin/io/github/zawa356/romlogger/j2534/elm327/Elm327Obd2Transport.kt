@@ -2,6 +2,7 @@ package io.github.zawa356.romlogger.j2534.elm327
 
 import io.github.zawa356.romlogger.j2534.obd.Obd2Transport
 import io.github.zawa356.romlogger.j2534.obd.Obd2TransportException
+import io.github.zawa356.romlogger.j2534.obd.ObdOnUds
 
 /**
  * [Obd2Transport] over a started [Elm327Session], for one ECU.
@@ -58,12 +59,21 @@ class Elm327Obd2Transport @JvmOverloads constructor(
     var foreignAnswers = 0
         private set
 
+    private val obdOnUds = info.obdOnUds && target == null
+
     private val queue = ArrayDeque<ByteArray>()
     private val unanswered = HashMap<List<Byte>, Long>()
 
     override fun send(request: ByteArray, functional: Boolean) {
         queue.clear()
         lastFailure = null
+        val uds = if (obdOnUds) ObdOnUds.request(request) else null
+        if (uds == null) return exchange(request, functional)
+        exchange(uds, functional)
+        for (i in queue.indices) queue[i] = ObdOnUds.answer(queue[i])
+    }
+
+    private fun exchange(request: ByteArray, functional: Boolean) {
         val to = destination(functional)
         // Before anything is written, addressing included.
         if (session.ready) session.refusal(request, to)?.let { raise(Elm327Reply.Failed(Elm327Error.REFUSED, it)) }
@@ -113,6 +123,8 @@ class Elm327Obd2Transport @JvmOverloads constructor(
     private fun answers(p: ByteArray, request: ByteArray): Boolean {
         if (p[0] == 0x7F.toByte()) return p.size >= 2 && p[1] == request[0]
         if (p[0].toInt() and 0xFF != (request[0].toInt() and 0xFF) + 0x40) return false
+        // An SSM answer does not repeat the address, only the length can be compared (SsmCanClient).
+        if (request[0].toInt() and 0xFF >= 0xA0) return true
         val idBytes = if (request[0].toInt() == 0x22) 2 else 1
         // A batch may be answered from any of its members on; others name one identifier.
         if (request[0].toInt() == 0x01 && request.size > 2) return p.size > 1 && request.drop(1).contains(p[1])
@@ -153,7 +165,7 @@ class Elm327Obd2Transport @JvmOverloads constructor(
     }
 
     private fun mayBroadcast(request: ByteArray) {
-        if (request.isEmpty() || request[0].toInt() !in FUNCTIONAL_SERVICES) {
+        if (request.isEmpty() || request[0].toInt() !in FUNCTIONAL_SERVICES && !(obdOnUds && ObdOnUds.refusal(request) == null)) {
             raise(Elm327Reply.Failed(Elm327Error.REFUSED, "this request is meant for one ECU, but the adapter cannot address it"))
         }
     }

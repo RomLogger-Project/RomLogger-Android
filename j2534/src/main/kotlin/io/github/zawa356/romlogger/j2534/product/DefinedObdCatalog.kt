@@ -23,6 +23,13 @@ internal sealed interface Recipe {
     data object None : Recipe
 }
 
+internal fun vocabularyOf(items: List<ObdItem>): ParameterCatalog {
+    val byId = items.associate { it.parameterId to ParameterDef(it.parameterId, it.name, it.unit, ChannelKind.ECU) }
+    return object : ParameterCatalog {
+        override fun find(parameterId: String): ParameterDef? = byId[parameterId]
+    }
+}
+
 /**
  * The items of generic OBD-II and of one manufacturer set.
  *
@@ -35,8 +42,7 @@ internal class DefinedObdCatalog(val maker: ManufacturerDefinition?) : ObdCatalo
 
     val recipes: Map<String, Recipe>
 
-    /** Items that change slowly, for [ObdReadSchedule]. */
-    val slow: Set<String>
+    override val slow: Set<String>
     override val items: List<ObdItem>
 
     init {
@@ -68,12 +74,7 @@ internal class DefinedObdCatalog(val maker: ManufacturerDefinition?) : ObdCatalo
         slow = how.filter { (_, r) -> r is Recipe.Pid && r.pid in SLOW_PIDS || r is Recipe.Maker && r.parameter.key.unit == "°C" }.keys.toSet()
     }
 
-    override val vocabulary: ParameterCatalog = run {
-        val byId = items.associate { it.parameterId to ParameterDef(it.parameterId, it.name, it.unit, ChannelKind.ECU) }
-        object : ParameterCatalog {
-            override fun find(parameterId: String): ParameterDef? = byId[parameterId]
-        }
-    }
+    override val vocabulary: ParameterCatalog = vocabularyOf(items)
 
     override val fingerprint: String = run {
         val text = items.joinToString("\n", "obd-catalog 1\n") { "${it.parameterId}|${it.name}|${it.unit}|${it.confidence}|${definition(recipes.getValue(it.parameterId))}" }
@@ -96,7 +97,7 @@ internal class DefinedObdCatalog(val maker: ManufacturerDefinition?) : ObdCatalo
         const val MAP = 0x0B
         const val BARO = 0x33
 
-        /** Same meaning and unit as the core's item. Not mapped: IAM, knock correction and A/F, which J1979 does not have. */
+        /** Same meaning and unit as the core's item. Not mapped: IAM and knock correction, which J1979 does not have, and A/F, which it has as λ (another unit). */
         private val STANDARD = mapOf(
             StandardParameters.ENGINE_SPEED to 0x0C, StandardParameters.THROTTLE to 0x11, StandardParameters.COOLANT_TEMP to 0x05,
             StandardParameters.INTAKE_AIR_TEMP to 0x0F, StandardParameters.VEHICLE_SPEED to 0x0D, StandardParameters.IGNITION_TIMING to 0x0E,
@@ -125,9 +126,33 @@ internal class DefinedObdCatalog(val maker: ManufacturerDefinition?) : ObdCatalo
             0x4C to ("commanded_throttle" to "スロットル開度（目標）"),
             0x5C to ("oil_temp" to "エンジン油温"),
             0x5E to ("fuel_rate" to "燃料消費率"),
+            0x14 to ("o2_voltage_b1s1" to "O2センサー電圧 バンク1 前"),
+            0x15 to ("o2_voltage_b1s2" to "O2センサー電圧 バンク1 後"),
+            0x22 to ("rail_pressure_relative" to "燃料レール圧（吸気管圧との差）"),
+            0x23 to ("rail_pressure" to "燃料レール圧（直噴・ディーゼル）"),
+            0x24 to ("lambda_b1s1" to "実測空燃比（λ）バンク1 前"),
+            0x25 to ("lambda_b1s2" to "実測空燃比（λ）バンク1 後"),
+            0x2C to ("commanded_egr" to "EGR 開度（目標）"),
+            0x2D to ("egr_error" to "EGR 誤差"),
+            0x2E to ("evap_purge" to "エバポパージ（目標）"),
+            0x34 to ("lambda_b1s1_current" to "実測空燃比（λ）バンク1 前（電流式）"),
+            0x35 to ("lambda_b1s2_current" to "実測空燃比（λ）バンク1 後（電流式）"),
+            0x3C to ("catalyst_temp_b1s1" to "触媒温度 バンク1 前"),
+            0x3D to ("catalyst_temp_b2s1" to "触媒温度 バンク2 前"),
+            0x3E to ("catalyst_temp_b1s2" to "触媒温度 バンク1 後"),
+            0x3F to ("catalyst_temp_b2s2" to "触媒温度 バンク2 後"),
+            0x47 to ("throttle_b" to "スロットル開度 B"),
+            0x52 to ("ethanol" to "エタノール濃度"),
+            0x59 to ("rail_pressure_absolute" to "燃料レール圧（絶対圧）"),
+            0x5A to ("relative_accelerator" to "アクセル開度（相対）"),
+            0x5B to ("hybrid_battery" to "駆動用バッテリー残量"),
+            0x5D to ("injection_timing" to "燃料噴射時期"),
+            0x61 to ("demanded_torque" to "要求トルク"),
+            0x62 to ("actual_torque" to "実トルク"),
+            0x63 to ("reference_torque" to "基準トルク"),
         )
 
-        private val SLOW_PIDS = setOf(0x05, 0x0F, 0x1F, 0x21, 0x2F, BARO, 0x42, 0x46, 0x5C)
+        private val SLOW_PIDS = setOf(0x05, 0x0F, 0x1F, 0x21, 0x2F, BARO, 0x42, 0x46, 0x5C, 0x3C, 0x3D, 0x3E, 0x3F, 0x52, 0x5B, 0x63)
         private val PROBES = listOf(byteArrayOf(0, 0), byteArrayOf(0x12, 0x34), byteArrayOf(0x80.toByte(), 1), byteArrayOf(-1, -1))
 
         private fun unit(u: String) = if (u == "°C") "C" else u

@@ -1,0 +1,40 @@
+# BMW / MINI: requests go out on 6F1 with the unit address as extra first byte; the unit answers on 600 + address.
+# The OVMS modules for the i3 and the Mini SE are NOT used: their documentation says that the data come from a GPL-3.0 project.
+# Combustion engines: nothing usable was found (see manufacturer-data.md).
+source | evdash_i3 | https://github.com/nickn17/evDash (0f4ca24) CarBmwI3 | MIT
+source | iternio_minise | https://github.com/iternio/ev-obd-pids (1cb4f34) Mini/MiniCooperSE | Apache-2.0
+
+set | bmw_i3 | BMW/MINI
+scope | BMW i3 (the comments of the source mention the 60 Ah / 22 kWh car)
+note | The record lengths of the source include filler bytes, so only a minimum length is checked.
+ecu | battery | 6F1/07 | 607 | 1 | ids from evdash_i3
+ecu | cluster | 6F1/60 | 660 | 1 | ids from evdash_i3
+ecu | climate | 6F1/78 | 678 | 1 | ids from evdash_i3
+ecu | motor_control | 6F1/12 | 612 | 1 | ids from evdash_i3
+param | hv_soc | battery | 22 | DDBC | 6+ | 0:2 | u | 0.1 | 0 | % | 0..100 | PUBLISHED_UNVERIFIED | evdash_i3,iternio_minise | High voltage battery state of charge | Same formula for the Mini Cooper SE in iternio_minise
+param | soc_limit_max | battery | 22 | DDBC | 6+ | 2:2 | u | 0.1 | 0 | % | 0..100 | PUBLISHED_UNVERIFIED | evdash_i3 | Upper limit of the usable state of charge |
+param | soc_limit_min | battery | 22 | DDBC | 6+ | 4:2 | u | 0.1 | 0 | % | 0..100 | PUBLISHED_UNVERIFIED | evdash_i3 | Lower limit of the usable state of charge |
+param | hv_voltage | battery | 22 | DDB4 | 2+ | 0:2 | u | 0.01 | 0 | V | 100..500 | PUBLISHED_UNVERIFIED | evdash_i3 | High voltage battery voltage |
+param | hv_current | battery | 22 | DD69 | 4+ | 0:4 | s | 0.01 | 0 | A | -500..500 | PUBLISHED_UNVERIFIED | evdash_i3,iternio_minise | High voltage battery current | Sign as delivered by the ECU, not checked. The sources disagree: iternio_minise turns the sign around for the Mini Cooper SE.
+param | cell_min | battery | 22 | DDBF | 4+ | 0:2 | u | 0.001 | 0 | V | 2..5 | PUBLISHED_UNVERIFIED | evdash_i3 | Lowest cell voltage |
+param | cell_max | battery | 22 | DDBF | 4+ | 2:2 | u | 0.001 | 0 | V | 2..5 | PUBLISHED_UNVERIFIED | evdash_i3 | Highest cell voltage |
+param | hv_temp_min | battery | 22 | DDC0 | 6+ | 0:2 | s | 0.01 | 0 | °C | -40..80 | PUBLISHED_UNVERIFIED | evdash_i3 | High voltage battery temperature, lowest |
+param | hv_temp_max | battery | 22 | DDC0 | 6+ | 2:2 | s | 0.01 | 0 | °C | -40..80 | PUBLISHED_UNVERIFIED | evdash_i3 | High voltage battery temperature, highest |
+param | hv_temp_avg | battery | 22 | DDC0 | 6+ | 4:2 | s | 0.01 | 0 | °C | -40..80 | PUBLISHED_UNVERIFIED | evdash_i3,iternio_minise | High voltage battery temperature, average | Same bytes for the Mini Cooper SE in iternio_minise
+param | hv_coolant_temp | battery | 22 | DD6C | 2+ | 0:2 | s | 0.1 | 0 | °C | -40..80 | PUBLISHED_UNVERIFIED | evdash_i3 | High voltage battery coolant temperature |
+param | hv_soh | battery | 22 | DD7B | 1+ | 0:1 | u | 1 | 0 | % | 1..110 | PUBLISHED_UNVERIFIED | evdash_i3 | High voltage battery state of health (capacity) |
+param | vehicle_speed | cluster | 22 | D107 | 2+ | 0:2 | u | 0.1 | 0 | km/h | 0..200 | PUBLISHED_UNVERIFIED | evdash_i3 | Vehicle speed |
+param | cabin_temp | climate | 22 | D85C | 1+ | 0:1 | s | 1 | 0 | °C | -40..90 | PUBLISHED_UNVERIFIED | evdash_i3 | Cabin temperature |
+param | outside_temp | climate | 22 | D96B | 2+ | 0:2 | u | 0.5 | -40 | °C | -39..60 | PUBLISHED_UNVERIFIED | evdash_i3 | Outside temperature |
+param | aux_battery_temp | motor_control | 22 | 402B | 6+ | 0:2 | s | 0.1 | 0 | °C | -40..90 | PUBLISHED_UNVERIFIED | evdash_i3 | 12 V battery temperature |
+param | aux_voltage | motor_control | 22 | 402B | 6+ | 2:2 | u | 0.00025 | 6 | V | 6.01..18 | PUBLISHED_UNVERIFIED | evdash_i3 | 12 V battery voltage | 6 V would be an all-zero field and is treated as missing
+param | aux_current | motor_control | 22 | 402B | 6+ | 4:2 | u | -0.08 | 200 | A | -199..199 | PUBLISHED_UNVERIFIED | evdash_i3 | 12 V battery current | Sign as the source delivers it: it turns the field around
+
+set | mini_cooper_se | BMW/MINI
+scope | MINI Cooper SE (F56 electric)
+ecu | battery | 6F1/07 | 607 | 1 | ids from iternio_minise
+param | hv_soc | battery | 22 | DDBC | 2+ | 0:2 | u | 0.1 | 0 | % | 0..100 | PUBLISHED_UNVERIFIED | iternio_minise,evdash_i3 | High voltage battery state of charge |
+param | hv_voltage | battery | 22 | DD68 | 2+ | 0:2 | u | 0.01 | 0 | V | 100..500 | PUBLISHED_UNVERIFIED | iternio_minise | High voltage battery voltage |
+param | hv_current | battery | 22 | DD69 | 4+ | 0:4 | s | 0.01 | 0 | A | -500..500 | PUBLISHED_UNVERIFIED | iternio_minise,evdash_i3 | High voltage battery current | iternio_minise uses the lower two bytes and turns the sign around; here all four bytes are read as in evdash_i3 and the sign is left as delivered
+param | hv_soh | battery | 22 | 6335 | 4+ | 3:1 | u | 1 | 0 | % | 1..110 | PUBLISHED_UNVERIFIED | iternio_minise | High voltage battery state of health |
+param | hv_temp_avg | battery | 22 | DDC0 | 6+ | 4:2 | s | 0.01 | 0 | °C | -40..80 | PUBLISHED_UNVERIFIED | iternio_minise,evdash_i3 | High voltage battery temperature, average |

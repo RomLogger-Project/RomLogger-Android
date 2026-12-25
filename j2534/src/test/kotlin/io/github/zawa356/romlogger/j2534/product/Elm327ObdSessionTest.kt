@@ -290,7 +290,8 @@ class Elm327ObdSessionTest {
     }
 
     @Test fun `the synthetic car reads every item of every set it can reach`() {
-        for (set in listOf(null) + ObdProduct.makerSets().map { it.id }) {
+        // Subaru over CAN needs a definition file, see NewProtocolsTest.
+        for (set in listOf(null) + ObdProduct.makerSets().map { it.id } - ObdProduct.SSM_OVER_CAN) {
             val c = ObdProduct.catalog(set)
             val ids = c.items.map { it.parameterId }
             ObdProduct.synthetic(c).open().use { s ->
@@ -301,7 +302,7 @@ class Elm327ObdSessionTest {
                     assertTrue(v.missingReason == null || v.missingReason in EXISTING_REASONS)
                 }
                 assertTrue(r.take(12).filter { v -> c.items.first { it.parameterId == v.parameterId }.readable }.all { it.value != null }, "$set $r")
-                if (set != null) assertTrue(r.any { it.parameterId.startsWith("ecu.mfr_") && it.value != null }, "$set $r")
+                if (set != null && set != ObdProduct.J1939) assertTrue(r.any { it.parameterId.startsWith("ecu.mfr_") && it.value != null }, "$set $r")
                 assertTrue(s.alive)
             }
         }

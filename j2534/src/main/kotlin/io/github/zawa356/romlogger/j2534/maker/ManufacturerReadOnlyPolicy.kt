@@ -28,7 +28,8 @@ import io.github.zawa356.romlogger.j2534.vehicle.VehicleDefinitions
  *
  * Destinations: physical diagnostic ids only, 11-bit 0x700–0x7FF without 0x7DF and
  * 0x7E8–0x7EF, or 29-bit 0x18DAxxF1. Broadcasting is impossible. Protocol ISO15765 only:
- * raw CAN frames and K-Line are refused.
+ * raw CAN frames and K-Line are refused. BMW's extended addressing (6F1 plus a unit address)
+ * passes [checkPayload] only, for the ELM327 path; [check] refuses it.
  */
 class ManufacturerReadOnlyPolicy @JvmOverloads constructor(
     private val definition: ManufacturerDefinition,
@@ -43,7 +44,7 @@ class ManufacturerReadOnlyPolicy @JvmOverloads constructor(
         else definition.parameters
             .filter { it.id in optIn.parameterIds && VehicleDefinitions.sendRefusal(definition.vehicleDefinition, it.definition, optIn) == null }
             .map { it.record }
-            .filter { ForbiddenIdentifiers.refusal(it.service, it.identifier) == null && addressRefusal(it.ecu.requestId, it.ecu.responseId) == null }
+            .filter { ForbiddenIdentifiers.refusal(it.service, it.identifier) == null && addressRefusal(it.ecu.requestId, it.ecu.responseId, it.ecu.target) == null }
             .toSet()
 
     override fun check(msg: PassThruMsg): String? {
@@ -52,7 +53,7 @@ class ManufacturerReadOnlyPolicy @JvmOverloads constructor(
         if (msg.data.size <= J2534CanData.ID_BYTES) return "message too short for CAN id + request"
         val extended = msg.txFlags and J2534TxFlags.CAN_29BIT_ID != 0
         val id = J2534CanData.readId(msg.data)
-        val ecu = definition.ecus.firstOrNull { it.requestId == id && it.extended == extended }
+        val ecu = definition.ecus.firstOrNull { it.requestId == id && it.extended == extended && it.target == null }
             ?: return "destination 0x%X is not a control unit of definition '%s'".format(id, definition.id)
         return checkPayload(ecu, J2534CanData.payload(msg.data))
     }
@@ -66,7 +67,7 @@ class ManufacturerReadOnlyPolicy @JvmOverloads constructor(
         if (allowed.isEmpty()) return "manufacturer reads are off (no opt-in for definition '${definition.id}')"
         val idBytes = payload.size - 1
         val count = idBytes / service.identifierBytes
-        val limit = if (service == ReadService.DATA_ID) ecu.maxIdentifiers.coerceAtMost(MAX_IDENTIFIERS) else 1
+        val limit = if (service == ReadService.DATA_ID) ecu.maxIdentifiers.coerceAtMost(if (ecu.target == null) MAX_IDENTIFIERS else MAX_IDENTIFIERS_EXTENDED) else 1
         if (idBytes == 0 || idBytes % service.identifierBytes != 0 || count > limit) {
             return "service 0x%02X takes 1..%d complete identifier(s) for this control unit".format(sid, limit)
         }
@@ -85,8 +86,27 @@ class ManufacturerReadOnlyPolicy @JvmOverloads constructor(
         /** 1 + 3 * 2 = 7 bytes: the most that fits an ISO-TP single frame. */
         const val MAX_IDENTIFIERS = 3
 
+        /** The unit address takes one of the seven bytes. */
+        const val MAX_IDENTIFIERS_EXTENDED = 2
+
+        /** BMW: request id of the tester, answers on [BMW_RESPONSE_BASE] + unit address. */
+        const val BMW_REQUEST = 0x6F1
+        const val BMW_RESPONSE_BASE = 0x600
+
+        /** 0xDF addresses all units at once, 0xF1 is the tester itself. */
+        private val BMW_UNITS = 0x01..0xDE
+
         /** Why the id pair is not a physical diagnostic address, or null. */
-        fun addressRefusal(request: Int, response: Int): String? {
+        @JvmOverloads
+        fun addressRefusal(request: Int, response: Int, target: Int? = null): String? {
+            if (target != null) {
+                return when {
+                    request != BMW_REQUEST -> "extended addressing is defined for request id 0x6F1 only"
+                    target !in BMW_UNITS -> "unit address 0x%X is not a single control unit".format(target)
+                    response != BMW_RESPONSE_BASE + target -> "response id 0x%X does not fit unit address 0x%02X".format(response, target)
+                    else -> null
+                }
+            }
             if (request in 0..0x7FF) {
                 return when {
                     request < 0x700 -> "request id 0x%X is outside the diagnostic range 0x700..0x7FF".format(request)

@@ -9,7 +9,7 @@ import io.github.zawa356.romlogger.j2534.obd.Obd2ReadOnlyPolicy
  * ids ([obd], [manufacturer]); [Elm327Allowlist] permits addressing commands for exactly the
  * pair being selected and nothing else.
  */
-class Elm327Address private constructor(val requestId: Int, val responseId: Int, val extended: Boolean) {
+class Elm327Address private constructor(val requestId: Int, val responseId: Int, val extended: Boolean, val target: Int? = null) {
 
     val functional: Boolean get() = Obd2ReadOnlyPolicy.isFunctional(requestId, extended)
 
@@ -17,7 +17,7 @@ class Elm327Address private constructor(val requestId: Int, val responseId: Int,
      * True for the ISO 15765-4 pairs (and the functional ids), for which the adapter's own
      * flow control and default receive filter are meant. For any other pair both must be set.
      */
-    val standard: Boolean get() = functional || Obd2ReadOnlyPolicy.isPhysical(requestId, extended) && responseId == standardResponse(requestId, extended)
+    val standard: Boolean get() = target == null && (functional || Obd2ReadOnlyPolicy.isPhysical(requestId, extended) && responseId == standardResponse(requestId, extended))
 
     /** The addressing commands of this pair, in the order they are sent. */
     internal val headerCommands: List<String> =
@@ -25,9 +25,15 @@ class Elm327Address private constructor(val requestId: Int, val responseId: Int,
     internal val filterCommand: String = (if (extended) "ATCRA%08X" else "ATCRA%03X").format(responseId)
     internal val flowControlId: String = (if (extended) "ATFCSH%08X" else "ATFCSH%03X").format(requestId)
 
-    override fun equals(other: Any?) = other is Elm327Address && other.requestId == requestId && other.responseId == responseId && other.extended == extended
-    override fun hashCode() = requestId * 31 + responseId
-    override fun toString() = "%X->%X".format(requestId, responseId)
+    /** The adapter puts the unit address in front of every frame and expects the tester address in front of answers. */
+    internal val extensionCommand: String = if (target == null) "ATCEA" else "ATCEA%02X".format(target)
+
+    /** The flow control frame carries the unit address too. */
+    internal val flowControlData: String = if (target == null) Elm327Allowlist.FLOW_CONTROL_DATA else "ATFCSD%02X300000".format(target)
+
+    override fun equals(other: Any?) = other is Elm327Address && other.requestId == requestId && other.responseId == responseId && other.extended == extended && other.target == target
+    override fun hashCode() = (requestId * 31 + responseId) * 31 + (target ?: 0)
+    override fun toString() = "%X%s->%X".format(requestId, target?.let { "/%02X".format(it) }.orEmpty(), responseId)
 
     companion object {
         private fun standardResponse(request: Int, extended: Boolean) = if (extended) 0x18DAF100 or ((request ushr 8) and 0xFF) else request + 8
@@ -46,10 +52,12 @@ class Elm327Address private constructor(val requestId: Int, val responseId: Int,
 
         /** Physical pair of a manufacturer definition; null when [ManufacturerReadOnlyPolicy.addressRefusal] objects. */
         @JvmStatic
-        fun manufacturer(requestId: Int, responseId: Int): Elm327Address? =
-            if (ManufacturerReadOnlyPolicy.addressRefusal(requestId, responseId) != null) null else Elm327Address(requestId, responseId, requestId > 0x7FF)
+        @JvmOverloads
+        fun manufacturer(requestId: Int, responseId: Int, target: Int? = null): Elm327Address? =
+            if (ManufacturerReadOnlyPolicy.addressRefusal(requestId, responseId, target) != null) null
+            else Elm327Address(requestId, responseId, requestId > 0x7FF, target)
 
         @JvmStatic
-        fun of(ecu: ManufacturerEcu): Elm327Address? = manufacturer(ecu.requestId, ecu.responseId)
+        fun of(ecu: ManufacturerEcu): Elm327Address? = manufacturer(ecu.requestId, ecu.responseId, ecu.target)
     }
 }

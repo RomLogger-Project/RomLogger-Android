@@ -241,7 +241,7 @@ class DailyVehicleFeature internal constructor(
             return adapterStartBlocker(dev?.deviceName, dev != null && usb?.hasPermission(dev) == true, identified)
         }
         override fun open() = openUsb(openPort()?.deviceName ?: throw IOException("adapter gone"), reattachable = false) {}
-    }) { scope.launch { refreshUi() } }
+    }, ::activeCatalog) { scope.launch { refreshUi() } }
 
     private val faults = FaultCodePath(_ui, { prefs }, scope, access, graph.runSequencer,
         { FaultHistory(DirectoryDefinitionFiles(graph.vehicles.directory(FAULTS))) }, object : FaultCodeHost {
@@ -1099,7 +1099,7 @@ class DailyVehicleFeature internal constructor(
             s.mappedParameters, s.skippedEntries, s.synthetic)
     }
 
-    /** rc.7: the definition XML is still shown and kept, but not used. */
+    /** rc.7: the definition XML is still shown and kept; only Subaru over CAN uses it. */
     private fun refreshObdUi() {
         val definition = definitionUi(storedCatalog())
         val params = obd.params()
