@@ -25,7 +25,8 @@ object SelectedItems {
 
     /**
      * The items ticked for display (the first [DisplayPresetValidator.MAX_WIDGETS]). An item of a built-in
-     * preset looks as it does there; any other one is a number with the name and unit of the definition.
+     * preset has the scale and limits it has there; any other one has the name and unit of the definition. The look is the [suited] one
+     * unless the user chose another.
      * Null when nothing can be shown.
      */
     fun display(s: AppSettings, find: (String) -> ParameterDef?, gauge: (String) -> GaugeHint?): DisplayPreset? {
@@ -38,7 +39,22 @@ object SelectedItems {
     }
 
     fun widget(id: String, find: (String) -> ParameterDef?, gauge: (String) -> GaugeHint?): DisplayWidget? =
-        known[id] ?: find(id)?.let { widget(it, gauge(id)) }
+        (known[id] ?: find(id)?.let { widget(it, gauge(id)) })?.let(::suited)
+
+    /**
+     * [w] with the look that suits its values, if it is a plain number with a scale: temperatures, percentages,
+     * values around zero and the ignition advance multiplier are read faster from a bar. For the built-in
+     * presets and the user's own items; a preset from the Server is shown as asked for.
+     */
+    fun suited(w: DisplayWidget): DisplayWidget {
+        val bar = w.style == WidgetStyle.DIGITAL.name && hasScale(w) && (w.unit in BAR_UNITS || w.min < 0 && w.max > 0 || w.parameterId == "ecu.iam")
+        val (min, max) = USUAL_RANGES[w.parameterId]?.takeIf { w.min == SENSOR_MIN && w.unit == "°C" } ?: (w.min to w.max)
+        return w.copy(style = if (bar) WidgetStyle.BAR.name else w.style, min = min, max = max)
+    }
+    /** The scale of the built-in presets begins at the lowest value of the sensor, which leaves little room for the usual ones. */
+    private const val SENSOR_MIN = -40.0
+    private val USUAL_RANGES = mapOf("ecu.coolant_temp" to (20.0 to 120.0), "ecu.intake_air_temp" to (-10.0 to 80.0))
+    private val BAR_UNITS = setOf("C", "°C", "F", "°F", "%")
 
     private val known: Map<String, DisplayWidget> by lazy {
         BuiltInDisplayPresets.all.asReversed().flatMap { it.widgets }.associateBy { it.parameterId }

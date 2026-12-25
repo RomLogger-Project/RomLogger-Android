@@ -45,6 +45,7 @@ import io.github.zawa356.romlogger.core.remote.display.RemoteDisplayStatus
 import io.github.zawa356.romlogger.core.config.display.BuiltInDisplayPresets
 import io.github.zawa356.romlogger.core.config.display.MeasuredDisplay
 import io.github.zawa356.romlogger.core.config.display.DisplayPreset
+import io.github.zawa356.romlogger.core.config.display.DisplayUnits
 import io.github.zawa356.romlogger.core.remote.SwitchRecovery
 import io.github.zawa356.romlogger.core.spool.Spool
 import io.github.zawa356.romlogger.core.spool.SqliteSpool
@@ -545,8 +546,19 @@ class AppGraph(context: Context) {
      */
     fun meterPreset(): DisplayPreset {
         val chosen = displayReceiver.displayed()
+        return asShown(if (BuiltInDisplayPresets.byId(chosen.presetId) == null) chosen else withMeasuredItems(chosen))
+    }
+
+    /** With the look and the units of this device. */
+    fun asShown(p: DisplayPreset): DisplayPreset {
+        val builtIn = BuiltInDisplayPresets.byId(p.presetId) != null
+        val pressure = settings.settings.value.pressureUnit
+        return p.copy(widgets = p.widgets.map { DisplayUnits.of(if (builtIn) SelectedItems.suited(it) else it, pressure) })
+    }
+
+    private fun withMeasuredItems(chosen: DisplayPreset): DisplayPreset {
         val snap = session.snapshot.value
-        if (vehicle == null || BuiltInDisplayPresets.byId(chosen.presetId) == null || snap.loggerState != io.github.zawa356.romlogger.core.acquisition.LoggerState.LOGGING) return chosen
+        if (vehicle == null || snap.loggerState != io.github.zawa356.romlogger.core.acquisition.LoggerState.LOGGING) return chosen
         val measured = snap.profileRevisionId?.let { id -> runCatching { spool.profileRevision(id) }.getOrNull() }?.parameters ?: return chosen
         return MeasuredDisplay.of(chosen, measured.map { it.parameterId }) { id ->
             SelectedItems.widget(id, { measured.firstOrNull { p -> p.parameterId == it } }) { vehicle?.gauge(it) }

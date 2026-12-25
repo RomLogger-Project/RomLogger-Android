@@ -1,5 +1,7 @@
 package io.github.zawa356.romlogger.core.config
 
+import io.github.zawa356.romlogger.core.config.display.PressureUnit
+
 /** Mutable app settings. Token is NOT part of this object (kept in protected storage). */
 data class AppSettings(
     /** https://host[:port] base URL, or null when not configured (local-only logger). */
@@ -19,6 +21,8 @@ data class AppSettings(
     val selectedDisplayParameters: List<String> = emptyList(),
     /** Look (WidgetStyle name) the user chose for an item of "selected"; others keep their usual look. */
     val selectedDisplayStyles: Map<String, String> = emptyMap(),
+    /** For the meter only; recordings and uploads keep the unit of the definition. */
+    val pressureUnit: PressureUnit = PressureUnit.KPA,
     /** MOCK by default; see [AcquisitionModePolicy] for where the device-sensor mode is allowed. */
     val acquisitionMode: AcquisitionMode = AcquisitionMode.MOCK,
     val gnssHz: Double = 1.0,

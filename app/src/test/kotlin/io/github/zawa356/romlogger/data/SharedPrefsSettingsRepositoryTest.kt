@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import io.github.zawa356.romlogger.core.config.AcquisitionMode
 import io.github.zawa356.romlogger.core.config.AppSettings
+import io.github.zawa356.romlogger.core.config.display.PressureUnit
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -34,6 +35,7 @@ class SharedPrefsSettingsRepositoryTest {
                 selectedEcuParameters = listOf("ecu.E12", "ecu.boost", "ecu.P104"),
                 selectedDisplayParameters = listOf("ecu.boost"),
                 selectedDisplayStyles = mapOf("ecu.boost" to "ANALOG", "ecu.E12" to "BAR"),
+                pressureUnit = PressureUnit.PSI,
                 acquisitionMode = AcquisitionMode.REAL_ECU_UNSUPPORTED,
                 gnssHz = 2.0,
                 imuHz = 50.0,

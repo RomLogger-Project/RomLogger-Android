@@ -689,5 +689,6 @@
 "スロットル開度（目標）": "Throttle (target)",
 "エンジン油温": "Engine oil temperature",
 "燃料消費率": "Fuel rate",
-"停止": "Stopped"
+"停止": "Stopped",
+"圧力の単位": "Pressure unit"
 }
