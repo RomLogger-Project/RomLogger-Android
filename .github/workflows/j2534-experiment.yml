@@ -73,7 +73,7 @@ jobs:
               echo '```'
               "$AAPT2" dump badging "$APK" | grep -E "^(package|sdkVersion|minSdkVersion|targetSdkVersion|uses-permission|launchable-activity)" || true
               echo '```'
-              echo "- uses-permission lines above must be empty (no INTERNET); no launcher activity."
+              echo "- uses-permission lines above: only Bluetooth (and location up to API 30, for BLE scans); never INTERNET. No launcher activity."
               echo "- Debug key of this runner: \`adb install -r\` of a later run's APK may need the harness (only) uninstalled first."
             else
               echo "- no APK"
@@ -82,7 +82,7 @@ jobs:
           cat harness-facts.md
           cat harness-facts.md >> "$GITHUB_STEP_SUMMARY"
           [ -n "$APK" ] && cp harness-facts.md experiments/j2534-harness/build/outputs/apk/debug/ || true
-      - name: Guard (no attach filter, no INTERNET, distinct applicationId)
+      - name: Guard (no attach filter, only Bluetooth permissions, no INTERNET, distinct applicationId)
         run: |
           # Note: `! cmd` does not trip `bash -e`, so every check fails explicitly.
           M=experiments/j2534-harness/src/main/AndroidManifest.xml
@@ -98,6 +98,18 @@ jobs:
           "$AAPT2" dump xmltree --file AndroidManifest.xml "$APK" > merged-manifest.txt
           if grep -q "USB_DEVICE_ATTACHED" merged-manifest.txt; then fail "merged manifest has a USB attach filter"; fi
           if grep -q "android.permission.INTERNET" merged-manifest.txt; then fail "merged manifest requests INTERNET"; fi
+          # Allowlist instead of a denylist: any other permission, own or merged in, fails.
+          "$AAPT2" dump badging "$APK" | sed -n "s/^uses-permission[^:]*: name='\([^']*\)'.*/\1/p" | sort -u > permissions.txt
+          grep -qx "android.permission.BLUETOOTH_CONNECT" permissions.txt || fail "permission list could not be read"
+          while read -r p; do
+            case "$p" in
+              android.permission.BLUETOOTH|android.permission.BLUETOOTH_ADMIN|android.permission.ACCESS_FINE_LOCATION) ;;
+              android.permission.BLUETOOTH_CONNECT|android.permission.BLUETOOTH_SCAN) ;;
+              *) fail "unexpected permission $p" ;;
+            esac
+          done < permissions.txt
+          grep "BLUETOOTH_SCAN" "$M" | grep -q "neverForLocation" || fail "BLUETOOTH_SCAN must be neverForLocation"
+          grep "ACCESS_FINE_LOCATION" "$M" | grep -q 'maxSdkVersion="30"' || fail "location only up to API 30"
           grep -q "io.github.zawa356.romlogger.j2534lab" merged-manifest.txt || fail "package name missing in merged manifest"
           echo "guard OK"
       - name: Upload harness APK
@@ -185,18 +197,23 @@ jobs:
             echo "::warning::emulator did not boot: harness emulator run NOT RUN"
             echo "- emulator boot timeout -> harness emulator **NOT RUN**" >> "$GITHUB_STEP_SUMMARY"
           fi
-      - name: Harness modes on ART (synthetic, enumerate, adapter)
+      - name: Harness modes on ART (synthetic, enumerate, adapter, bt-list)
         if: steps.boot.outputs.ok == 'true'
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           APK=$(ls apk/*.apk | head -1)
           rc=0
-          bash experiments/j2534-harness/scripts/run-modes.sh "$APK" harness-out synthetic enumerate adapter || rc=$?
+          bash experiments/j2534-harness/scripts/run-modes.sh "$APK" harness-out synthetic enumerate adapter bt-list || rc=$?
+          # bt-list above ran without the runtime permission; now with it (no scan, no adapter here).
+          adb shell pm grant io.github.zawa356.romlogger.j2534lab android.permission.BLUETOOTH_CONNECT
+          bash experiments/j2534-harness/scripts/run-modes.sh - harness-out/bt-granted bt-list bt-connect || rc=$?
           {
             echo "## J2534 harness on emulator API ${API} (ART)"
             echo "- apk sha256: $(sha256sum "$APK" | cut -d' ' -f1)"
             echo
             cat harness-out/summary.md 2>/dev/null || echo "no summary"
+            echo
+            cat harness-out/bt-granted/summary.md 2>/dev/null || true
             echo
             echo '<details><summary>synthetic cases</summary>'
             echo

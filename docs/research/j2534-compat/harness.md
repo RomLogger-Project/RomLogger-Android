@@ -15,12 +15,12 @@
 | --- | --- |
 | applicationId | `io.github.zawa356.romlogger.j2534lab`（製品 `io.github.zawa356.romlogger` とは別）。データも USB 権限も別 |
 | USB attach | `USB_DEVICE_ATTACHED` の intent filter と `device_filter.xml` は**置かない**。OpenPort の既定アプリ（製品、2026-12-20 23:16 に「常に許可」）を奪わない |
-| 権限 | `uses-permission` なし（INTERNET なし）。`usb.host` は `required=false` |
+| 権限 | Bluetooth 関連だけ（`bt-*` モード用。内訳は [links.md](links.md) §4）。INTERNET なし。`usb.host` と Bluetooth は `required=false` |
 | ランチャー | なし。adb から明示 component で起動する（`exported=true` はそのため） |
 | 製品との関係 | `:app` は harness も `:j2534-compat` も参照しない。製品コード（`:core`/`:app`）は変更していない。harness は `:core` の `UsbBulkIo`・記述子・Clock などを変更せずに使う |
 | USB 実装 | 製品の `AndroidUsbBulkIo`（`:app`）は使わず、同等のものを harness 内に書いた（`usb/HarnessUsb.kt`）。`claimInterface(force=true)`（製品と同じ）。Beam Pro などカーネルの cdc_acm が OpenPort に付く端末（`/dev/ttyACM0`）では非強制 claim が必ず失敗するため。強制 claim は他アプリから interface を奪うので、**製品アプリが同じデバイスを使用中のときは adapter モードを実行しない**（先に製品アプリを停止する）。open 失敗時は段階（openDevice / claimInterface など）と理由を report の `open_failure` に残す |
 | Gradle | `settings.gradle.kts` で `:app` と同じ「Android SDK がある場合」だけ include。SDK のないクラウドコンテナでは構成に入らない |
-| CI ガード | `j2534-experiment.yml` の harness job が、attach filter なし・INTERNET なし・res なし・applicationId・`:app` 非参照を毎回確認する |
+| CI ガード | `j2534-experiment.yml` の harness job が、attach filter なし・INTERNET なし・許可した Bluetooth 関連以外の権限なし・res なし・applicationId・`:app` 非参照を毎回確認する |
 
 ## 2. モード
 
@@ -34,6 +34,7 @@
 | `enumerate` | `UsbManager.deviceList` から 0403:CC4D を探し、interface/endpoint、bulk pipe の選択結果、`hasPermission` を出す | `requestPermission`・`openDevice`・転送はしない。シリアル番号・製造者名・製品名・デバイスパスは読まない（`"serial":"not_read"`）。他の USB 機器は件数だけ | `FOUND` / `NO_DEVICE` |
 | `adapter` | **このアプリに USB 権限がすでにある場合だけ**: 自前 UsbBulkIo で開き、PassThruDevice + OpenPortKLineBackend で PassThruOpen（`ati`/`atr 16`/`ata`）→ READ_VBATT → PassThruReadVersion → PassThruConnect ISO9141 4800 NO_CHECKSUM（製品の pin16 ≤ 3000 mV ガードを通ったときだけ `ato3`/`atf3`）→ PassThruDisconnect（`atc3`/`ata`）→ PassThruClose。close の ACK（`atc3=ACKED ata=ACKED`）を報告 | **WriteMsgs は呼ばない**（`att` なし＝車両向けフレームなし）。権限がなければ要求せずに終了。interface は強制 claim する（cdc_acm 対策。製品アプリ使用中は実行しない） | `PASS` / `STOPPED` / `STOPPED_GUARD` / `BLOCKED_NO_PERMISSION` / `NO_DEVICE` |
 | `grant` | 権限ダイアログを出す（`requestPermission`）。**所有者が端末の前にいるときだけ使う** | 自動では使わない。今夜は実行しない | `GRANTED` / `DENIED` / `ALREADY_GRANTED` / `NO_DEVICE` |
+| `bt-list` / `bt-connect` / `bt-grant` | ELM327 系 Bluetooth アダプターの一覧、識別（`ATI` / `AT@1` だけ）、権限の要求。詳細は [links.md](links.md) §5 | 車両への要求、ペアリング、Bluetooth の自動オンはしない。MAC アドレスと名前は出力しない | [links.md](links.md) §5 |
 
 `adapter` の多重防御 `S3CommandGuardIo`: USB に書く前に毎回**書込みバッファ全体**を見て、製品
 `OpenPortSession` が S3 で検証済みの手順で書くバイト列と完全に一致するものだけを書く（2026-12-21 PR #52 レビュー P1-1 で強化。
@@ -137,7 +138,8 @@ root なしでは adb から付与できないので、`adapter` を通すには
   製品 `OpenPortSession` の実手順がガードを無変更で通ること）と、synthetic の `kline.late_reply_not_attributed`（14 ケース目）を含む）
   → `:j2534-harness:assembleDebug` → artifact `j2534-harness-debug`、APK の sha256/size を step summary に。
 - `harness-emulator`: API 33 エミュレーター（ART）に APK を入れ、`run-modes.sh` で
-  `synthetic`（PASS 必須）・`enumerate`・`adapter`（エミュレーターに OpenPort はないので `NO_DEVICE`）を実行。
+  `synthetic`（PASS 必須）・`enumerate`・`adapter`（エミュレーターに OpenPort はないので `NO_DEVICE`）、
+  `bt-list` を権限なし（`BLOCKED_NO_PERMISSION`）と権限あり、`bt-connect` を番号なし（拒否される）で実行。アダプターには接続しない。
   KVM がない・起動しない場合は NOT RUN（警告のみ）。
 
 ## 7. CI 結果（2026-12-20、合成データのみ）
