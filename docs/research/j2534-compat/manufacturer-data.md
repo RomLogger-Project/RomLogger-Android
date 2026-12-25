@@ -8,7 +8,7 @@
 
 | 要素 | 場所 | 内容 |
 | --- | --- | --- |
-| 定義ファイル | `src/main/resources/manufacturer-definitions/*.txt` | メーカー群ごとに1ファイル、計 35 定義・99 項目 |
+| 定義ファイル | `src/main/resources/manufacturer-definitions/*.txt` | メーカー群ごとに1ファイル、計 43 定義・138 項目 |
 | 読み込みと検証 | `maker/ManufacturerDefinitions.kt` | 誤りは `ファイル:行: 内容` で全件報告。1件でも誤りがあればそのファイルは使えない |
 | 送信方針 | `maker/ManufacturerReadOnlyPolicy.kt` | 0x22（1〜3 識別子）と 0x21（1 識別子）だけ。定義にあり、かつ利用者が許可した識別子だけ |
 | 計測 | `maker/ManufacturerMeasurementSource.kt` | `Obd2Transport` の上で動く `MeasurementSource`。確度と由来はサンプルのキーに残る |
@@ -32,6 +32,7 @@
 | NRC 0x78 | 待ち時間を延ばす（最大3回）。超えたら `TIMEOUT` | 次回また送る |
 | 応答の長さが定義と違う | `DECODE_FAILED` | 次回また送る |
 | 換算値が妥当範囲の外 | `DECODE_FAILED`（丸めない） | 次回また送る |
+| 応答の中の「有効」ビットが 0（センサーが付いていない） | `NOT_SUPPORTED_BY_ECU` | 同じ応答に他の項目があるので次回も送る |
 | 直前の無応答の要求と区別できない応答 | `AMBIGUOUS_RESPONSE` | 次回また送る |
 | まとめ読みの応答から省かれた | `POSSIBLY_UNSUPPORTED` | 次回また送る |
 
@@ -41,21 +42,24 @@
 
 | メーカー | 定義数 | 公開・未確認 | 予測 |
 | --- | --- | --- | --- |
-| トヨタ/レクサス | 8 | 17 | 2 |
-| VW/Audi/Seat/Skoda | 3 | 8 | 4 |
+| トヨタ/レクサス | 10 | 27 | 2 |
 | Hyundai/Kia | 3 | 16 | 0 |
-| 三菱 | 3 | 8 | 4 |
+| 三菱 | 4 | 9 | 4 |
+| ジャガー（I-Pace のみ） | 1 | 12 | 0 |
+| VW/Audi/Seat/Skoda | 3 | 8 | 4 |
 | Ford | 5 | 6 | 5 |
+| マツダ | 3 | 9 | 1 |
 | GM | 3 | 5 | 3 |
 | Renault/Dacia | 2 | 7 | 0 |
-| マツダ | 2 | 1 | 1 |
-| 日産（リーフのみ） | 1 | 5 | 0 |
+| BYD | 1 | 6 | 0 |
+| 日産 | 2 | 5 | 1 |
 | ホンダ | 1 | 0 | 2 |
 | MG | 1 | 2 | 0 |
-| スバル | 1 | 1 | 0 |
-| メルセデス・ベンツ | 1 | 1 | 0 |
 | Ram（Chrysler） | 1 | 0 | 1 |
-| **計** | **35** | **77** | **22** |
+| いすゞ | 1 | 1 | 0 |
+| メルセデス・ベンツ | 1 | 1 | 0 |
+| スバル | 1 | 1 | 0 |
+| **計** | **43** | **115** | **23** |
 
 トヨタの行には、共同開発車（86/BRZ、bZ4X/ソルテラ）を含む。
 
@@ -65,6 +69,7 @@
 
 | 定義（ファイル） | 対象として資料に書かれている範囲 | 宛先→応答 | 項目 | 公開・未確認 | 予測 | 出典ID |
 | --- | --- | --- | --- | --- | --- | --- |
+| `byd_atto3`（byd.txt） | Atto 3 / Yuan Plus (2022 on) | 7E7→7EF | hv_voltage、hv_current、hv_soc、hv_temp_min、hv_temp_max、hv_temp_avg | 6 | 0 | ovms_atto3 |
 | `ram_68rfe`（chrysler.txt） | Ram 2016 with 6.7 l Cummins and 68RFE automatic; did not work for the owner of a 2012 truck | 7E1→7E9 | atf | 0 | 1 | ramforum_151001、opendbc |
 | `ford_escape_2013`（ford.txt） | Escape 2013 (the example vehicle of the source; it offers the entry for Ford in general) | 7E0→7E8 | atf | 1 | 0 | obdlink_atf、taurus_2175 |
 | `ford_67_powerstroke`（ford.txt） | 6.7 l Power Stroke diesel, 2013 | 7E0→7E8 | oil_temp、egt_11、egt_12、egt_13、egt_14 | 5 | 0 | ford_67 |
@@ -78,25 +83,32 @@
 | `hyundai_e001_turbo`（hyundai_kia.txt） | i30 N (before the 2021 facelift; one report for 2021), Veloster N 2022, Kia Stinger thread | 7E0→7E8 | oil_temp | 1 | 0 | ncars_8469、stinger_255440、gdincu_cn7 |
 | `hyundai_cn7_16mpi`（hyundai_kia.txt） | Elantra / Avante CN7 2023, 1.6 MPI Smartstream | 7E0→7E8 | oil_temp、coolant_temp、map、rpm、knock_retard_1、knock_retard_2、knock_retard_3、knock_retard_4 | 8 | 0 | gdincu_cn7、stinger_255440 |
 | `kia_niro_ev`（hyundai_kia.txt） | Kia e-Niro / Niro EV; the module of the source also serves the Hyundai Kona Electric generation | 7E4→7EC | hv_soc、hv_current、hv_voltage、hv_temp_max、hv_temp_min、cell_max、cell_min | 7 | 0 | ovms_niro、gdincu_cn7 |
+| `isuzu_dmax_2014`（isuzu.txt） | D-Max 2014 with automatic transmission | 7E2→7EA | atf | 1 | 0 | exploroz_142056、ovms_volt |
+| `jaguar_ipace`（jaguar.txt） | Jaguar I-Pace | 7E4→7EC、726→72E、751→759 | hv_soc、hv_voltage、cell_max、cell_min、hv_temp_max、hv_temp_min、hv_temp_avg、vehicle_speed、tyre_temp_fl、tyre_temp_fr、tyre_temp_rl、tyre_temp_rr | 12 | 0 | ovms_ipace |
 | `mazda_skyactiv_at`（mazda.txt） | Cars with automatic transmission: Mazda3 2014 and 2022, CX-5 2016.5, CX-9 2011-2014 | 7E1→7E9 | atf | 1 | 0 | mazdas247_5961484、obdlink_atf |
 | `mazda_mx5_nd2`（mazda.txt） | MX-5 ND2 (2019 on) | 7E0→7E8 | accelerator | 0 | 1 | racechrono_2094 |
+| `mazda_cx5_tpms`（mazda.txt） | CX-5 2022 (2.5 petrol); other owners in the thread also see values | 720→728 | tyre_1_pressure、tyre_2_pressure、tyre_3_pressure、tyre_4_pressure、tyre_1_temp、tyre_2_temp、tyre_3_temp、tyre_4_temp | 8 | 0 | mazdas247_6819338、ovms_ipace |
 | `mercedes_2130`（mercedes.txt） | W204 C-Class and a CLS63 AMG with 7-speed automatic; does not work on W251 R-Class and 2016 AMG GT S | 7E1→7E9 | atf | 1 | 0 | mbworld_872937、mbworld_814692、mbworld_798801 |
 | `mg_ev`（mg.txt） | MG ZS EV (first generation) and MG5 | 781→789 | hv_voltage、hv_current | 2 | 0 | ovms_mg |
 | `mitsubishi_cvt`（mitsubishi.txt） | Outlander with CVT, around 2007-2012; the poster is not sure which year the list belongs to | 7E1→7E9、7E0→7E8 | cvt_temp_count、primary_speed、secondary_speed、speed_ratio、lockup_current、coolant_temp | 6 | 0 | torque_outlander |
 | `mitsubishi_abs`（mitsubishi.txt） | Outlander, same list as mitsubishi_cvt | 784→785 | wheel_fl、wheel_fr、wheel_rl、wheel_rr | 0 | 4 | torque_outlander、ovms_imiev |
 | `mitsubishi_imiev`（mitsubishi.txt） | i-MiEV, Peugeot iOn, Citroen C-Zero | 761→762 | hv_soc、hv_capacity | 2 | 0 | ovms_imiev |
+| `mitsubishi_pajero_aisin`（mitsubishi.txt） | Pajero / Shogun with 3.2 diesel and the Aisin automatic transmission (NT onward, about 2009 on); read on a 2013/2014 NW | 7E1→7E9 | atf | 1 | 0 | exploroz_142056 |
 | `nissan_leaf_gen1`（nissan.txt） | Leaf ZE0 / AZE0 (2010-2017) and e-NV200; later cars answer with other record lengths | 79B→7BB | hv_voltage、cell_1_voltage、pack_temp_1、pack_temp_2、pack_temp_4 | 5 | 0 | ovms_leaf |
+| `nissan_patrol_y62`（nissan.txt） | Patrol Y62 with 5.6 V8 (VK56VD), year not stated | 7E0→7E8 | oil_temp | 0 | 1 | nissanpatrol_43460 |
 | `renault_k9k`（renault.txt） | 1.5 dCi (K9K 636 / 836 / 837): Megane 3, Dacia Lodgy | 7E0→7E8 | boost、coolant_temp、turbine_inlet_temp、rail_pressure | 4 | 0 | k9k_pids |
 | `renault_zoe_ph1`（renault.txt） | Zoe phase 1 (2012-2019); the source also uses it for the Kangoo Z.E. | 7E4→7EC | hv_voltage、hv_current、inverter_temp | 3 | 0 | ovms_zoe |
 | `subaru_cvt`（subaru.txt） | 2014 on, Lineartronic CVT TR580 / TR690 | 7E1→7E9 | cvt_temp | 1 | 0 | bitog_309031、torque_forester |
 | `toyota_lc200_57`（toyota.txt） | Land Cruiser 200 / LX570, 5.7 V8 petrol with 6-speed automatic; reported on 2013 and 2014 cars | 7E0→7E8 | atf_pan、atf_converter | 2 | 0 | ih8mud_900459、ih8mud_1070270、obdlink_atf |
-| `lexus_2182_7e1`（toyota.txt） | Lexus with automatic transmission; the poster does not name model or year (thread: ES, 2013-2018) | 7E1→7E9 | atf | 1 | 0 | clublexus_992786、obdlink_atf |
+| `lexus_2182_7e1`（toyota.txt） | Lexus with automatic transmission: ES thread (2013-2018, poster names no model or year), RX 2013 (clublexus_1021434, request id not stated there) | 7E1→7E9 | atf | 1 | 0 | clublexus_992786、clublexus_1021434、obdlink_atf |
 | `toyota_tacoma_4cyl`（toyota.txt） | Tacoma 2018 4-cylinder automatic 4x4; not the 2016 on V6 | 7E0→7E8 | atf_pan、atf_converter | 0 | 2 | tacomaworld_p5、obdlink_atf |
 | `toyota_tacoma3`（toyota.txt） | Tacoma 3rd generation (2016-2023); readings reported on 2017 and 2020 cars, no data on one 2018 car | 701→709 | atf_pan、atf_converter | 2 | 0 | tacomaworld_p8、opendbc |
 | `toyota_lc200_diesel`（toyota.txt） | Land Cruiser 200 V8 twin turbo diesel; reported on 2007, 2010 and 2013 cars. Did not answer on a 2014 petrol V8 | 7E1→7E9 | atf_pan、atf_outlet | 2 | 0 | ih8mud_1070270 |
 | `toyota_gr_yaris`（toyota.txt） | GR Yaris (G16E-GTS), year not stated | 700→708 | oil_pressure、drive_oil_temp | 2 | 0 | grzoo_186、opendbc |
 | `toyota_ft86_gen1`（toyota.txt） | Toyota 86 / GT86, Scion FR-S, Subaru BRZ, first generation (FA20); reports on 2013 and 2017 cars, contradicted on a 2019 car | 7E0→7E8 | oil_temp | 1 | 0 | racechrono_10650、asl_25902 |
 | `toyota_etnga`（toyota.txt） | bZ4X, Solterra (e-TNGA battery electric, 2022 on) | 7D2→7DA、747→74F | vehicle_speed、accelerator、hv_voltage、hv_current、aux_voltage、hv_soc、hv_temp_1 | 7 | 0 | ovms_etnga |
+| `toyota_prius_gen3`（toyota.txt） | Prius 3rd generation (2010-2015) | 7E2→7EA | hv_temp_1、hv_temp_2、hv_temp_3、hv_current、hv_soc | 5 | 0 | priuschat_1440444、priuschat_1428016 |
+| `toyota_prius_gen4`（toyota.txt） | Prius 4th generation (2016 on) | 7D2→7DA、747→74F | inverter_coolant_temp、generator_inverter_temp、converter_temp_upper、converter_temp_lower、hv_soc | 5 | 0 | priuschat_2489140、ovms_etnga |
 | `vag_30tfsi`（vag.txt） | Audi 3.0 TFSI with supercharger: SQ5 2016, Q5 2015 | 7E0→7E8 | oil_temp、map、lambda_1、lambda_2 | 0 | 4 | audizine_920460 |
 | `vag_t6_cxeb`（vag.txt） | Transporter T6 2018 with 2.0 TDI (CXEB) and DSG | 7E0→7E8、7E1→7E9 | dsg_temp、soot_calculated | 2 | 0 | t6forum_33964 |
 | `vag_eup`（vag.txt） | VW e-up!, Seat Mii electric, Skoda Citigo e iV | 7E5→7ED、7E6→7EE、7E0→7E8 | hv_voltage、hv_current、hv_soc、motor_temp、dcdc_voltage、inverter_temp | 6 | 0 | ovms_eup |
@@ -106,11 +118,13 @@
 | 対象 | 状況 |
 | --- | --- |
 | BMW / MINI | 識別子の断片（DA12、4650）はあるが、投稿者自身が値を取れていない。宛先も 0x6F1＋拡張アドレスで、現在のトランスポートは対応していない |
-| スズキ | 識別子と式がそろった公開情報なし（ジムニーの掲示板を確認） |
-| 日産（ガソリン車・CVT） | 識別子と式がそろった公開情報なし。三菱のCVTの値を流用する予測はしていない（配置が同じという根拠がない） |
+| スズキ | 識別子と式がそろった公開情報なし（ジムニーの掲示板と、日本語での検索も確認） |
+| ダイハツ | 識別子と式がそろった公開情報なし（日本語・英語で検索。見つかった投稿は標準PIDだけ） |
+| ホンダ（オデッセイ以外） | クラリティ用の一覧は画像だけで、文字として確かめられない。シビックの掲示板は読み込めなかった |
+| 日産（CVT・ディーゼル） | 識別子と式がそろった公開情報なし。Y62 パトロールの変速機油温は、投稿されたコードが壊れていて使えない。三菱のCVTの値を流用する予測はしていない（配置が同じという根拠がない） |
 | スバル（CAN世代のエンジン） | 見つかったのは 0xA8（SSM のアドレス読み出し）の情報で、メモリを直接読むため対象外。0x22 はCVT油温1件だけで、読めたという報告はない |
 | Fiat 124 / Abarth | 22 704B の記載はあるが、応答がなかったと書かれている |
-| Jaguar / Land Rover、Volvo、PSA、BYD | 採用していない。JLR と BYD は OVMS（MIT）に電動車の定義があり、追加の候補になる |
+| Jaguar / Land Rover のエンジン車、Volvo、PSA | 採用していない。ジャガーは電動車の I-Pace だけを入れた |
 | Ford 7.3 L ディーゼル、GM の2007年ごろまでの車 | 一覧は公開されているが J1850 という別の通信方式で、本モジュールでは読めない |
 | GM のノックリタード（22 11A6）、Ford EcoBoost のノック（22 03EC） | 識別子はあるが式が不明、または投稿者が「式が違う」と書いているため入れていない |
 
@@ -118,7 +132,7 @@
 
 | 予測の種類 | 対象 | 理由 |
 | --- | --- | --- |
-| 宛先が書かれていない → 0x7E0（エンジン） | タコマ4気筒、Ford 3.5/2.7 EcoBoost、GM V8、Audi 3.0 TFSI、マツダ ND2 | 資料は宛先を空欄または自動にしている。エンジンECUの標準的な宛先を仮定した |
+| 宛先が書かれていない → 0x7E0（エンジン） | タコマ4気筒、Ford 3.5/2.7 EcoBoost、GM V8、Audi 3.0 TFSI、マツダ ND2、日産 Y62 | 資料は宛先を空欄または自動にしている（Y62 は投稿のコードが1桁欠けている）。エンジンECUの標準的な宛先を仮定した |
 | 宛先が書かれていない → 変速機 | ホンダ オデッセイ、Ram 68RFE、GM の ATF | 一斉送信で読んだ報告。本プロジェクトは一斉送信しないため、公開されている変速機の宛先を仮定した |
 | 応答IDが書かれていない | 三菱 ABS | 同じメーカーの他ユニットが「要求+1」で答える（i-MiEV） |
 | 式を別エンジンから流用 | Ford 6.0 L の油温 | 識別子は 6.0 L、式は 7.3 L のもの |
@@ -127,11 +141,14 @@
 
 次の項目は「公開・未確認」だが、資料の中に食い違いがある。
 
-- 86/BRZ 初代の油温（21 01 の 28 バイト目）: 2019年式で常に -39 ℃ になる報告がある。
+- 86/BRZ 初代の油温（21 01 の 28 バイト目）: 2019年式で常に -39 ℃ になる報告がある。妥当範囲を -38 ℃ からにして、この値は欠測にする。
 - メルセデス 21 30 の ATF: 2人は正常、2人は常に -51 ℃。後者は妥当範囲の外なので欠測になる。
 - GR ヤリス 22 1638: 変速機油温と書かれているが、投稿者は4WDカップリングの温度だと見ている。
 - 三菱CVT: 同じ一覧に少しだけ式が違う行が重複している。温度は換算式が確かでないため、生のカウント値のまま出す。
 - スバルCVT 22 1017: 識別子の投稿者自身は応答を得ていない。
+- 現代・起亜 22 E001 の油温: 車両の表示との差が資料で逆向きになっている。ある所有者が表示に合わせて求めた式は、ここの式より約 2 ℃ 低い。別の2人は、表示の方が高く、100 ℃ を超えると差が広がると書いている。独立した油温計と比べる必要がある。
+- プリウス4代目: 投稿者が計器メーカーの一覧を訳したもので、読めたという報告はない。3代目の電流は1人が動きを確かめ、SOC と温度は投稿時点で未試験。
+- マツダ CX-5 のタイヤ空気圧: どの番号がどの車輪かは決まっていない。絶対圧かゲージ圧かも書かれていない。ND2 の一覧は別のバイトを使っている。
 
 ## 4. 限界
 
@@ -186,9 +203,11 @@ verified | 項目名 | 日付 | 車両 | 方法
 
 - IDと識別子は大文字の16進。長さは識別子の後ろのデータのバイト数で、`4` はちょうど4、`4+` は4以上。
 - 位置は `開始バイト:バイト数`。下位バイトが先なら `16:2le`。ビットを切り出すなら `18:1/4:3`（下から4ビット目以降の3ビット）。
+- 応答の中に「この項目は有効」というビットがあるときは、位置の末尾に `?バイト.ビット` を付ける（例 `1:2?0.0` は、0 バイト目のビット 0 が 1 のときだけ値を出す）。標準PID 0x78 の写し（0xF478）は、付いていないセンサーの欄が 0 になり、-40 ℃ という値に見えるため必要。
 - 値 = 生値 × 倍率 + オフセット。妥当範囲の外は欠測になる。
 - 項目IDは `mfr.<定義ID>.<名前>` になる。後から変えると過去の記録とつながらなくなる。
 - 予測の項目は補足が必須。引用されない出典、使われない ecu、同じ応答で長さが食い違う項目はエラー。
+- 応答の途中にある項目を足したら、`ManufacturerDefinitionsTest` の `positions` に、**出典を見て**位置と値を書く。定義ファイルから写さない（写し間違いを見つけるための表で、書き忘れると試験が落ちる）。
 - 新しいファイルは `ManufacturerCatalog.FILES` にも足す（忘れると試験が落ちる）。
 
 ## 8. ライセンス
@@ -197,6 +216,7 @@ verified | 項目名 | 日付 | 車両 | 方法
 - OBDb（CC BY-SA）と GPL の定義集からは転記していない。
 - MIT の資料（OVMS、opendbc、k9k_pids）と CC BY 4.0 の資料（gdincu の Elantra CN7）は出典を示して使った。
 - LICENSE のないリポジトリの資料は使わない（[extending.md](extending.md) §6-3）。調査の途中で VW の Simos18 系7項目、マツダ3 2022年の5項目、ルノー K9K の燃料温度1項目がこれに当たると分かり、2026-12-25 に定義から外した。別の資料で同じ事実を確認できれば追加できる。
+- 0x21 の 81 は日産で VIN なので、全メーカーで拒否する。プリウス3代目の電池電圧（21 81）は、この規則を優先して入れていない。
 - 掲示板の投稿とベンダーのサポート記事も、事実だけを取った。
 
 ### 8.1 出典
@@ -205,6 +225,7 @@ verified | 項目名 | 日付 | 車両 | 方法
 
 | ファイル | 出典ID | 場所 | 利用条件 |
 | --- | --- | --- | --- |
+| byd.txt | ovms_atto3 | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_byd_atto3 | MIT |
 | chrysler.txt | ramforum_151001 | https://www.ramforum.com/threads/transmission-temperature-pid.151001/ | forum post, single facts only |
 | chrysler.txt | opendbc | https://github.com/commaai/opendbc (b60b030) | MIT, control unit addresses only |
 | ford.txt | obdlink_atf | https://support.obdlink.com/support/solutions/articles/43000708843 | vendor support article, single facts only |
@@ -224,16 +245,23 @@ verified | 項目名 | 日付 | 車両 | 方法
 | hyundai_kia.txt | ncars_8469 | https://n-cars.net/forums/threads/i-finally-found-the-oil-temperature-pid.8469/page-2 | forum post, single facts only |
 | hyundai_kia.txt | stinger_255440 | https://mail.stingerforum.org/goto/post?id=255440 | forum post, single facts only |
 | hyundai_kia.txt | ovms_niro | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_kianiroev | MIT |
+| isuzu.txt | exploroz_142056 | https://www.exploroz.com/forum/142056/obd-2-transmission-temp | forum post, single facts only |
+| isuzu.txt | ovms_volt | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_voltampera | MIT |
+| jaguar.txt | ovms_ipace | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_jaguaripace | MIT |
 | mazda.txt | mazdas247_5961484 | https://mazdas247.com/forum/goto/post?id=5961484 | forum post, single facts only |
 | mazda.txt | obdlink_atf | https://support.obdlink.com/support/solutions/articles/43000708843 | vendor support article, single facts only |
 | mazda.txt | racechrono_2094 | https://racechrono.com/forum/discussion/2094/setting-up-data-channels-for-nd2-miata | forum post, single facts only |
+| mazda.txt | mazdas247_6819338 | https://mazdas247.com/forum/goto/post?id=6819338 | forum post, single facts only |
+| mazda.txt | ovms_ipace | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_jaguaripace | MIT |
 | mercedes.txt | mbworld_872937 | https://mbworld.org/forums/coupe-roadster/872937-pid-transmission-oil-temp.html | forum post, single facts only |
 | mercedes.txt | mbworld_814692 | https://mbworld.org/forums/r-class-w251/814692-transmission-temperature-using-torque-pro.html | forum post, single facts only |
 | mercedes.txt | mbworld_798801 | https://mbworld.org/forums/c63-amg-w204/798801-transmission-temperature.html | forum post, single facts only |
 | mg.txt | ovms_mg | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_mgev | MIT |
 | mitsubishi.txt | torque_outlander | https://torque-bhp.com/community/main-forum/07-mitsubishi-outlander/ | forum post, single facts only |
 | mitsubishi.txt | ovms_imiev | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_mitsubishi | MIT |
+| mitsubishi.txt | exploroz_142056 | https://www.exploroz.com/forum/142056/obd-2-transmission-temp | forum post, single facts only |
 | nissan.txt | ovms_leaf | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_nissanleaf | MIT |
+| nissan.txt | nissanpatrol_43460 | https://www.nissanpatrol.com.au/forums/archive/index.php/t-43460.html | forum post, single facts only |
 | renault.txt | k9k_pids | https://github.com/MeganeClubUkraine/k9k_pids (cbefbdb) | MIT |
 | renault.txt | ovms_zoe | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_renaultzoe | MIT |
 | subaru.txt | bitog_309031 | https://bobistheoilguy.com/forums/threads/subaru-cvt-fluid-temp-checks.309031/ | forum post, single facts only |
@@ -242,6 +270,10 @@ verified | 項目名 | 日付 | 車両 | 方法
 | toyota.txt | ih8mud_1070270 | https://forum.ih8mud.com/threads/200-series-obd-pids-for-atf-temp.1070270 | forum post, single facts only |
 | toyota.txt | obdlink_atf | https://support.obdlink.com/support/solutions/articles/43000708843 | vendor support article, single facts only |
 | toyota.txt | clublexus_992786 | https://clublexus.com/forums/es-6th-gen-2013-2018/992786-torque-app-settings-for-at-temperature.html | forum post, single facts only |
+| toyota.txt | clublexus_1021434 | https://www.clublexus.com/forums/rx-3rd-gen-2010-2015/1021434-auto-trans-pid-e15-rx350-awd-using-obd-fusion.html | forum post, single facts only |
+| toyota.txt | priuschat_1440444 | https://www.priuschat.com/goto/post?id=1440444 | forum post, single facts only |
+| toyota.txt | priuschat_1428016 | https://www.priuschat.com/goto/post?id=1428016 | forum post, single facts only |
+| toyota.txt | priuschat_2489140 | https://www.priuschat.com/goto/post?id=2489140 | forum post, single facts only |
 | toyota.txt | tacomaworld_p5 | https://www.tacomaworld.com/threads/transmission-fluid-temperature-pids-for-torque-pro-and-now-apple.513531/page-5 | forum post, single facts only |
 | toyota.txt | tacomaworld_p8 | https://www.tacomaworld.com/threads/transmission-fluid-temperature-pids-for-torque-pro-and-now-apple.513531/page-8 | forum post, single facts only |
 | toyota.txt | grzoo_186 | https://www.gr-zoo.com/threads/pids-reverse-engineered-revisited.186/ | forum post, single facts only |

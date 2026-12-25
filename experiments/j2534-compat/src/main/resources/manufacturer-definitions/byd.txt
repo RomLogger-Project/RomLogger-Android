@@ -1,0 +1,11 @@
+source | ovms_atto3 | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_byd_atto3 | MIT
+
+set | byd_atto3 | BYD
+scope | Atto 3 / Yuan Plus (2022 on)
+ecu | battery | 7E7 | 7EF | 1 | ids from ovms_atto3
+param | hv_voltage | battery | 22 | 0008 | 2+ | 0:2le | u | 1 | 0 | V | 100..600 | PUBLISHED_UNVERIFIED | ovms_atto3 | High voltage battery voltage | Low byte first
+param | hv_current | battery | 22 | 0009 | 2+ | 0:2le | u | 0.1 | -500 | A | -499..600 | PUBLISHED_UNVERIFIED | ovms_atto3 | High voltage battery current | Low byte first. Sign convention as delivered by the ECU, not checked
+param | hv_soc | battery | 22 | 0005 | 1+ | 0:1 | u | 1 | 0 | % | 0..100 | PUBLISHED_UNVERIFIED | ovms_atto3 | High voltage battery state of charge (battery unit) |
+param | hv_temp_min | battery | 22 | 002F | 1+ | 0:1 | u | 1 | -40 | °C | -39..80 | PUBLISHED_UNVERIFIED | ovms_atto3 | High voltage battery temperature, lowest cell |
+param | hv_temp_max | battery | 22 | 0031 | 1+ | 0:1 | u | 1 | -40 | °C | -39..80 | PUBLISHED_UNVERIFIED | ovms_atto3 | High voltage battery temperature, highest cell |
+param | hv_temp_avg | battery | 22 | 0032 | 1+ | 0:1 | u | 1 | -40 | °C | -39..80 | PUBLISHED_UNVERIFIED | ovms_atto3 | High voltage battery temperature, average |

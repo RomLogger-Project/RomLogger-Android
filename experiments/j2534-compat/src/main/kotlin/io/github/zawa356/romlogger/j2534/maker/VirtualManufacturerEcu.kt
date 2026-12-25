@@ -27,6 +27,8 @@ param | boost | engine | 22 | 4002 | 2 | 0:2 | u | 0.1 | 0 | kPa | 10..400 | SYN
 param | knock | engine | 22 | 4003 | 2 | 0:2 | s | 0.01 | 0 | deg | -20..5 | SYNTHETIC | invented | Knock correction |
 param | rpm | engine | 22 | 4010 | 20+ | 16:2le | u | 0.25 | 0 | rpm | 0..9000 | SYNTHETIC | invented | Engine speed (low byte first) |
 param | gear | engine | 22 | 4010 | 20+ | 18:1/4:3 | u | 1 | 0 | gear | 0..7 | SYNTHETIC | invented | Gear (bits 4 to 6) |
+param | egt_1 | engine | 22 | F478 | 5+ | 1:2?0.0 | u | 0.1 | -40 | °C | -40..1100 | SYNTHETIC | invented | Exhaust temperature 1 (bit 0 of the first byte: fitted) |
+param | egt_2 | engine | 22 | F478 | 5+ | 3:2?0.1 | u | 0.1 | -40 | °C | -40..1100 | SYNTHETIC | invented | Exhaust temperature 2 (bit 1 of the first byte: fitted) |
 param | coolant_temp | engine | 21 | 05 | 3 | 1:1 | u | 1 | -40 | °C | -40..150 | SYNTHETIC | invented | Coolant temperature |
 param | atf | gearbox | 22 | 5001 | 2 | 0:2 | s | 0.0625 | 0 | °C | -40..200 | SYNTHETIC | invented | Transmission fluid temperature |
 """
@@ -39,6 +41,7 @@ param | atf | gearbox | 22 | 5001 | 2 | 0:2 | s | 0.0625 | 0 | °C | -40..200 | 
         (0x22 to 0x4002) to byteArrayOf(0x07, 0x08),                      // 180.0 kPa
         (0x22 to 0x4003) to byteArrayOf(0xFE.toByte(), 0xD4.toByte()),    // -3.00 deg
         (0x22 to 0x4010) to ByteArray(24).also { it[16] = 0x10; it[17] = 0x27; it[18] = 0xBA.toByte() }, // 2500 rpm, gear 3
+        (0x22 to 0xF478) to byteArrayOf(0x01, 0x11, 0x94.toByte(), 0, 0), // sensor 1: 410 °C, sensor 2 not fitted
         (0x21 to 0x05) to byteArrayOf(0, 125, 0),                         // 85 °C
     )
 

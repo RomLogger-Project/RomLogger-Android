@@ -135,7 +135,7 @@ object ManufacturerDefinitionParser {
     private val NAME = Regex("[a-z0-9_]+")
     private val HEX = Regex("[0-9A-F]+")
     private val LENGTH = Regex("(\\d+)(\\+?)")
-    private val FIELD = Regex("(\\d+):(\\d+)(le)?(?:/(\\d+):(\\d+))?")
+    private val FIELD = Regex("(\\d+):(\\d+)(le)?(?:/(\\d+):(\\d+))?(?:\\?(\\d+)\\.(\\d+))?")
     private val RANGE = Regex("(-?[0-9.]+)\\.\\.(-?[0-9.]+)")
 
     /**
@@ -238,7 +238,7 @@ object ManufacturerDefinitionParser {
             val length = LENGTH.matchEntire(f[5])
             if (length == null) err("record length '${f[5]}' must be N or N+")
             val field = FIELD.matchEntire(f[6])
-            if (field == null) err("field '${f[6]}' must be offset:count, optional 'le', optional /shift:width")
+            if (field == null) err("field '${f[6]}' must be offset:count, optional 'le', optional /shift:width, optional ?byte.bit")
             if (f[7] != "u" && f[7] != "s") err("signedness '${f[7]}' must be u or s")
             val scale = f[8].toDoubleOrNull()
             val offset = f[9].toDoubleOrNull()
@@ -268,6 +268,9 @@ object ManufacturerDefinitionParser {
                 byteOffset = g[1].toIntOrNull() ?: -1, byteCount = g[2].toIntOrNull() ?: 0,
                 scale = scale!!, offset = offset!!, signed = f[7] == "s", littleEndian = g[3].isNotEmpty(),
                 bitShift = g[4].ifEmpty { "0" }.toIntOrNull() ?: -1, bitWidth = g[5].ifEmpty { "0" }.toIntOrNull() ?: -1,
+                // An unreadably large number must fail validation, not mean "no flag".
+                validByte = if (g[6].isEmpty()) -1 else g[6].toIntOrNull() ?: Int.MAX_VALUE,
+                validBit = g[7].ifEmpty { "0" }.toIntOrNull() ?: -1,
             )
             // Reported here already: the encodable range below needs a sound field.
             slice.errors().forEach { err(it) }
@@ -342,7 +345,7 @@ object ManufacturerDefinitionParser {
 object ManufacturerCatalog {
     /** One file per maker group. A resource directory cannot be listed from a jar, hence the index. */
     val FILES: List<String> = listOf(
-        "chrysler", "ford", "gm", "honda", "hyundai_kia", "mazda", "mercedes", "mg", "mitsubishi", "nissan", "renault", "subaru", "toyota", "vag",
+        "byd", "chrysler", "ford", "gm", "honda", "hyundai_kia", "isuzu", "jaguar", "mazda", "mercedes", "mg", "mitsubishi", "nissan", "renault", "subaru", "toyota", "vag",
     )
 
     const val RESOURCE_DIRECTORY = "/manufacturer-definitions"

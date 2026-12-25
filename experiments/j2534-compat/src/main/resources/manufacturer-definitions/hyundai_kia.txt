@@ -7,7 +7,7 @@ source | ovms_niro | https://github.com/openvehicles/Open-Vehicle-Monitoring-Sys
 set | hyundai_e001_turbo | Hyundai/Kia
 scope | i30 N (before the 2021 facelift; one report for 2021), Veloster N 2022, Kia Stinger thread
 ecu | engine | 7E0 | 7E8 | 1 | request id from stinger_255440
-param | oil_temp | engine | 22 | E001 | 35+ | 34:1 | u | 0.75 | -48 | °C | -47..200 | PUBLISHED_UNVERIFIED | ncars_8469,stinger_255440,gdincu_cn7 | Engine oil temperature | An owner's regression against the dashboard gave raw*0.7435-49.2; the dashboard reads higher above about 100 °C
+param | oil_temp | engine | 22 | E001 | 35+ | 34:1 | u | 0.75 | -48 | °C | -47..200 | PUBLISHED_UNVERIFIED | ncars_8469,stinger_255440,gdincu_cn7 | Engine oil temperature | The sources disagree about the dashboard. One owner fitted raw*0.7435-49.2 to the dashboard bars, which is about 2 °C BELOW this formula (1.7 at 25 °C, 2.5 at 100 °C). Two others say that the dashboard shows MORE than the value read here, increasingly above about 100 °C, without a table. Compare with an independent gauge, not with the dashboard.
 
 set | hyundai_cn7_16mpi | Hyundai/Kia
 scope | Elantra / Avante CN7 2023, 1.6 MPI Smartstream

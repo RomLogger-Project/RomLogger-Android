@@ -159,6 +159,20 @@ class ManufacturerMeasurementSourceTest {
     }
 
     @Test
+    fun sensorFlaggedAsNotFittedIsMissingWithReason() {
+        val s = source()
+        repeat(2) {
+            val (fitted, absent) = s.poll(listOf(key("egt_1"), key("egt_2")), 1)
+            assertEquals(410.0, fitted.valueOrNull)
+            assertEquals(MissingReason.NOT_SUPPORTED_BY_ECU, absent.missingReasonOrNull)
+            assertEquals(SupportEvidence.ECU_DECLARED_UNSUPPORTED, absent.reading.evidence)
+        }
+        assertEquals(2, engine.requests.size)
+        engine.lengthErrors = mapOf(0xF478 to -1)
+        assertEquals(MissingReason.DECODE_FAILED, s.one("egt_2").missingReasonOrNull, "a wrong length is reported first")
+    }
+
+    @Test
     fun silenceIsATimeoutNotUnsupported() {
         engine.silent = true
         val s = source(timeoutMs = 60)

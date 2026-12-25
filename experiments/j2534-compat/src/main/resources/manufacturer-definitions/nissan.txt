@@ -1,5 +1,6 @@
-# Combustion engine cars: no source with identifier and formula was found (see the document).
+# Combustion engine cars: only one item was found (see the document). CVT temperature: nothing usable.
 source | ovms_leaf | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_nissanleaf | MIT
+source | nissanpatrol_43460 | https://www.nissanpatrol.com.au/forums/archive/index.php/t-43460.html | forum post, single facts only
 
 set | nissan_leaf_gen1 | Nissan
 scope | Leaf ZE0 / AZE0 (2010-2017) and e-NV200; later cars answer with other record lengths
@@ -9,3 +10,9 @@ param | cell_1_voltage | battery | 21 | 02 | 196 | 0:2 | u | 0.001 | 0 | V | 2..
 param | pack_temp_1 | battery | 21 | 04 | 14 | 2:1 | s | 1 | 0 | °C | -40..80 | PUBLISHED_UNVERIFIED | ovms_leaf | Battery temperature, sensor 1 | Signedness assumed
 param | pack_temp_2 | battery | 21 | 04 | 14 | 5:1 | s | 1 | 0 | °C | -40..80 | PUBLISHED_UNVERIFIED | ovms_leaf | Battery temperature, sensor 2 | Signedness assumed
 param | pack_temp_4 | battery | 21 | 04 | 14 | 11:1 | s | 1 | 0 | °C | -40..80 | PUBLISHED_UNVERIFIED | ovms_leaf | Battery temperature, sensor 4 | Signedness assumed; sensor 3 is unused
+
+set | nissan_patrol_y62 | Nissan
+scope | Patrol Y62 with 5.6 V8 (VK56VD), year not stated
+note | The poster gave the gauge codes from memory. The transmission temperature code of the same post is damaged and left out.
+ecu | engine | 7E0 | 7E8 | 1 | the request in the source lacks one digit
+param | oil_temp | engine | 22 | 307A | 1+ | 0:1 | u | 1 | -50 | °C | -40..180 | PREDICTED | nissanpatrol_43460 | Engine oil temperature | Identifier, byte and offset follow from the answer pattern in the source; its request code lacks one digit, so request id 7E0 is assumed
