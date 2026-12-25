@@ -128,7 +128,10 @@ class FakeVehicleTransport(
             SsmProtocol.CMD_READ_BLOCK -> {
                 if (!supportsBlock) return bytes.size
                 val a = ((req[2].toInt() and 0xFF) shl 16) or ((req[3].toInt() and 0xFF) shl 8) or (req[4].toInt() and 0xFF)
-                byteArrayOf(SsmProtocol.RESP_READ_BLOCK.toByte()) + ByteArray((req[5].toInt() and 0xFF) + 1) { memory[a + it] ?: 0 }
+                byteArrayOf(SsmProtocol.RESP_READ_BLOCK.toByte()) + ByteArray((req[5].toInt() and 0xFF) + 1) {
+                    // As on the owner's car: the addresses of the logger items are no memory, a block read there gives FF.
+                    if (a + it < 0x10000) 0xFF.toByte() else memory[a + it] ?: 0
+                }
             }
             else -> { rejected += copy; return bytes.size }
         }

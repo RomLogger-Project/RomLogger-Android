@@ -22,7 +22,8 @@ import io.github.zawa356.romlogger.core.util.isUuid
  *
  * The local profile model has one ECU rate (one K-Line polling cycle) and enables GNSS/IMU
  * as groups, so: ECU rates must agree; requesting any GNSS (IMU) parameter enables the
- * whole GNSS (IMU) group at the requested rate.
+ * whole GNSS (IMU) group at the requested rate. A plan never switches them off: they cost no K-Line time,
+ * so what [defaults] (the device's own profile) records of them goes on when the plan does not name them.
  *
  * The resulting profile is always validated with [MeasurementProfileValidator], which keeps
  * the K-Line bandwidth guard (max 20 ECU parameters) in force regardless of Server limits.
@@ -30,7 +31,7 @@ import io.github.zawa356.romlogger.core.util.isUuid
 class MeasurementPlanTranslator(
     private val catalog: ParameterCatalog,
     private val limits: ProfileLimits = ProfileLimits(),
-    private val defaults: MeasurementProfile? = null,
+    private val defaults: () -> MeasurementProfile? = { null },
 ) {
     private val validator = MeasurementProfileValidator(catalog, limits)
 
@@ -88,16 +89,16 @@ class MeasurementPlanTranslator(
         if (gnssRates.size > 1) return reject(MIXED_RATES, "gnss")
         if (imuRates.size > 1) return reject(MIXED_RATES, "imu")
 
-        val d = defaults
+        val d = defaults()
         val profile = MeasurementProfile(
             profileId = "remote.${plan.planRevisionId.lowercase()}",
             version = 1,
             name = "Remote plan ${plan.planRevisionId.take(8)}",
             ecuParameters = ecu,
             ecuTargetHz = ecuRates.singleOrNull() ?: AcquisitionRequest.FASTEST,
-            gnssEnabled = gnss,
+            gnssEnabled = gnss || d?.gnssEnabled == true,
             gnssHz = gnssRates.singleOrNull() ?: d?.gnssHz ?: DEFAULT_GNSS_HZ,
-            imuEnabled = imu,
+            imuEnabled = imu || d?.imuEnabled == true,
             imuHz = imuRates.singleOrNull() ?: d?.imuHz ?: DEFAULT_IMU_HZ,
         )
         val v = validator.validate(profile)

@@ -148,9 +148,22 @@ class RemoteConfigTest {
         val running = BuiltInProfiles.byId(BuiltInProfiles.VEHICLE_FIRST)!!
         for (json in listOf(planJson(uuid()).replace(rate, ""), planJson(uuid()).replace(rate, ",\"rate_hz\":null"))) {
             val r = assertIs<MeasurementPlanTranslator.Result.Ok>(
-                MeasurementPlanTranslator(StandardParameterCatalog, defaults = running).translate(MeasurementPlanJson.decode(json)))
+                MeasurementPlanTranslator(StandardParameterCatalog, defaults = { running }).translate(MeasurementPlanJson.decode(json)))
             assertEquals(AcquisitionRequest.FASTEST, r.profile.ecuTargetHz, json)
         }
+    }
+
+    /** Drive of 2026-12-24: a plan that named ECU items only stopped GPS and IMU for 30 minutes. */
+    @Test fun gpsAndImuOfTheDeviceStayOnWhateverThePlanNames() {
+        val own = BuiltInProfiles.byId(BuiltInProfiles.VEHICLE_MONITOR)!!.copy(gnssHz = 2.0, imuHz = 25.0)
+        fun profile(params: String) = assertIs<MeasurementPlanTranslator.Result.Ok>(
+            MeasurementPlanTranslator(StandardParameterCatalog, defaults = { own }).translate(MeasurementPlanJson.decode(planJson(uuid(), params)))).profile
+        val ecuOnly = profile("""{"parameter_id":"ecu.boost","sensor_kind":"ecu"}""")
+        assertEquals(listOf("ecu.boost"), ecuOnly.ecuParameters)
+        assertEquals(listOf(true, 2.0, true, 25.0), listOf(ecuOnly.gnssEnabled, ecuOnly.gnssHz, ecuOnly.imuEnabled, ecuOnly.imuHz))
+        val named = profile("""{"parameter_id":"ecu.boost","sensor_kind":"ecu"},{"parameter_id":"gnss.speed","sensor_kind":"gnss","rate_hz":5.0}""")
+        assertEquals(listOf(true, 5.0, true, 25.0), listOf(named.gnssEnabled, named.gnssHz, named.imuEnabled, named.imuHz), "a rate in the plan counts")
+        assertTrue(BuiltInProfiles.PRODUCT.all { it.gnssEnabled && it.imuEnabled })
     }
 
     private fun rejectCode(json: String): String {

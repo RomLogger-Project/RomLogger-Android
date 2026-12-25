@@ -385,7 +385,9 @@ class AppGraph(context: Context) {
             session = session,
             spool = spool,
             // S6: the vehicle catalog's vocabulary in the daily build (StandardParameterCatalog otherwise).
-            translator = MeasurementPlanTranslator(productVocabulary),
+            translator = MeasurementPlanTranslator(productVocabulary,
+                // GNSS/IMU go on as in the device's own profile (a field vehicle session reads the ECU only).
+                defaults = { if (externalSourceBindings == null) activeProfile() else null }),
             revisions = revisionFactory,
             definitionFingerprint = { externalDefinitionFingerprint ?: activeDefinitionFingerprint() },
             // A field vehicle session supplies its own (definition-bound) ECU source; else the product
