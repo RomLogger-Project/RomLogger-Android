@@ -14,7 +14,7 @@ import io.github.zawa356.romlogger.core.vehicle.SsmReadSchedule
 class ObdReadSchedule(catalog: ObdCatalog, parameterIds: List<String>) {
     private val all = parameterIds.distinct()
     private val turns: List<List<String>> = run {
-        val slowIds = (catalog as? DefinedObdCatalog)?.slow.orEmpty()
+        val slowIds = catalog.slow
         val slow = all.filter { it in slowIds }
         // Items that cost no request do not count as fast ones.
         val readable = catalog.items.filter { it.readable }.map { it.parameterId }.toSet()

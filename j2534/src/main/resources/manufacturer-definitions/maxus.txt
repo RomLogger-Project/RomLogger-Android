@@ -1,0 +1,39 @@
+# The Euniq 5 module of the same project is not used: its author marks most of the values with question marks.
+source | ovms_maxt90 | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_maxus_t90 | MIT
+source | ovms_maxed3 | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_maxus_edeliver3 | MIT
+source | ovms_maxe6 | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_maxus_euniq6 | MIT
+
+set | maxus_t90ev | Maxus (SAIC)
+scope | Maxus T90 EV pickup
+ecu | battery | 748 | 7C8 | 1 | ids from ovms_maxt90
+ecu | vehicle_control | 7E3 | 7EB | 1 | ids from ovms_maxt90
+param | hv_soc | battery | 22 | D117 | 2+ | 0:2 | u | 0.1 | 0 | % | 0..100 | PUBLISHED_UNVERIFIED | ovms_maxt90 | High voltage battery state of charge (battery unit) |
+param | hv_current | battery | 22 | B105 | 2+ | 0:2 | u | 0.1 | -3276.8 | A | -1000..1000 | PUBLISHED_UNVERIFIED | ovms_maxt90,ovms_maxed3 | High voltage battery current | Negative while charging according to the source
+param | hv_voltage | battery | 22 | B11E | 2+ | 0:2 | u | 0.1 | 0 | V | 100..500 | PUBLISHED_UNVERIFIED | ovms_maxt90 | High voltage battery voltage |
+param | hv_temp_max | battery | 22 | B110 | 6+ | 0:2 | u | 0.1 | 0 | °C | 0.1..80 | PUBLISHED_UNVERIFIED | ovms_maxt90 | High voltage battery temperature, highest | Read without a sign as in the source, so values below 0 °C are missing
+param | hv_temp_min | battery | 22 | B110 | 6+ | 2:2 | u | 0.1 | 0 | °C | 0.1..80 | PUBLISHED_UNVERIFIED | ovms_maxt90 | High voltage battery temperature, lowest | as hv_temp_max
+param | hv_temp_avg | battery | 22 | B110 | 6+ | 4:2 | u | 0.1 | 0 | °C | 0.1..80 | PUBLISHED_UNVERIFIED | ovms_maxt90 | High voltage battery temperature, average | as hv_temp_max
+param | hv_soh | vehicle_control | 22 | E003 | 2+ | 0:2 | u | 0.01 | 0 | % | 62..110 | PUBLISHED_UNVERIFIED | ovms_maxt90 | High voltage battery state of health | Raw 0x1800 (61.44) means no value according to the source, hence the lower limit
+param | outside_temp | vehicle_control | 22 | E025 | 2+ | 0:2 | u | 0.1 | 0 | °C | 0.1..51 | PUBLISHED_UNVERIFIED | ovms_maxt90 | Outside temperature | Read without a sign as in the source. Raw 0x0200 (51.2) means no value; with the car off the source saw a fixed 7.5 °C
+
+set | maxus_edeliver3 | Maxus (SAIC)
+scope | Maxus eDeliver 3; hv_voltage, hv_current and soc_bms from model year 2022 on, the others on earlier cars
+ecu | battery | 748 | 7C8 | 1 | ids from ovms_maxed3
+ecu | vehicle_control | 7E3 | 7EB | 1 | ids from ovms_maxed3
+param | hv_voltage | battery | 22 | B143 | 2+ | 0:2 | u | 0.1 | 0 | V | 100..500 | PUBLISHED_UNVERIFIED | ovms_maxed3 | High voltage battery voltage |
+param | hv_current | battery | 22 | B105 | 2+ | 0:2 | u | 0.1 | -3276.8 | A | -1000..1000 | PUBLISHED_UNVERIFIED | ovms_maxed3,ovms_maxt90 | High voltage battery current | Negative while charging according to the source
+param | soc_bms | battery | 22 | D117 | 2+ | 0:2 | u | 0.1 | 0 | % | 0..100 | PUBLISHED_UNVERIFIED | ovms_maxed3 | High voltage battery state of charge (battery unit) |
+param | hv_soc | battery | 22 | E095 | 2+ | 0:2 | u | 0.01 | 0 | % | 0..100 | PUBLISHED_UNVERIFIED | ovms_maxed3 | High voltage battery state of charge, earlier cars |
+param | pack_voltage | vehicle_control | 22 | E019 | 2+ | 0:2 | u | 0.1 | 0 | V | 100..500 | PUBLISHED_UNVERIFIED | ovms_maxed3 | High voltage battery voltage as known to the vehicle control unit, earlier cars |
+
+set | maxus_euniq6 | Maxus (SAIC)
+scope | Maxus Euniq 6
+ecu | battery | 748 | 7C8 | 1 | ids from ovms_maxe6
+ecu | body | 700 | 780 | 1 | ids from ovms_maxe6
+param | hv_soc | battery | 22 | E014 | 2+ | 0:2 | u | 0.01 | 0 | % | 0..100 | PUBLISHED_UNVERIFIED | ovms_maxe6 | High voltage battery state of charge |
+param | hv_voltage | battery | 22 | E004 | 2+ | 0:2 | u | 0.1 | 0 | V | 100..500 | PUBLISHED_UNVERIFIED | ovms_maxe6 | High voltage battery voltage |
+param | hv_current | battery | 22 | E010 | 2+ | 0:2 | u | 0.1 | -500 | A | -499..500 | PUBLISHED_UNVERIFIED | ovms_maxe6 | High voltage battery current | Sign as delivered by the ECU, not checked
+param | tyre_pressure_fl | body | 22 | B110 | 2+ | 0:2 | u | 3.122 | -29.26 | kPa | 1..500 | PUBLISHED_UNVERIFIED | ovms_maxe6 | Tyre pressure front left | Fitted formula of the source
+param | tyre_pressure_fr | body | 22 | B111 | 2+ | 0:2 | u | 3.122 | -29.26 | kPa | 1..500 | PUBLISHED_UNVERIFIED | ovms_maxe6 | Tyre pressure front right | Fitted formula of the source
+param | tyre_pressure_rr | body | 22 | B112 | 2+ | 0:2 | u | 3.122 | -29.26 | kPa | 1..500 | PUBLISHED_UNVERIFIED | ovms_maxe6 | Tyre pressure rear right | Fitted formula of the source
+param | tyre_pressure_rl | body | 22 | B113 | 2+ | 0:2 | u | 3.122 | -29.26 | kPa | 1..500 | PUBLISHED_UNVERIFIED | ovms_maxe6 | Tyre pressure rear left | Fitted formula of the source

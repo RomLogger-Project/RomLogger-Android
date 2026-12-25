@@ -2,6 +2,7 @@ package io.github.zawa356.romlogger.core.sync
 
 import io.github.zawa356.romlogger.core.config.AppSettings
 import io.github.zawa356.romlogger.core.config.SettingsRepository
+import io.github.zawa356.romlogger.core.config.StorageWriteException
 import io.github.zawa356.romlogger.core.config.TokenStore
 
 /**
@@ -24,7 +25,12 @@ class ScopedCredentials(
         tokens.setTokenFor(token, ConnectionScopes.originOf(settings.settings.value.serverBaseUrl))
     }
 
+    /** Changes which vehicle [settings] and [tokens] stand for; nobody sees the settings of one with the token of another. */
+    fun <T> exclusively(change: () -> T): T = synchronized(lock) { change() }
+
     fun saveSettings(newSettings: AppSettings) = synchronized(lock) {
+        // Read before the vehicle was changed: checked before the token is touched.
+        if (newSettings.vehicleSlot != settings.settings.value.vehicleSlot) throw StorageWriteException("settings of another vehicle")
         val origin = ConnectionScopes.originOf(newSettings.serverBaseUrl)
         val boundOrigin = tokens.getBoundToken()?.origin
         if (boundOrigin != null && boundOrigin != origin) tokens.setToken(null)

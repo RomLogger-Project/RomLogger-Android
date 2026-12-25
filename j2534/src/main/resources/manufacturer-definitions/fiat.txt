@@ -1,0 +1,17 @@
+# Fiat 124 / Abarth (22 704B) is left out: the owner got no answer.
+source | clubalfa_1969148 | https://forum.clubalfa.it/goto/post?id=1969148 | forum post, single facts only
+
+set | alfa_multiair | Alfa Romeo/Fiat
+scope | Not stated. The list was passed on from an American forum for a try on an Alfa Romeo Giulia; the entry for the UniAir oil points to MultiAir petrol engines.
+ecu | engine | 18DA10F1 | 18DAF110 | 1 | request id from clubalfa_1969148; answer id by the usual scheme
+ecu | transmission | 18DA18F1 | 18DAF118 | 1 | request id from clubalfa_1969148; answer id by the usual scheme
+param | oil_temp | engine | 22 | 1302 | 2 | 0:2 | u | 0.02 | -40 | °C | -39..200 | PREDICTED | clubalfa_1969148 | Engine oil temperature | Identifier, address and formula published for an unnamed car; the poster had not tried any of them
+param | uniair_oil_temp | engine | 22 | 198E | 2 | 0:2 | u | 0.02 | -40 | °C | -39..200 | PREDICTED | clubalfa_1969148 | Oil temperature of the valve control (UniAir) | Identifier, address and formula published for an unnamed car; the poster had not tried any of them
+param | charge_air_temp | engine | 22 | 3A58 | 1 | 0:1 | u | 1 | -40 | °C | -39..215 | PREDICTED | clubalfa_1969148 | Air temperature before the intercooler | Identifier, address and formula published for an unnamed car; the poster had not tried any of them
+param | iat | engine | 22 | 1935 | 1 | 0:1 | u | 1 | -40 | °C | -39..150 | PREDICTED | clubalfa_1969148 | Intake air temperature after the intercooler | Identifier, address and formula published for an unnamed car; the poster had not tried any of them
+param | boost | engine | 22 | 195A | 2 | 0:2 | u | 0.1 | 0 | kPa | 10..400 | PREDICTED | clubalfa_1969148 | Boost pressure, absolute | Identifier, address and formula published for an unnamed car; the poster had not tried any of them. Published as raw/1000-1 bar relative; a second formula in the same post differs.
+param | knock_retard_1 | engine | 22 | 186C | 1 | 0:1 | u | 0.0625 | 0 | deg | 0..15.9 | PREDICTED | clubalfa_1969148 | Ignition retard, cylinder 1 | Identifier, address and formula published for an unnamed car; the poster had not tried any of them
+param | knock_retard_2 | engine | 22 | 186D | 1 | 0:1 | u | 0.0625 | 0 | deg | 0..15.9 | PREDICTED | clubalfa_1969148 | Ignition retard, cylinder 2 | Identifier, address and formula published for an unnamed car; the poster had not tried any of them
+param | knock_retard_3 | engine | 22 | 186E | 1 | 0:1 | u | 0.0625 | 0 | deg | 0..15.9 | PREDICTED | clubalfa_1969148 | Ignition retard, cylinder 3 | Identifier, address and formula published for an unnamed car; the poster had not tried any of them
+param | knock_retard_4 | engine | 22 | 186F | 1 | 0:1 | u | 0.0625 | 0 | deg | 0..15.9 | PREDICTED | clubalfa_1969148 | Ignition retard, cylinder 4 | Identifier, address and formula published for an unnamed car; the poster had not tried any of them
+param | gearbox_oil_temp | transmission | 22 | 04FE | 1 | 0:1 | u | 1 | -40 | °C | -39..200 | PREDICTED | clubalfa_1969148 | Gearbox oil temperature | Identifier, address and formula published for an unnamed car; the poster had not tried any of them

@@ -21,11 +21,17 @@ enum class VehicleProtocol {
     OBD2_ISO15765,
     OBD2_KLINE,
 
+    /** SAE J1850 PWM or VPW, American cars until about 2007. */
+    OBD2_J1850,
+
     /** Manufacturer specific read services (UDS 0x22, KWP 0x21…) over ISO-TP. */
     MANUFACTURER_ISO15765,
 
     /** The same kind of services over K-Line (ISO 14230). */
     MANUFACTURER_KLINE,
+
+    /** Broadcasts of heavy vehicles, listened to only. */
+    J1939,
     SYNTHETIC_OTHER,
 }
 

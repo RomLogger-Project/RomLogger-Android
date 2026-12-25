@@ -65,7 +65,9 @@ class OpenPortTransportTest {
     fun commandSetIsClosed() {
         val subclasses = OpenPortCommand::class.java.permittedSubclasses.map { it.simpleName }.toSet()
         assertEquals(setOf("Identify", "ReadBatteryVoltage", "CloseAll", "OpenSsmKLine", "PassAllFilter",
-            "CloseSsmKLine", "TransmitSsm", "SetKLineSetting"), subclasses)
+            "CloseSsmKLine", "TransmitSsm", "SetKLineSetting", "ClearFaultMemory"), subclasses)
+        assertEquals("att3 10 0 1000000 9\r\n".toByteArray().toList() + listOf(0x80, 0x10, 0xF0, 0x05, 0xB8, 0, 0, 0x60, 0x40, 0xDD).map { it.toByte() },
+            OpenPortCommand.ClearFaultMemory.toBytes(9).toList())
         assertEquals(listOf("ats3 7 1\r\n", "ats3 10 1\r\n", "ats3 12 0\r\n",
             "ats3 32 0\r\n", "ats3 22 0\r\n"),
             KLineSetting.entries.map { String(OpenPortCommand.SetKLineSetting(it).toBytes(9), Charsets.US_ASCII) })

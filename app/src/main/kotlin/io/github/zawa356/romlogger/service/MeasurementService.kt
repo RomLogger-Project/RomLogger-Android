@@ -12,11 +12,13 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import io.github.zawa356.romlogger.DeviceForm
 import io.github.zawa356.romlogger.MainActivity
 import io.github.zawa356.romlogger.RomLoggerApplication
 import io.github.zawa356.romlogger.core.acquisition.LoggerState
@@ -34,7 +36,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -71,12 +75,28 @@ class MeasurementService : Service() {
         try { graph.usbAutoStart } catch (e: RuntimeException) {
             Log.w(TAG, "usb auto-start not bound: ${e.javaClass.simpleName}")
         }
+        if (DeviceForm.isPhone(this)) scope.launch { keepAwakeWhileRecording() }
         scope.launch {
             while (isActive) {
                 // Watches a request being carried out: value stored, expired, stopped by the user.
                 runCatching { graph.recordingReceiver.let { if (it.working) it.tick() } }
                 delay(1_000)
             }
+        }
+    }
+
+    /**
+     * A phone whose screen is switched off stops its processor, and with it the reading of the car, although the
+     * service is in the foreground. Not on a head unit: it sleeps with the ignition, a lock would drain the battery.
+     */
+    private suspend fun keepAwakeWhileRecording() {
+        val lock = getSystemService(PowerManager::class.java)?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RomLogger:recording") ?: return
+        lock.setReferenceCounted(false)
+        try {
+            graph.session.snapshot.map { it.loggerState == LoggerState.STARTING || it.loggerState == LoggerState.LOGGING }
+                .distinctUntilChanged().collect { recording -> if (recording) lock.acquire() else lock.release() }
+        } finally {
+            lock.release()
         }
     }
 

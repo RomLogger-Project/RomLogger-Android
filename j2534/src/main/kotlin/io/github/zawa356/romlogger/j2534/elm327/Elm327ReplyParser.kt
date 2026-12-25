@@ -52,18 +52,21 @@ object Elm327ReplyParser {
 
     /**
      * Parses [lines] (from [lines]) of a reply on a bus with [framing]. CAN frames must come from
-     * an OBD-II response id or from [responseId], the active manufacturer pair's.
+     * an OBD-II response id or from [responseId], the active manufacturer pair's. With
+     * [extendedAddress] every frame starts with the tester address.
      */
-    fun parse(lines: List<String>, framing: Elm327Framing, headers: Boolean, identity: String? = null, responseId: Int? = null): Elm327Reply {
+    fun parse(lines: List<String>, framing: Elm327Framing, headers: Boolean, identity: String? = null, responseId: Int? = null, extendedAddress: Boolean = false): Elm327Reply {
         errorIn(lines, identity)?.let { return it }
         // Progress texts of the automatic search / K-Line initialisation precede the data.
         val data = lines.map { it.replace(PROGRESS, "") }.filter { it.isNotEmpty() }
         if (data.isEmpty()) return bad("no data and no message before the prompt")
         return when {
-            !headers -> headerless(data)
-            framing == Elm327Framing.CAN_11BIT -> can(data, 3, framing, responseId)
-            framing == Elm327Framing.CAN_29BIT -> can(data, 8, framing, responseId)
-            else -> kLine(data, framing)
+            // Without headers it stays open whether the address byte is shown.
+            !headers -> if (extendedAddress) bad("extended addressing needs headers") else headerless(data)
+            framing == Elm327Framing.CAN_11BIT -> can(data, 3, framing, responseId, extendedAddress)
+            framing == Elm327Framing.CAN_29BIT -> can(data, 8, framing, responseId, extendedAddress)
+            framing == Elm327Framing.J1939 -> bad("no answers on J1939")
+            else -> withChecksum(data, framing)
         }
     }
 
@@ -81,35 +84,38 @@ object Elm327ReplyParser {
     }
 
     /** `<id><up to 8 bytes>` per line, PCI included. Same layout with automatic formatting on or off. */
-    private fun can(lines: List<String>, idDigits: Int, framing: Elm327Framing, responseId: Int?): Elm327Reply {
+    private fun can(lines: List<String>, idDigits: Int, framing: Elm327Framing, responseId: Int?, addressed: Boolean): Elm327Reply {
+        val room = if (addressed) 7 else 8
         val out = ArrayList<Elm327Message>()
         val open = LinkedHashMap<Int, Assembly>()
         for (l in lines) {
             if (l.length <= idDigits || !HEX.matches(l)) return bad("line is not a CAN frame")
             val id = l.substring(0, idDigits).toLong(16).toInt()
-            val d = hex(l.substring(idDigits))
-            if (d == null || d.size > 8) return bad("CAN frame with a broken data length")
+            val all = hex(l.substring(idDigits))
+            if (all == null || all.size > 8) return bad("CAN frame with a broken data length")
+            if (addressed && (all.size < 2 || all[0] != Obd2KLineFraming.TESTER.toByte())) return bad("frame is not addressed to the tester")
+            val d = if (addressed) all.copyOfRange(1, all.size) else all
             if (id != responseId && !Elm327Allowlist.isDiagnosticResponseId(id, framing)) return bad("not a diagnostic response id")
             val pci = d[0].toInt() and 0xFF
             // Legislated OBD frames are padded to 8 bytes; an unpadded frame has exactly the announced size.
-            fun sizeOk(used: Int) = d.size == 8 || d.size == used + 1
+            fun sizeOk(used: Int) = d.size == room || d.size == used + 1
             when (pci ushr 4) {
                 0 -> {
-                    if (pci !in 1..7 || !sizeOk(pci)) return bad("single frame length does not match its data")
+                    if (pci !in 1 until room || !sizeOk(pci)) return bad("single frame length does not match its data")
                     if (id in open) return incomplete("single frame inside a multi-frame answer")
                     out += Elm327Message(id, d.copyOfRange(1, 1 + pci))
                 }
                 1 -> {
-                    if (d.size != 8) return bad("short first frame")
+                    if (d.size != room) return bad("short first frame")
                     val total = ((pci and 0x0F) shl 8) or (d[1].toInt() and 0xFF)
-                    if (total < 8) return bad("first frame announces a single-frame length")
+                    if (total < room) return bad("first frame announces a single-frame length")
                     if (id in open) return incomplete("first frame inside a multi-frame answer")
-                    open[id] = Assembly(total).apply { data = d.copyOfRange(2, 8) }
+                    open[id] = Assembly(total).apply { data = d.copyOfRange(2, room) }
                 }
                 2 -> {
                     val a = open[id] ?: return incomplete("consecutive frame without a first frame")
                     if (pci and 0x0F != a.next and 0x0F) return incomplete("consecutive frame number is out of order")
-                    val used = minOf(7, a.total - a.data.size)
+                    val used = minOf(room - 1, a.total - a.data.size)
                     if (!sizeOk(used)) return bad("consecutive frame length does not match its data")
                     a.data += d.copyOfRange(1, 1 + used)
                     a.next++
@@ -124,17 +130,22 @@ object Elm327ReplyParser {
         return if (open.isNotEmpty()) incomplete("multi-frame answer is unfinished") else Elm327Reply.Messages(out)
     }
 
-    /** Header, payload and checksum per line; numbered service 09 parts of one ECU are joined. */
-    private fun kLine(lines: List<String>, framing: Elm327Framing): Elm327Reply {
+    private fun kLineAnswer(framing: Elm327Framing, raw: ByteArray): Pair<Int, ByteArray>? {
         val format = if (framing == Elm327Framing.ISO9141) Obd2KLineFraming.Format.ISO9141_2 else Obd2KLineFraming.Format.ISO14230_4
+        val f = Obd2KLineFraming.parse(format, raw, hasChecksum = true) ?: return null
+        // A request header (68 6A F1) is well-formed too, but is not an answer.
+        val toTester = if (format == Obd2KLineFraming.Format.ISO9141_2) f.target == Obd2KLineFraming.ISO9141_RESP_TARGET else f.target == Obd2KLineFraming.TESTER
+        return if (toTester) f.source to f.payload else null
+    }
+
+    /** K-Line and J1850: header, payload and checksum per line; numbered service 09 parts of one ECU are joined. */
+    private fun withChecksum(lines: List<String>, framing: Elm327Framing): Elm327Reply {
         val byEcu = LinkedHashMap<Int, MutableList<ByteArray>>()
         for (l in lines) {
-            val raw = hex(l) ?: return bad("line is not a K-Line frame")
-            val f = Obd2KLineFraming.parse(format, raw, hasChecksum = true) ?: return bad("K-Line header, length or checksum is wrong")
-            // A request header (68 6A F1) is well-formed too, but is not an answer.
-            val toTester = if (format == Obd2KLineFraming.Format.ISO9141_2) f.target == Obd2KLineFraming.ISO9141_RESP_TARGET else f.target == Obd2KLineFraming.TESTER
-            if (!toTester) return bad("K-Line frame is not addressed to the tester")
-            byEcu.getOrPut(f.source) { ArrayList() } += f.payload
+            val raw = hex(l) ?: return bad("line is not a frame")
+            val (source, payload) = (if (framing == Elm327Framing.J1850_PWM || framing == Elm327Framing.J1850_VPW) J1850Framing.answer(framing, raw) else kLineAnswer(framing, raw))
+                ?: return bad("header, length, checksum or destination is wrong")
+            byEcu.getOrPut(source) { ArrayList() } += payload
         }
         val out = ArrayList<Elm327Message>()
         for ((ecu, parts) in byEcu) {

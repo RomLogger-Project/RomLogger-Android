@@ -221,7 +221,7 @@ object VehicleDefinitions {
                 if (d.dataLength !in 1..4) err("linear decoder handles 1..4 bytes")
                 if (!d.scale.isFinite() || d.scale == 0.0 || !d.offset.isFinite()) err("linear decoder needs a finite non-zero scale and a finite offset")
             }
-            val obdProtocol = p.protocol == VehicleProtocol.OBD2_ISO15765 || p.protocol == VehicleProtocol.OBD2_KLINE
+            val obdProtocol = p.protocol == VehicleProtocol.OBD2_ISO15765 || p.protocol == VehicleProtocol.OBD2_KLINE || p.protocol == VehicleProtocol.OBD2_J1850
             when (p.origin) {
                 DataOrigin.STANDARD_OBD -> {
                     val pidDef = (d as? DecoderRef.StandardObdPid)?.let { Obd2Pids.ALL[it.pid] }

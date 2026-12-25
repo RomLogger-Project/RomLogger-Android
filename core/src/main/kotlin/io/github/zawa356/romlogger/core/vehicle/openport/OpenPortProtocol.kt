@@ -3,6 +3,7 @@ package io.github.zawa356.romlogger.core.vehicle.openport
 import io.github.zawa356.romlogger.core.vehicle.AdapterSetting
 import io.github.zawa356.romlogger.core.vehicle.adapter.SsmKLineLink
 import io.github.zawa356.romlogger.core.vehicle.adapter.SsmRequestAllowlist
+import io.github.zawa356.romlogger.core.vehicle.faults.FaultClearRequest
 
 /*
  * OpenPort 2.0 host protocol, independent Kotlin implementation.
@@ -116,6 +117,14 @@ sealed class OpenPortCommand {
         override fun line(seq: Int) = "att$CHANNEL_ISO9141 ${frame.size} 0 $budgetUs $seq"
         override fun payload() = frame.copyOf()
         override fun toString() = "TransmitSsm(bytes=${frame.size})"
+    }
+
+    /** `att3` + the one fixed request that clears the trouble codes ([FaultClearRequest]); it has no parameters. */
+    internal data object ClearFaultMemory : OpenPortCommand() {
+        override val replyVerb = 'o'
+        override val numbered = true
+        override fun line(seq: Int) = "att$CHANNEL_ISO9141 ${FaultClearRequest.bytes().size} 0 $DEFAULT_TX_BUDGET_US $seq"
+        override fun payload() = FaultClearRequest.bytes()
     }
 
     companion object {

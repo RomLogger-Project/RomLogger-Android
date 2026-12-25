@@ -57,6 +57,7 @@ import java.util.Locale
 enum class SettingsPage(private val japanese: String) {
     ITEMS("計測と表示"),
     VEHICLE("車両"),
+    FAULTS("故障コード"),
     AUTOMATION("自動開始・AI"),
     SERVER("送信と登録"),
     PERMISSIONS("権限"),
@@ -128,15 +129,24 @@ fun SettingsScreen(
     vehicleCallbacks: VehicleCallbacks = VehicleCallbacks(),
     sync: SyncUi? = null,
     profileLabel: (String) -> String = { it },
+    garage: GarageUi = GarageUi(),
+    garageCallbacks: GarageCallbacks = GarageCallbacks(),
 ) {
     val logging = loggerState == LoggerState.LOGGING || loggerState == LoggerState.STARTING
     // No settings writes while an enrollment is switching the connection (would race with it).
     val enrolling = enrollment.state == io.github.zawa356.romlogger.core.enrollment.EnrollmentState.InProgress
-    val pages = SettingsPage.entries.filter { it != SettingsPage.VEHICLE || vehicle != null }
+    val pages = SettingsPage.entries.filter {
+        when (it) {
+            SettingsPage.VEHICLE -> vehicle != null
+            SettingsPage.FAULTS -> vehicle != null && !vehicle.mode.obd // not read over OBD yet
+            else -> true
+        }
+    }
     // What is missing before the first recording comes first.
     var page by rememberSaveable { mutableStateOf(if (vehicle != null && !vehicle.safetyAcknowledged) SettingsPage.VEHICLE else SettingsPage.ITEMS) }
     val attention = buildSet {
         if (vehicle != null && vehicle.startBlockers.isNotEmpty()) add(SettingsPage.VEHICLE)
+        if (vehicle != null && vehicle.faults.latest?.new?.isNotEmpty() == true) add(SettingsPage.FAULTS)
         if (sync?.authError != null) add(SettingsPage.SERVER)
         if (runtime.permissionNotes.any { it.level == NoteLevel.CAUTION }) add(SettingsPage.PERMISSIONS)
     }
@@ -148,8 +158,10 @@ fun SettingsScreen(
                 SettingsPage.ITEMS -> ItemsPage(settings, displayPresets, measurementProfileIds, columns, logging, enrolling, vehicle, vehicleCallbacks, profileLabel, onSaveSettings)
                 SettingsPage.VEHICLE -> if (vehicle != null) {
                     if (!vehicle.safetyAcknowledged) VehicleSafetyCard(vehicleCallbacks)
+                    GarageSection(garage, !logging && !enrolling, garageCallbacks)
                     VehicleSection(vehicle, logging, vehicleCallbacks)
                 }
+                SettingsPage.FAULTS -> if (vehicle != null) FaultSection(vehicle, logging, vehicleCallbacks)
                 SettingsPage.AUTOMATION -> {
                     UsbAutoStartSection(runtime, runtimeCallbacks, showStatus = false)
                     RemotePermissionSection(runtime, runtimeCallbacks)
@@ -320,6 +332,7 @@ private fun AdvancedPage(
         for (e in errors.orEmpty()) Text(e, color = MeterColors.Warn)
     }
 
+    if (vehicle != null) RiskySection(vehicle, vehicleCallbacks)
     if (vehicle != null) DebugModeSection(vehicle, logging, vehicleCallbacks)
     DeviceSensorSection(runtime, runtimeCallbacks)
     UsbStatusLine(runtime)

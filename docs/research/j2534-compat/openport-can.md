@@ -272,5 +272,5 @@ OBD コネクターは何にもつながない（12 V 給電のみ、または U
 ## 9. 他タスクへの申し送り（2026-12-21 時点。USB 符号化の BLOCKED は 2026-12-25 に解消）
 
 - J2-C（`api/**`・`device/**`）: 実アダプターでは pass/block フィルタをアダプターへ伝える口（`BackendChannel` の任意フック）が要る可能性がある（§6 既知の制約 (1)）。今回は変更を求めない。実機観測（a4、D8）の後に判断すればよい。
-- J2-F（統括）: `compat-matrix.md` へ「OpenPort CAN／ISO15765: バックエンド候補 = 合成 PASS（fake のみ）、アダプター PASS = NOT RUN、実車 PASS = NOT RUN、USB 符号化 = BLOCKED」の行を、`licenses.md` へ S12・owis-android の今回の確認 commit を追記してほしい（当方は両ファイルを編集していない）。
+- J2-F（統括）: `compat-matrix.md` へ「OpenPort CAN／ISO15765: バックエンド候補 = 合成 PASS（fake のみ）、アダプター PASS = NOT RUN（2026-12-25 に車両なしの開閉と設定だけ PASS、§8 (a)）、実車 PASS = NOT RUN、USB 符号化 = BLOCKED」の行を、`licenses.md` へ S12・owis-android の今回の確認 commit を追記してほしい（当方は両ファイルを編集していない）。
 - 共通計測契約（`measure/Measurement.kt`）への変更要望はない。

@@ -3,7 +3,7 @@
 
 ## R1: スコープ
 - 車載ロガー＋リアルタイムメーター＋Server転送。初期対象はBP5とX10車載Android、OpenPort/SSM2/K-Lineの読み取り。汎用車両対応は後続。
-- AI分析・提案・音声・MCP・履歴の高度な分析はServer側。AndroidでLLM、MCPサーバー、CarPlay/Android Autoクライアントを新規実装しない。ECU書込み、フラッシュ、DTC消去、車両制御は対象外。
+- AI分析・提案・音声・MCP・履歴の高度な分析はServer側。AndroidでLLM、MCPサーバー、CarPlay/Android Autoクライアントを新規実装しない。ECU書込み、フラッシュ、車両制御は対象外。例外は故障コードの消去1種類だけで、「危険な操作を許可」と消去ごとの確認があるときに限る（[仕様](progress/fault-codes.md)）。AIやServerからの消去は対象外。
 - Serverから承認済みの計測／表示プロファイルの変更を受信・検証・適用・結果報告する。受信は端末からのHTTPSポーリングでよい。ローカル停止や安全ゲートを遠隔で解除しない。
 
 ## R2: 自動起動・オフライン

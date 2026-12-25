@@ -55,7 +55,7 @@ class LiveDefinitionDeliveryE2ETest {
             object : ServerDefinitionHost {
                 override fun idle() = true
                 override fun activeFingerprint() = store.active()?.summary?.fingerprint
-                override fun import(fileLabel: String, bytes: ByteArray) = store.import(fileLabel, bytes)
+                override fun import(fileLabel: String, bytes: ByteArray, wanted: () -> Boolean) = store.import(fileLabel, bytes)
             }, "live-test", SystemClock)
         val active get() = store.active()?.summary?.fingerprint
         fun check(): ServerDefinitionState { sync.runOnce(force = true); return sync.status.value.state }

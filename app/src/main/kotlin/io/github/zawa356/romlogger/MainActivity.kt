@@ -82,6 +82,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        requestedOrientation = DeviceForm.orientation(DeviceForm.isPhone(this))
         graph.usbAutoStart // bind attach -> auto start before the first attach intent is handled
         val attachedGranted = graph.usbAttach.handleIntent(intent)
         // Cold start by the attach of an already permitted adapter: the scan made "granted" the
@@ -175,6 +176,24 @@ class MainActivity : ComponentActivity() {
                 io.github.zawa356.romlogger.ui.EnrollmentUi(st, s.vehicleDisplayName, graph.connectionScope() != null)
             }.stateIn(lifecycleScope, SharingStarted.Eagerly, io.github.zawa356.romlogger.ui.EnrollmentUi())
 
+        val garageMessage = MutableStateFlow<String?>(null)
+        // Unsent records per vehicle are counted only while a screen is shown.
+        val pendingByVehicle = flow { while (true) { emit(runCatching { graph.spool.pendingByAssignment() }.getOrNull()); delay(5_000) } }
+        val garageUi: StateFlow<io.github.zawa356.romlogger.ui.GarageUi> = combine(graph.vehicles.garage, settingsFlow, pendingByVehicle, garageMessage) { g, _, pending, message ->
+            io.github.zawa356.romlogger.ui.GarageUi(g.vehicles.map { v ->
+                val s = graph.vehicles.settingsOf(v.id)
+                io.github.zawa356.romlogger.ui.GarageVehicleUi(v.id, s.vehicleDisplayName ?: v.name ?: tr("車両{0}", v.id),
+                    registered = graph.vehicles.scopeOf(v.id) != null,
+                    pendingRecords = pending?.let { p -> s.deviceId?.let { d -> s.vehicleId?.let { p[d to it] } } ?: 0L })
+            }, g.active, message)
+        }.flowOn(Dispatchers.IO).stateIn(lifecycleScope, SharingStarted.WhileSubscribed(5_000), io.github.zawa356.romlogger.ui.GarageUi())
+        fun changeGarage(change: () -> String?) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                garageMessage.value = change()
+                tokenConfigured.value = graph.tokenStore.getToken() != null
+            }
+        }
+
         // S8: read once a second, only while the details screen is shown; nothing is kept from an earlier view.
         val diagnosticsFlow: StateFlow<io.github.zawa356.romlogger.ui.DiagnosticsUi?> = flow {
             while (true) {
@@ -209,7 +228,7 @@ class MainActivity : ComponentActivity() {
                     onStop = { graph.loggingStoppedByUser = true; graph.loggerControl.requestStop() },
                     onEnroll = { url, code ->
                         lifecycleScope.launch(Dispatchers.IO) {
-                            graph.enrollment.submit(url, code)
+                            graph.enroll(url, code)
                             tokenConfigured.value = graph.tokenStore.getToken() != null
                         }
                     },
@@ -280,6 +299,9 @@ class MainActivity : ComponentActivity() {
                         onSelectBluetoothDevice = { key -> vehicleAction("selectBluetoothDevice") { v.selectBluetoothDevice(key) } },
                         onSetBluetoothLink = { l -> vehicleAction("setBluetoothLink") { v.setBluetoothLink(l) } },
                         onSetMakerSet = { id -> vehicleAction("setMakerSet") { v.setMakerSet(id) } },
+                        onReadFaults = { vehicleAction("readFaults") { v.readFaults() } },
+                        onClearFaults = { codes -> vehicleAction("clearFaults") { v.clearFaults(codes) } },
+                        onSetRiskyAllowed = { on -> vehicleAction("setRiskyAllowed") { v.setRiskyAllowed(on) } },
                         onSetFastReads = { on -> vehicleAction("setFastReads") { v.setFastReads(on) } },
                         expectedHzOf = { ids -> runCatching { v.expectedHz(ids) }.getOrNull() },
                         widgetOf = { id -> runCatching { SelectedItems.widget(id, graph.productVocabulary::find) { v.gauge(it) } }.getOrNull() },
@@ -289,6 +311,12 @@ class MainActivity : ComponentActivity() {
                 profileLabel = ::profileName,
                 diagnostics = diagnosticsFlow,
                 displayPresetChoices = presetChoices,
+                garage = garageUi,
+                garageCallbacks = io.github.zawa356.romlogger.ui.GarageCallbacks(
+                    onSelect = { id -> changeGarage { graph.selectVehicle(id) } },
+                    onAdd = { name -> changeGarage { graph.addVehicle(name) } },
+                    onRemove = { id -> changeGarage { graph.removeVehicle(id) } },
+                ),
             )
         }
     }
@@ -326,6 +354,12 @@ class MainActivity : ComponentActivity() {
             delay(2000)
         }
     }.flowOn(Dispatchers.IO).stateIn(lifecycleScope, SharingStarted.WhileSubscribed(5000), null)
+
+    /** A foldable changes between phone and tablet size without a new activity. */
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        requestedOrientation = DeviceForm.orientation(DeviceForm.isPhone(this))
+    }
 
     override fun onResume() {
         super.onResume()

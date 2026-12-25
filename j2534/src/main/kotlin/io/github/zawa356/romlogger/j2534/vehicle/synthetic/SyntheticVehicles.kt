@@ -72,7 +72,7 @@ object SyntheticVehicles {
     )
 
     /**
-     * Turbo petrol on 29-bit identifiers: MAF + MAP + oil temperature, PIDs up to 0x61 (so
+     * Turbo petrol on 29-bit identifiers: MAF + MAP + oil temperature, PIDs up to 0x65 (so
      * the bitmap chain runs to 0x60). Its bitmap announces throttle 0x11 but the ECU never
      * answers it, and oil temperature is refused with "conditions not correct".
      */
@@ -102,7 +102,7 @@ object SyntheticVehicles {
                 0x4A to b(0x59),          // 34.9 %
                 0x4C to b(0x8F),          // 56.1 %
                 0x5C to b(0x8C),          // 100 °C (refused by negativePids)
-                0x61 to b(0x7D),          // a PID this client has no decoder for
+                0x65 to b(0x00, 0x00),      // a PID this client has no decoder for
             ),
             vin = "SYNTHTB0000000002",
         ),

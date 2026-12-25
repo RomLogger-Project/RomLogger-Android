@@ -30,9 +30,11 @@ import io.github.zawa356.romlogger.core.vehicle.daily.DailyVehicleAccess
 import io.github.zawa356.romlogger.core.vehicle.daily.DailyVehicleLimits
 import io.github.zawa356.romlogger.core.vehicle.daily.RunStartTrigger
 import io.github.zawa356.romlogger.core.vehicle.openport.UsbBulkIo
+import io.github.zawa356.romlogger.core.vehicle.product.ProductCatalog
 import io.github.zawa356.romlogger.j2534.measure.DefinitionConfidence
 import io.github.zawa356.romlogger.j2534.product.ObdCatalog
 import io.github.zawa356.romlogger.j2534.product.NoAnswerOverCanException
+import io.github.zawa356.romlogger.j2534.product.ObdProduct
 import io.github.zawa356.romlogger.j2534.product.ObdSession
 import io.github.zawa356.romlogger.j2534.product.ObdSessionFactory
 import io.github.zawa356.romlogger.vehicle.BluetoothDeviceUi
@@ -70,19 +72,24 @@ internal interface ObdUsbHost {
  */
 internal class ObdVehiclePath(
     private val ui: MutableStateFlow<VehicleUi>,
-    private val prefs: SharedPreferences,
+    /** Of the vehicle in use. */
+    private val vehiclePrefs: () -> SharedPreferences,
     private val scope: CoroutineScope,
     private val access: DailyVehicleAccess,
     private val sequencer: RunSequencer,
     private val bluetooth: ObdBluetooth,
     private val backend: ObdBackend,
     private val usb: ObdUsbHost,
+    /** The owner's logger definition, one snapshot per run ([DailyVehicleFeature]). */
+    private val definition: () -> ProductCatalog?,
     /** Rebuilds the UI state ([DailyVehicleFeature.refreshUi]). */
     private val refresh: () -> Unit,
 ) {
     // ---- items ----------------------------------------------------------------------------
 
+    private val prefs get() = vehiclePrefs()
     private var cached: ObdCatalog? = null
+    private var cachedDefinition: String? = null
     /** Items read from a real vehicle since the app started, for the catalog [verifiedFor]. */
     private val verified: MutableSet<String> = ConcurrentHashMap.newKeySet()
     @Volatile private var verifiedFor: String? = null
@@ -91,8 +98,11 @@ internal class ObdVehiclePath(
     @Synchronized
     fun catalog(): ObdCatalog {
         val wanted = prefs.getString(KEY_MAKER, null)
-        cached?.takeIf { it.makerSetId == wanted }?.let { return it }
-        val c = try { backend.catalog(wanted) } catch (_: IllegalArgumentException) {
+        val file = if (wanted == ObdProduct.SSM_OVER_CAN) definition() else null
+        val fileId = file?.summary?.fingerprint
+        cached?.takeIf { it.makerSetId == wanted && cachedDefinition == fileId }?.let { return it }
+        cachedDefinition = fileId
+        val c = try { if (wanted == ObdProduct.SSM_OVER_CAN) backend.ssmOverCan(file) else backend.catalog(wanted) } catch (_: IllegalArgumentException) {
             // A set this version does not have: back to the default, generic OBD-II only.
             prefs.edit().remove(KEY_MAKER).apply()
             backend.catalog(null)
@@ -213,6 +223,12 @@ internal class ObdVehiclePath(
         ui.update { it.copy(adapterLine = adapterLine, adapterOk = false) }
     }
 
+    /** What was read from, or checked for, the previous vehicle says nothing about this one. */
+    fun onVehicleChanged() {
+        verified.clear()
+        checked = null
+    }
+
     /** Asks the Bluetooth adapter who it is; nothing is sent to the vehicle. */
     fun checkBluetooth() {
         if (syntheticSelected) { ui.update { it.copy(adapterLine = tr("合成アダプターです"), adapterOk = true) }; return }
@@ -260,10 +276,23 @@ internal class ObdVehiclePath(
         return if (device == null && BtPolicy.linkKind(null, linkChoice()) == BtLinkKind.CLASSIC) tr("端末の Bluetooth 設定で、アダプターをペアリングしてください") else null
     }
 
+    /** Why the chosen set cannot be read with this adapter and definition, or null. */
+    private fun setBlocker(): String? = when (catalog().makerSetId) {
+        ObdProduct.SSM_OVER_CAN -> definition().let { d ->
+            when {
+                d == null -> tr("定義XMLが読み込まれていません（設定 > 車両）")
+                d.summary.synthetic && !syntheticSelected -> tr("合成定義では実車を読み取りません")
+                else -> null
+            }
+        }
+        ObdProduct.J1939 -> tr("J1939 は ELM327 のアダプターで使ってください").takeIf { ui.value.mode == VehicleSourceMode.OPENPORT_CAN }
+        else -> null
+    }
+
     fun startBlockers(): List<String> {
-        if (syntheticSelected) return emptyList()
+        if (syntheticSelected) return listOfNotNull(setBlocker())
         return listOfNotNull(tr("車両読取の安全確認（初回のみ）").takeIf { !access.acknowledgement.isAcknowledged },
-            if (ui.value.mode == VehicleSourceMode.OPENPORT_CAN) usb.blocker() else bluetoothBlocker())
+            if (ui.value.mode == VehicleSourceMode.OPENPORT_CAN) usb.blocker() else bluetoothBlocker(), setBlocker())
     }
 
     class Bound(val binding: SourceBinding, val authorization: DailyRunAuthorization?)
@@ -441,7 +470,7 @@ internal class ObdVehiclePath(
             // Over USB the check of the feature counts as long as no run has opened the adapter.
             adapterAccepted = if (seen != null) seen.issue == null else !bt && run == null && usbFacts.adapterAccepted,
             adapterIssue = if (seen != null) seen.issue else usbFacts.adapterIssue.takeIf { !bt && run == null },
-            definition = DefinitionFact.NOT_NEEDED,
+            definition = if (catalog().makerSetId == ObdProduct.SSM_OVER_CAN) usbFacts.definition else DefinitionFact.NOT_NEEDED,
             reconnecting = run != null && !run.stopped && (run.auth?.consecutiveReconnects ?: 0) > 0 &&
                 (st?.status == SourceStatus.CONNECTING || st?.status == SourceStatus.UNAVAILABLE),
             standingBy = run != null && st != null && run.keepsWaiting(st) && run.auth?.standingBy == true,

@@ -3,6 +3,7 @@ source | ovms_volt | https://github.com/openvehicles/Open-Vehicle-Monitoring-Sys
 source | ovms_bolt | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_boltev | MIT
 source | asl_27215 | https://direct.forum.autosportlabs.com/viewtopic.php?p=27215 | forum post, single facts only
 source | asl_23948 | https://direct.forum.autosportlabs.com/viewtopic.php?p=23948 | forum post, single facts only
+source | iternio_bolt | https://github.com/iternio/ev-obd-pids (1cb4f34) gmc/bolt17 and gmc/bolt19 | Apache-2.0
 
 set | gm_volt_bolt | GM
 scope | Chevrolet Volt / Opel Ampera (2011 on) and Chevrolet Bolt EV / Opel Ampera-e
@@ -26,3 +27,19 @@ ecu | transmission | 7E2 | 7EA | 1 | not stated for these entries
 param | oil_temp | engine | 22 | 1154 | 1 | 0:1 | u | 1 | -40 | °C | -40..200 | PREDICTED | asl_27215,asl_23948 | Engine oil temperature | Identifier and formula published; one reader found a value 5 °C off. Request id 7E0 assumed.
 param | oil_pressure | engine | 22 | 1470 | 1 | 0:1 | u | 3.985 | 0 | kPa | 0..1016 | PREDICTED | asl_27215,asl_23948 | Engine oil pressure | Identifier and formula published (0.578 psi per count); request id 7E0 assumed
 param | atf | transmission | 22 | 1940 | 1 | 0:1 | u | 1 | -40 | °C | -40..200 | PREDICTED | asl_23948,ovms_volt | Automatic transmission fluid temperature | Identifier published for the Corvette; request id and formula taken over from the Volt/Bolt. A 2009 Commodore did not deliver it.
+
+set | gm_bolt_ev | GM
+scope | Chevrolet Bolt EV / Opel Ampera-e (2017 on)
+ecu | drive | 7E1 | 7E9 | 1 | request id from iternio_bolt; answer = request + 8 as for the other units
+ecu | hv_control | 7E4 | 7EC | 1 | ids from ovms_bolt
+ecu | battery | 7E7 | 7EF | 1 | ids from ovms_bolt
+param | hv_current | drive | 22 | 2414 | 2 | 0:2 | s | 0.05 | 0 | A | -500..500 | PUBLISHED_UNVERIFIED | iternio_bolt | High voltage battery current | Sign convention not stated
+param | hv_voltage | drive | 22 | 2885 | 2 | 0:2 | u | 0.01 | 0 | V | 100..500 | PUBLISHED_UNVERIFIED | iternio_bolt | High voltage battery voltage |
+param | soc_display | hv_control | 22 | 8334 | 1 | 0:1 | u | 0.39215686274509803 | 0 | % | 0..100 | PUBLISHED_UNVERIFIED | iternio_bolt,ovms_bolt | State of charge as shown to the driver | ovms_bolt uses a slightly different factor (39/99)
+param | outside_temp | hv_control | 22 | 801F | 1 | 0:1 | u | 0.5 | -40 | °C | -39..60 | PUBLISHED_UNVERIFIED | iternio_bolt,ovms_bolt | Outside temperature |
+param | section_temp_1 | battery | 22 | 40D7 | 1 | 0:1 | u | 1 | -40 | °C | -39..80 | PUBLISHED_UNVERIFIED | ovms_bolt | Battery section temperature 1 | Record length inferred
+param | section_temp_2 | battery | 22 | 40D9 | 1 | 0:1 | u | 1 | -40 | °C | -39..80 | PUBLISHED_UNVERIFIED | ovms_bolt | Battery section temperature 2 | Record length inferred
+param | section_temp_3 | battery | 22 | 40DB | 1 | 0:1 | u | 1 | -40 | °C | -39..80 | PUBLISHED_UNVERIFIED | ovms_bolt | Battery section temperature 3 | Record length inferred
+param | section_temp_4 | battery | 22 | 40DD | 1 | 0:1 | u | 1 | -40 | °C | -39..80 | PUBLISHED_UNVERIFIED | ovms_bolt | Battery section temperature 4 | Record length inferred
+param | section_temp_5 | battery | 22 | 40DF | 1 | 0:1 | u | 1 | -40 | °C | -39..80 | PUBLISHED_UNVERIFIED | ovms_bolt | Battery section temperature 5 | Record length inferred
+param | section_temp_6 | battery | 22 | 40E1 | 1 | 0:1 | u | 1 | -40 | °C | -39..80 | PUBLISHED_UNVERIFIED | ovms_bolt | Battery section temperature 6 | Record length inferred

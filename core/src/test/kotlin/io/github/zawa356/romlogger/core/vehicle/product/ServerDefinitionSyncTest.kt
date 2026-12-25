@@ -85,7 +85,7 @@ class ServerDefinitionSyncTest {
     private fun sync(appVersion: String = "1") = ServerDefinitionSync(db, { scope }, OkHttpAgentApi.factory(), object : ServerDefinitionHost {
         override fun idle() = !running
         override fun activeFingerprint() = store.active()?.summary?.fingerprint
-        override fun import(fileLabel: String, bytes: ByteArray) = if (running) null else store.import(fileLabel, bytes)
+        override fun import(fileLabel: String, bytes: ByteArray, wanted: () -> Boolean) = if (running || !wanted()) null else store.import(fileLabel, bytes)
     }, appVersion, clock)
 
     private val active get() = store.active()?.summary?.fingerprint
@@ -281,6 +281,24 @@ class ServerDefinitionSyncTest {
         checkFault = MockResponse().setBody("""{"status":"available","definition":{"sha256":"${sha(v1)}","size_bytes":999999999,"file_label":"x"}}""")
         assertTrue(sync().runOnce())
         assertEquals(0, downloads)
+    }
+
+    @Test fun aVehicleChangedRightBeforeTheImportDoesNotGetTheDefinitionOfTheOther() {
+        var asked = 0
+        val s = ServerDefinitionSync(db, { scope }, OkHttpAgentApi.factory(), object : ServerDefinitionHost {
+            override fun idle() = true
+            // Asked once more after the download: the change comes right after that.
+            override fun activeFingerprint(): String? { asked++; return null }
+            override fun import(fileLabel: String, bytes: ByteArray, wanted: () -> Boolean): ImportResult? {
+                scope = scope("device-2")
+                return if (wanted()) store.import(fileLabel, bytes) else null
+            }
+        }, "1", clock)
+        s.runOnce()
+        assertTrue(asked >= 2)
+        assertNull(active)
+        s.registrationChanged()
+        assertEquals(ServerDefinitionState.UNCHECKED, s.state())
     }
 
     @Test fun withoutPairingNothingIsSentAndUnpairingDuringTheDownloadDiscardsIt() {

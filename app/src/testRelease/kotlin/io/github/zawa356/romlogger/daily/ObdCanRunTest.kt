@@ -51,7 +51,7 @@ class ObdCanRunTest {
     private val backend = FakeObdBackend()
     private val ui = MutableStateFlow(VehicleUi(mode = VehicleSourceMode.OPENPORT_CAN))
     private val seen = CopyOnWriteArrayList<RawObservation>()
-    private val path = ObdVehiclePath(ui, app.getSharedPreferences("can_test", Context.MODE_PRIVATE), scope, access, RunSequencer(), FakeObdBluetooth(), backend,
+    private val path = ObdVehiclePath(ui, { app.getSharedPreferences("can_test", Context.MODE_PRIVATE) }, scope, access, RunSequencer(), FakeObdBluetooth(), backend,
         object : ObdUsbHost {
             override fun ready() = true
             override fun blocker(): String? = null
@@ -60,7 +60,7 @@ class ObdCanRunTest {
                 override fun bulkIn(buffer: ByteArray, timeoutMs: Int) = -1
                 override fun close() {}
             }
-        }) {}
+        }, definition = { null }) {}
 
     @After fun end() = scope.cancel()
 

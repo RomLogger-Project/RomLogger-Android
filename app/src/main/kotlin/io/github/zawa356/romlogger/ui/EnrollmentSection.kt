@@ -32,6 +32,8 @@ data class EnrollmentUi(
     val connectionConfigured: Boolean = false,
     /** Unsent records on this device (all assignments), null when unknown. */
     val pendingRecords: Long? = null,
+    /** Which vehicle the registration is for; only when the device has several. */
+    val target: String? = null,
 )
 
 data class EnrollmentCallbacks(
@@ -65,6 +67,7 @@ fun EnrollmentSection(
     }
 
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        ui.target?.let { Text(tr("対象の車両: {0}", it), color = MeterColors.Text, fontSize = 16.sp) }
         when {
             ui.vehicleDisplayName != null -> Text(tr("登録済み: {0}", ui.vehicleDisplayName), color = MeterColors.Ok, fontSize = 16.sp)
             ui.connectionConfigured -> Text(tr("接続設定済み（手動設定）"), color = MeterColors.Ok)
@@ -75,7 +78,7 @@ fun EnrollmentSection(
         }
         val showForm = !alreadyConfigured || reEnroll || inProgress || ui.state is EnrollmentState.Failed
         if (!showForm) {
-            OutlinedButton(onClick = { reEnroll = true }) { Text(tr("別のServer・車両で登録し直す")) }
+            OutlinedButton(onClick = { reEnroll = true }) { Text(tr("登録し直す")) }
         } else {
             OutlinedTextField(url, { url = it }, label = { Text("Server URL (https://...)") }, singleLine = true,
                 enabled = !inProgress,
