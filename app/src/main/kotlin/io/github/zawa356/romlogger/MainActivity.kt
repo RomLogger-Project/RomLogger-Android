@@ -176,6 +176,24 @@ class MainActivity : ComponentActivity() {
                 io.github.zawa356.romlogger.ui.EnrollmentUi(st, s.vehicleDisplayName, graph.connectionScope() != null)
             }.stateIn(lifecycleScope, SharingStarted.Eagerly, io.github.zawa356.romlogger.ui.EnrollmentUi())
 
+        val garageMessage = MutableStateFlow<String?>(null)
+        // Unsent records per vehicle are counted only while a screen is shown.
+        val pendingByVehicle = flow { while (true) { emit(runCatching { graph.spool.pendingByAssignment() }.getOrNull()); delay(5_000) } }
+        val garageUi: StateFlow<io.github.zawa356.romlogger.ui.GarageUi> = combine(graph.vehicles.garage, settingsFlow, pendingByVehicle, garageMessage) { g, _, pending, message ->
+            io.github.zawa356.romlogger.ui.GarageUi(g.vehicles.map { v ->
+                val s = graph.vehicles.settingsOf(v.id)
+                io.github.zawa356.romlogger.ui.GarageVehicleUi(v.id, s.vehicleDisplayName ?: v.name ?: tr("車両{0}", v.id),
+                    registered = graph.vehicles.scopeOf(v.id) != null,
+                    pendingRecords = pending?.let { p -> s.deviceId?.let { d -> s.vehicleId?.let { p[d to it] } } ?: 0L })
+            }, g.active, message)
+        }.flowOn(Dispatchers.IO).stateIn(lifecycleScope, SharingStarted.WhileSubscribed(5_000), io.github.zawa356.romlogger.ui.GarageUi())
+        fun changeGarage(change: () -> String?) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                garageMessage.value = change()
+                tokenConfigured.value = graph.tokenStore.getToken() != null
+            }
+        }
+
         // S8: read once a second, only while the details screen is shown; nothing is kept from an earlier view.
         val diagnosticsFlow: StateFlow<io.github.zawa356.romlogger.ui.DiagnosticsUi?> = flow {
             while (true) {
@@ -210,7 +228,7 @@ class MainActivity : ComponentActivity() {
                     onStop = { graph.loggingStoppedByUser = true; graph.loggerControl.requestStop() },
                     onEnroll = { url, code ->
                         lifecycleScope.launch(Dispatchers.IO) {
-                            graph.enrollment.submit(url, code)
+                            graph.enroll(url, code)
                             tokenConfigured.value = graph.tokenStore.getToken() != null
                         }
                     },
@@ -290,6 +308,12 @@ class MainActivity : ComponentActivity() {
                 profileLabel = ::profileName,
                 diagnostics = diagnosticsFlow,
                 displayPresetChoices = presetChoices,
+                garage = garageUi,
+                garageCallbacks = io.github.zawa356.romlogger.ui.GarageCallbacks(
+                    onSelect = { id -> changeGarage { graph.selectVehicle(id) } },
+                    onAdd = { name -> changeGarage { graph.addVehicle(name) } },
+                    onRemove = { id -> changeGarage { graph.removeVehicle(id) } },
+                ),
             )
         }
     }

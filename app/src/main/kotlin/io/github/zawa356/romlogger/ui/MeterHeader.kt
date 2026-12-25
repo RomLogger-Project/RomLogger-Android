@@ -260,7 +260,11 @@ private fun MessagePart(state: MeterUiState, onOpenDiagnostics: () -> Unit, modi
         if (showsSynthetic(state)) {
             BarText(tr("合成データ"), Color.Black, 20.dp, Modifier.background(MeterColors.Synthetic, RoundedCornerShape(4.dp)).padding(horizontal = 8.dp))
         }
-        FitText(message.text + " ›", message.color, 26.dp, Modifier.weight(1f).height(52.dp), maxLines = 2, weight = FontWeight.Bold, align = Alignment.CenterStart)
+        Column(Modifier.weight(1f)) {
+            state.vehicleName?.let { FitText(it, MeterColors.Text, 18.dp, Modifier.fillMaxWidth().height(22.dp), weight = FontWeight.Bold, align = Alignment.CenterStart) }
+            val height = if (state.vehicleName == null) 52.dp else 32.dp
+            FitText(message.text + " ›", message.color, 26.dp, Modifier.fillMaxWidth().height(height), maxLines = 2, weight = FontWeight.Bold, align = Alignment.CenterStart)
+        }
     }
 }
 

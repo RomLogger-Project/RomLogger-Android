@@ -54,6 +54,26 @@ class BackgroundCycleTest {
         assertEquals(1, woken)
     }
 
+    @Test fun otherVehiclesGetTheirTurnWhenTheOneInUseHasNoBacklog() {
+        var own = SyncCycleResult.PROGRESS; var full = true; var asked = 0
+        var others = SyncCycleResult.PROGRESS
+        val tel = object : SyncRunner {
+            override val status: StateFlow<SyncStatus> = MutableStateFlow(SyncStatus(SyncPhase.IDLE))
+            override val lastBatchFull get() = full
+            override fun runOnce() = own
+        }
+        val c = BackgroundCycle(tel, clock, statusReport = {}, remoteReconcile = {}, remotePoll = {}, otherVehicles = { asked++; others })
+        assertEquals(SyncCycleResult.PROGRESS, c.runOnce())
+        assertEquals("a backlog of the vehicle in use goes first", 0, asked)
+        full = false; own = SyncCycleResult.BLOCKED // e.g. the vehicle in use is not registered
+        assertEquals("the worker goes on for the other one", SyncCycleResult.PROGRESS, c.runOnce())
+        others = SyncCycleResult.BACKING_OFF
+        assertEquals(SyncCycleResult.BACKING_OFF, c.runOnce())
+        others = SyncCycleResult.NOTHING_TO_DO
+        assertEquals(SyncCycleResult.BLOCKED, c.runOnce())
+        assertEquals(3, asked)
+    }
+
     @Test fun aBacklogIsReportedAndDoesNotPollTheServerMoreOften() {
         var poll = 0; var display = 0
         val tel = object : SyncRunner {

@@ -80,6 +80,9 @@ interface Spool {
     /** Read every few seconds while recording: its cost must not grow with the records already sent. */
     fun stats(): SpoolStats
 
+    /** Records still to be sent, by the (device, vehicle) they were recorded under. */
+    fun pendingByAssignment(): Map<Pair<String, String>, Long>
+
     /** Number of records in [state]; reads all of them for ACKED (tests and diagnosis, not for polling). */
     fun count(state: SyncState): Long
 

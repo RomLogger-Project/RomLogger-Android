@@ -67,12 +67,12 @@ import io.github.zawa356.romlogger.core.util.SystemClock
 import io.github.zawa356.romlogger.core.util.UuidGenerator
 import io.github.zawa356.romlogger.core.vehicle.UnsupportedEcuSource
 import io.github.zawa356.romlogger.data.AndroidSqlDriver
-import io.github.zawa356.romlogger.data.KeystoreTokenStore
-import io.github.zawa356.romlogger.data.SharedPrefsSettingsRepository
+import io.github.zawa356.romlogger.data.VehicleGarage
 import io.github.zawa356.romlogger.sensors.AndroidGnssSource
 import io.github.zawa356.romlogger.sensors.AndroidImuSource
 import io.github.zawa356.romlogger.service.ServiceLoggerControl
 import io.github.zawa356.romlogger.sync.BackgroundCycle
+import io.github.zawa356.romlogger.sync.OtherVehiclesSync
 import io.github.zawa356.romlogger.sync.RemoteCommandPolicy
 import io.github.zawa356.romlogger.service.RuntimePrefs
 import io.github.zawa356.romlogger.usb.UsbAttachHandler
@@ -90,6 +90,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
+import kotlin.concurrent.withLock
 
 private const val SYNC_LOG = "RomLoggerSync"
 
@@ -109,15 +110,16 @@ class AppGraph(context: Context) {
         AndroidSqlDriver(db)
     }
 
-    val settings: SettingsRepository by lazy {
-        if (BuildConfig.DAILY_VEHICLE) SharedPrefsSettingsRepository(appContext, defaultDisplayPresetId = BuiltInDisplayPresets.MONITOR)
-        else SharedPrefsSettingsRepository(appContext)
+    /** The vehicles this device records; settings, token, adapter and definition belong to the one in use. */
+    val vehicles: VehicleGarage by lazy {
+        if (BuildConfig.DAILY_VEHICLE) VehicleGarage(appContext, defaultDisplayPresetId = BuiltInDisplayPresets.MONITOR)
+        else VehicleGarage(appContext)
     }
-    private val keystoreTokens by lazy { KeystoreTokenStore(appContext) }
-    val tokenStore: TokenStore get() = keystoreTokens
+    val settings: SettingsRepository get() = vehicles.settings
+    val tokenStore: TokenStore get() = vehicles.tokens
 
     /** Settings/token writes and live-scope snapshots, serialized (see ScopedCredentials). */
-    private val credentials by lazy { ScopedCredentials(settings, keystoreTokens) }
+    private val credentials by lazy { ScopedCredentials(settings, tokenStore) }
 
     /** Saves a token bound to the currently configured server origin (null URL -> cleared). */
     fun saveToken(token: String?) { credentials.saveToken(token); requestSync() }
@@ -138,6 +140,47 @@ class AppGraph(context: Context) {
     fun connectionScope(): ConnectionScope? =
         // S4-B: the field test candidate never talks to a Server (local recording only).
         if (VariantPolicy.SERVER_SYNC_ALLOWED) credentials.current() else null
+
+    /** Held by a registration (which writes to the vehicle in use) and by every change of the vehicles. */
+    private val vehicleChange = java.util.concurrent.locks.ReentrantLock()
+
+    /** Registers the vehicle in use; blocks on the network. */
+    fun enroll(url: String, code: String) = vehicleChange.withLock { enrollment.submit(url, code) }
+
+    /** Uses another vehicle from now on. Null = done, else why not. */
+    fun selectVehicle(id: String): String? = changeVehicles { vehicles.activate(id) }
+
+    /** Adds a vehicle and uses it; it has no adapter, definition or registration yet. */
+    fun addVehicle(name: String): String? = changeVehicles { vehicles.activate(vehicles.add(name)) }
+
+    /** Deletes the settings and the registration of a vehicle that is not in use. Its records stay. */
+    fun removeVehicle(id: String): String? = changeVehicles {
+        vehicles.remove(id)
+        vehicle?.onVehicleRemoved(id)
+    }
+
+    private fun changeVehicles(change: () -> Unit): String? {
+        if (!vehicleChange.tryLock()) return tr("登録が終わってから操作してください")
+        try {
+            if (!runSequencer.tryBeginExclusiveMaintenance()) return tr("記録中や処理中は車両を変更できません")
+            try {
+                val before = vehicles.garage.value.active
+                credentials.exclusively(change)
+                if (vehicles.garage.value.active != before) {
+                    vehicle?.onVehicleChanged()
+                    enrollment.reset()
+                }
+            } finally {
+                runSequencer.endMaintenance()
+            }
+            requestSync()
+            return null
+        } catch (e: io.github.zawa356.romlogger.core.config.StorageWriteException) {
+            return tr("設定を保存できませんでした")
+        } finally {
+            vehicleChange.unlock()
+        }
+    }
 
     /** Pairing enrollment (Issue #27): one exchange, then an atomic switch; refused while recording. */
     val enrollment: io.github.zawa356.romlogger.core.enrollment.EnrollmentController by lazy {
@@ -269,6 +312,14 @@ class AppGraph(context: Context) {
         SyncEngine(spool, apiFactory, ::connectionScope, SystemClock, UuidGenerator, gnssGate = gnssUploadGate,
             // S13: a remote result is accepted only with its profile registered.
             requiredProfiles = { remote.profilesAwaitedByResults(it) })
+    }
+
+    /** Records of the other vehicles, each sent with its own registration only. */
+    private val otherVehicles by lazy {
+        OtherVehiclesSync({ vehicles.garage.value.let { g -> g.active to g.vehicles.map { it.id } } }, SystemClock) { id ->
+            SyncEngine(spool, apiFactory, { if (VariantPolicy.SERVER_SYNC_ALLOWED) vehicles.scopeOf(id) else null }, SystemClock, UuidGenerator,
+                gnssGate = gnssUploadGate)
+        }
     }
 
     /**
@@ -617,6 +668,7 @@ class AppGraph(context: Context) {
             },
             definitionSync = { vehicle?.syncServerDefinition() ?: false },
             capabilitySync = { capabilitySync.runOnce() },
+            otherVehicles = { otherVehicles.runOnce() },
             onTelemetry = { batches, result ->
                 UploadBacklogLog.line(batches, result, spool.stats(), SystemClock.nowMs())?.let { android.util.Log.i(SYNC_LOG, it) }
             })

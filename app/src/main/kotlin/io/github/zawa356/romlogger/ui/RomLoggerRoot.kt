@@ -53,6 +53,8 @@ fun RomLoggerRoot(
     profileLabel: (String) -> String = { it },
     /** S8: collected only while the details screen is shown. */
     diagnostics: StateFlow<DiagnosticsUi?> = NO_DIAGNOSTICS,
+    garage: GarageUi = GarageUi(),
+    garageCallbacks: GarageCallbacks = GarageCallbacks(),
 ) {
     var screen by rememberSaveable { mutableStateOf(RomLoggerScreen.METER) }
     RomLoggerTheme {
@@ -61,7 +63,7 @@ fun RomLoggerRoot(
         Box(Modifier.fillMaxSize().background(MeterColors.Background).safeDrawingPadding()) {
             when (screen) {
                 RomLoggerScreen.METER -> MeterScreen(
-                    meter, onOpenSettings = { screen = RomLoggerScreen.SETTINGS },
+                    meter.copy(vehicleName = garage.nameToShow), onOpenSettings = { screen = RomLoggerScreen.SETTINGS },
                     onStart = callbacks.onStart, onStop = callbacks.onStop,
                     onOpenDiagnostics = { screen = RomLoggerScreen.DIAGNOSTICS },
                     display = DisplayMenu(displayPresets.map { (id, p) -> id to displayPresetLabel(id, p) }, settings.activeDisplayPresetId,
@@ -86,12 +88,15 @@ fun RomLoggerRoot(
                         onBack = { screen = RomLoggerScreen.METER },
                         runtime = runtime,
                         runtimeCallbacks = runtimeCallbacks,
-                        enrollment = enrollment.copy(pendingRecords = meter.sync.pendingRecords),
+                        enrollment = enrollment.copy(target = garage.nameToShow,
+                            pendingRecords = garage.active?.pendingRecords ?: meter.sync.pendingRecords),
                         enrollmentCallbacks = EnrollmentCallbacks(callbacks.onEnroll),
                         vehicle = meter.vehicle,
                         vehicleCallbacks = vehicleCallbacks,
                         sync = meter.sync,
                         profileLabel = profileLabel,
+                        garage = garage,
+                        garageCallbacks = garageCallbacks,
                     )
                 }
             }
@@ -115,6 +120,8 @@ fun RomLoggerRoot(
     profileLabel: (String) -> String = { it },
     /** S8: collected only while the details screen is shown. */
     diagnostics: StateFlow<DiagnosticsUi?> = NO_DIAGNOSTICS,
+    garage: StateFlow<GarageUi>? = null,
+    garageCallbacks: GarageCallbacks = GarageCallbacks(),
 ) {
     val m by meter.collectAsStateWithLifecycle()
     val s by settings.collectAsStateWithLifecycle()
@@ -122,5 +129,6 @@ fun RomLoggerRoot(
     val r = runtime?.collectAsStateWithLifecycle()?.value ?: RuntimeUi()
     val p = displayPresetChoices?.collectAsStateWithLifecycle()?.value ?: BUILT_IN_CHOICES
     val e = enrollment?.collectAsStateWithLifecycle()?.value ?: EnrollmentUi()
-    RomLoggerRoot(m, s, t, measurementProfileIds, callbacks, p, r, runtimeCallbacks, e, vehicleCallbacks, profileLabel, diagnostics)
+    RomLoggerRoot(m, s, t, measurementProfileIds, callbacks, p, r, runtimeCallbacks, e, vehicleCallbacks, profileLabel, diagnostics,
+        garage?.collectAsStateWithLifecycle()?.value ?: GarageUi(), garageCallbacks)
 }

@@ -62,7 +62,7 @@ abstract class PhonePictures(private val prefix: String) {
             .outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
-    private fun meter(name: String, count: Int) {
+    private fun meter(name: String, count: Int, vehicleName: String? = null) {
         val all = (BuiltInDisplayPresets.resolve("monitor").widgets + BuiltInDisplayPresets.resolve("engine").widgets).distinctBy { it.parameterId }.take(count)
         val values = mapOf("ecu.boost" to 64.0, "ecu.afr" to 12.1, "ecu.knock_correction" to -2.81, "ecu.iam" to 0.8125, "ecu.ignition_timing" to 24.5,
             "ecu.intake_air_temp" to 31.0, "ecu.engine_speed" to 4_250.0, "ecu.coolant_temp" to 88.0, "ecu.throttle" to 37.0, "ecu.maf" to 82.4)
@@ -77,12 +77,16 @@ abstract class PhonePictures(private val prefix: String) {
             DisplayPreset(1, "selected", 1, "Monitor", all.map { SelectedItems.suited(it) }), null, emptyList(), now,
             profileName = "Vehicle Monitor", runStartedAtMs = now - 65_000, vehicle = VehicleUi(mode = VehicleSourceMode.ELM327_BLUETOOTH),
         )
-        show { MeterScreen(state, onOpenSettings = {}, display = DisplayMenu(listOf("monitor" to "Monitor"), "monitor", {}, {})) }
+        show { MeterScreen(state.copy(vehicleName = vehicleName), onOpenSettings = {}, display = DisplayMenu(listOf("monitor" to "Monitor"), "monitor", {}, {})) }
         save(name)
     }
 
     @Test fun twoItems() = meter("two", 2)
     @Test fun sixItems() = meter("six", 6)
+    @Test fun severalVehicles() {
+        meter("vehicle-name", 6, "レガシィ ツーリングワゴン")
+        compose.onNodeWithText("レガシィ ツーリングワゴン").assertIsDisplayed()
+    }
     @Test fun tenItems() = meter("ten", 10)
 
     /** A dialog is a window of its own, the newest one. */
@@ -112,7 +116,8 @@ abstract class PhonePictures(private val prefix: String) {
             SettingsScreen(AppSettings(activeDisplayPresetId = "monitor", activeMeasurementProfileId = "vehicle_monitor"), true,
                 BuiltInDisplayPresets.all.map { it.presetId to it }, listOf("vehicle_basic", "vehicle_monitor", "engine"), LoggerState.STOPPED,
                 onSaveSettings = {}, onSaveToken = {}, onBack = {}, vehicle = vehicle, runtime = RuntimeUi(remotePermissionAvailable = true),
-                sync = SyncUi(SyncPhase.IDLE, 0, 0, null, null, null, 900))
+                sync = SyncUi(SyncPhase.IDLE, 0, 0, null, null, null, 900),
+                garage = GARAGE)
         }
         save("settings-items")
         compose.onNodeWithText(SettingsPage.VEHICLE.label).performClick()
@@ -120,6 +125,8 @@ abstract class PhonePictures(private val prefix: String) {
     }
 
     protected companion object {
+        val GARAGE = GarageUi(listOf(GarageVehicleUi("1", "レガシィ", registered = true, pendingRecords = 0), GarageVehicleUi("2", "友人の車", pendingRecords = 0),
+            GarageVehicleUi("3", "合成車両 C", registered = true, pendingRecords = 1_204)), "1")
         val PARAMS = listOf("Engine Speed" to "rpm", "Fine Learning Knock Correction" to "degrees", "Manifold Relative Pressure (Corrected)" to "kPa")
             .mapIndexed { i, (n, u) -> VehicleParamUi("ecu.x$i", n, u, ecuSpecific = i > 0, support = ParamSupportUi.CANDIDATE, addresses = 2, onThisEcu = i < 2) }
     }
