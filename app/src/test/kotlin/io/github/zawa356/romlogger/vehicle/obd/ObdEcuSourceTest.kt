@@ -17,6 +17,7 @@ import io.github.zawa356.romlogger.core.vehicle.daily.DailyVehicleAccess
 import io.github.zawa356.romlogger.core.vehicle.daily.DailyVehicleLimits
 import io.github.zawa356.romlogger.core.vehicle.daily.InMemorySafetyAckStore
 import io.github.zawa356.romlogger.core.vehicle.daily.RunStartTrigger
+import io.github.zawa356.romlogger.j2534.product.ObdProduct
 import io.github.zawa356.romlogger.j2534.product.ObdSession
 import io.github.zawa356.romlogger.j2534.product.ObdValue
 import kotlinx.coroutines.CoroutineScope
@@ -82,6 +83,46 @@ class ObdEcuSourceTest {
         assertEquals(1, session.closed)
         assertTrue(links.linkFree())
         assertFalse(links.aborted)
+    }
+
+    @Test fun asFastAsPossibleSlowItemsTakeTurnsAndAFixedRateReadsEverything() = runTest {
+        val real = ObdProduct.catalog(null)
+        val ids = arrayOf(RPM, COOLANT, "ecu.battery_voltage", IAM)
+        fun source() = ObdEcuSource(Links(clock()) { FakeObdSession() }, real, backgroundScope, Provenance.MEASURED, clock())
+        source().run { go(*ids, hz = AcquisitionRequest.FASTEST); advanceTimeBy(20); stop() }
+        val fast = seen.map { o -> o.values.map { it.parameterId }.toSet() }
+        assertEquals(setOf(RPM, COOLANT, "ecu.battery_voltage"), fast.first())
+        assertTrue(fast.drop(1).all { RPM in it && it.size <= 2 })
+        for (slow in listOf(COOLANT, "ecu.battery_voltage")) assertTrue(fast.drop(1).count { slow in it } in 2..6)
+        // No turn is not a missing value; IAM is one every time.
+        assertTrue(seen.all { o -> o.missing.map { it.parameterId } == listOf(IAM) })
+        seen.clear()
+        source().run { go(*ids); advanceTimeBy(5_000); stop() }
+        assertTrue(seen.size >= 9 && seen.all { it.values.size == 3 && it.missing.size == 1 })
+    }
+
+    @Test fun turnsWithoutAValueDoNotReopenALinkThatStillGivesOne() = runTest {
+        val slow = arrayOf(COOLANT, "ecu.intake_air_temp", "ecu.battery_voltage", "ecu.obd_barometric_pressure", "ecu.obd_ambient_temp",
+            "ecu.obd_fuel_level", "ecu.obd_run_time", "ecu.obd_oil_temp")
+        fun links(answers: String?) = Links(clock()) { FakeObdSession { if (it == answers) ObdValue(it, 1.0, null) else ObdValue(it, null, SsmMissingReasons.NO_RESPONSE) } }
+        fun run(l: Links) = ObdEcuSource(l, ObdProduct.catalog(null), backgroundScope, Provenance.MEASURED, clock()).go(RPM, *slow, hz = AcquisitionRequest.FASTEST)
+        val one = links("ecu.obd_oil_temp"); val none = links(null)
+        run(one); run(none)
+        advanceTimeBy(10_000)
+        assertEquals(1, one.opens)
+        assertTrue(none.opens >= 2)
+    }
+
+    @Test fun aRefusalEndsTheLinkAndStays() = runTest {
+        val session = FakeObdSession()
+        val s = source(Links(clock()) { session })
+        s.go(RPM); advanceTimeBy(100)
+        s.refuse("acknowledgement withdrawn"); runCurrent()
+        assertEquals(1, session.closed)
+        assertTrue(SsmEcuSource.isFinal(s.state.value))
+        assertEquals(DiagIssue.ECU_LINK_REFUSED, ecuIssueOf(s.state.value.status, s.state.value.detail))
+        s.stop()
+        assertEquals(SourceStatus.IDLE, s.state.value.status)
     }
 
     @Test fun aLostLinkIsReopenedAfterTheBackOff() = runTest {

@@ -165,6 +165,22 @@ class ObdModesTest {
         assertEquals(1, backend.sessions.single().closed)
     }
 
+    @Test fun withdrawingTheAcknowledgementAlsoClosesFirst() {
+        val v = ready()
+        val revokedAtClose = CopyOnWriteArrayList<Boolean>()
+        val b = v.start()
+        until("values") { seen.isNotEmpty() }
+        backend.sessions.single().onClose = { Thread.sleep(200); revokedAtClose += backend.authorization!!.isRevoked }
+        v.setSafetyAcknowledged(false)
+        until("revoked") { backend.authorization!!.isRevoked }
+        assertEquals(listOf(false), revokedAtClose.toList())
+        v.untilUi("ended") { it.linkLine == "停止: 安全のため終了しました" && !it.safetyAcknowledged }
+        val n = seen.size
+        Thread.sleep(100)
+        assertEquals(n, seen.size)
+        b.source.stop(); v.onRunEnded()
+    }
+
     @Test fun lostRunIsEndedAndAnUnreachableAdapterNamesNoDevice() {
         val v = ready()
         bluetooth.failOpen = true

@@ -196,7 +196,6 @@ internal class ObdVehiclePath(
     // ---- connection check ---------------------------------------------------------------------
 
     /** Result of the last check or of the newest open of a run. */
-    private class Seen(val issue: DiagIssue?)
     @Volatile private var checked: Seen? = null
 
     private fun forgetCheck() {
@@ -305,9 +304,7 @@ internal class ObdVehiclePath(
             maxTargetHz = limits.ecuHz.endInclusive,
             onOpened = { s -> run.opened = Seen(null); showAdapter(s) },
             onOpenFailed = { e ->
-                if (e !is VehicleSafetyRefusedException && (bt || usb.ready())) {
-                    run.opened = Seen(if (bt) DiagIssue.ADAPTER_BLUETOOTH_FAILED else DiagIssue.ADAPTER_OPEN_FAILED)
-                }
+                if (bt || usb.ready()) obdOpenResult(e, bt)?.let { run.opened = it }
             })
         run.source = source
         synchronized(this) {
@@ -353,7 +350,18 @@ internal class ObdVehiclePath(
             current?.opened?.let { checked = it }
             current.also { current = null }
         }
-        val auth = run?.auth ?: return false
+        return run != null && revokeAfterClose(run)
+    }
+
+    /** The acknowledgement was withdrawn: the reading ends now; the result is that of [endRun]. */
+    fun withdraw(): Boolean {
+        val run = current?.takeIf { it.auth != null } ?: return false
+        run.source.refuse("acknowledgement withdrawn")
+        return revokeAfterClose(run)
+    }
+
+    private fun revokeAfterClose(run: Run): Boolean {
+        val auth = run.auth ?: return false
         val closing = run.source.closing?.takeIf { !it.isCompleted } ?: return false
         scope.launch {
             withTimeoutOrNull(REVOKE_LIMIT_MS) { closing.join() }
@@ -473,3 +481,23 @@ internal class ObdVehiclePath(
         private const val REVOKE_LIMIT_MS = 4_000L
     }
 }
+
+/** What an open or a check showed about the adapter; [issue] null = it answered as it should. */
+internal class Seen(val issue: DiagIssue?)
+
+/** The adapter failed, or it answered and only the vehicle did not. Null = the failure says nothing about the adapter. */
+internal fun obdOpenResult(e: Exception, bluetooth: Boolean): Seen? {
+    val text = e.message.orEmpty()
+    return when {
+        "pin 16 voltage unreadable" in text -> Seen(DiagIssue.ADAPTER_VOLTAGE_UNREADABLE)
+        "pin 16" in text -> Seen(DiagIssue.ADAPTER_VOLTAGE_OUT_OF_RANGE)
+        "firmware not accepted" in text -> Seen(DiagIssue.ADAPTER_FIRMWARE_UNSUPPORTED)
+        e is VehicleSafetyRefusedException -> null
+        VEHICLE_SILENT.any { it in text } -> Seen(null)
+        else -> Seen(if (bluetooth) DiagIssue.ADAPTER_BLUETOOTH_FAILED else DiagIssue.ADAPTER_OPEN_FAILED)
+    }
+}
+
+/** Texts of `:j2534` for "the adapter works, the vehicle does not answer" (ignition off). */
+private val VEHICLE_SILENT = listOf("ECU does not answer", "ELM327 NO_DATA", "ELM327 UNABLE_TO_CONNECT", "ELM327 BUS_INIT_ERROR",
+    "ELM327 CAN_ERROR", "ELM327 BUS_ERROR")

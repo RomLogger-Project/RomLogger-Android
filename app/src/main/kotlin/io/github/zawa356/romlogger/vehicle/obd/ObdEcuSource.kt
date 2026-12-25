@@ -15,6 +15,7 @@ import io.github.zawa356.romlogger.core.util.SystemClock
 import io.github.zawa356.romlogger.core.vehicle.SsmMissingReasons
 import io.github.zawa356.romlogger.core.vehicle.VehicleSafetyRefusedException
 import io.github.zawa356.romlogger.j2534.product.ObdCatalog
+import io.github.zawa356.romlogger.j2534.product.ObdReadSchedule
 import io.github.zawa356.romlogger.j2534.product.ObdSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -89,12 +90,17 @@ class ObdEcuSource(
     }
 
     /** Returns at once. The link is closed beside the running request; if that takes longer than [stopGraceMs] it is cut. */
+    override fun stop() = end(SourceState(SourceStatus.IDLE))
+
+    /** The owner took the permission back: the link ends as in [stop], the run keeps a final refusal. */
+    fun refuse(reason: String) = end(SourceState(SourceStatus.ERROR, "vehicle link refused for safety: $reason"))
+
     @Synchronized
-    override fun stop() {
+    private fun end(last: SourceState) {
         val ending = job
         ending?.cancel()
         job = null
-        _state.value = SourceState(SourceStatus.IDLE)
+        _state.value = last
         if (ending == null || ending.isCompleted) return
         val open = live
         closing = scope.launch {
@@ -137,10 +143,14 @@ class ObdEcuSource(
                 if (!isActive) return
                 onOpened(session)
                 report(me, SourceStatus.RUNNING)
+                // As fast as possible: slow items take turns. An item without a turn is absent from that observation, not missing.
+                val schedule = if (periodMs == null) ObdReadSchedule(catalog, readable) else null
                 var failed = 0
                 while (isActive) {
                     val t0 = clock.nowMs()
-                    val o = read(session, readable, unreadable, t0)
+                    // Before the link is given up everything is asked: a turn holds only some of the items.
+                    val ids = if (schedule == null || failed == maxFailedCycles - 1) readable else schedule.next()
+                    val o = read(session, ids, unreadable, t0)
                     if (!isActive) return
                     sink.onObservation(o.first)
                     failed = if (o.second) failed + 1 else 0

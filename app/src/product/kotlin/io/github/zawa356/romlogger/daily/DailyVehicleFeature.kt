@@ -570,7 +570,7 @@ class DailyVehicleFeature internal constructor(
     override fun setSafetyAcknowledged(acknowledged: Boolean) {
         val stored = access.acknowledgement.set(acknowledged)
         if (!stored) message("安全確認を保存できませんでした")
-        if (!acknowledged) access.endRun()
+        if (!acknowledged && !obd.withdraw()) access.endRun()
         scope.launch { refreshUi() }
     }
 

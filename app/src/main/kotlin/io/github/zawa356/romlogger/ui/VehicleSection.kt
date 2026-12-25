@@ -149,7 +149,7 @@ fun VehicleSection(ui: VehicleUi, logging: Boolean, callbacks: VehicleCallbacks,
         )
         if (ui.debugMode) {
             Text("取得元", color = MeterColors.Text, fontWeight = FontWeight.Bold)
-            for (m in VehicleSourceMode.entries) {
+            for (m in listOf(VehicleSourceMode.OPENPORT, VehicleSourceMode.SYNTHETIC_SSM)) {
                 Row(
                     Modifier.fillMaxWidth()
                         .selectable(selected = ui.mode == m, enabled = !logging, onClick = { callbacks.onSetSourceMode(m) }, role = Role.RadioButton)
@@ -164,9 +164,6 @@ fun VehicleSection(ui: VehicleUi, logging: Boolean, callbacks: VehicleCallbacks,
         }
 
         AdapterSection(ui, logging, callbacks)
-        Text("アダプター: ${ui.adapterLine}", color = if (ui.adapterOk) MeterColors.Ok else MeterColors.Caution)
-        OutlinedButton(onClick = callbacks.onCheckAdapter, enabled = idle) { Text("アダプターを確認") }
-        Text("アダプターの識別だけを行います（車両へは何も送信しません）。", color = MeterColors.Dim, fontSize = 13.sp)
 
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("高速読み取り", color = MeterColors.Text, modifier = Modifier.weight(1f))

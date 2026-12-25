@@ -59,6 +59,7 @@ class FakeObdBluetooth(@Volatile var trouble: BtProblem? = null, @Volatile var b
     val opened = java.util.concurrent.CopyOnWriteArrayList<BtLinkKind>()
     @Volatile var blockOpen = false
     @Volatile var failOpen = false
+    @Volatile var link: () -> ByteStreamLink = { FakeLink() }
     val opening = CountDownLatch(1)
     @Volatile var found: List<BtDevice> = emptyList()
     override fun problem() = trouble
@@ -71,7 +72,7 @@ class FakeObdBluetooth(@Volatile var trouble: BtProblem? = null, @Volatile var b
         guard.track(AutoCloseable { cut.countDown() })
         opening.countDown()
         if (blockOpen) { cut.await(); throw IOException("closed") }
-        return FakeLink()
+        return link()
     }
 }
 

@@ -72,7 +72,7 @@ class AdapterSectionTest {
         picture("adapter-bluetooth")
         compose.onNodeWithText("OBD TEST（ペアリング済み）").assertIsSelected()
         compose.onNodeWithText("使わない").assertIsSelected()
-        for (t in listOf("OBD TEST BLE", "BLE", "ほかのアダプターを探す", "接続を確認", "テスト社 2005-2009（17項目、うち推定5）", "OpenPort（CAN）")) click(t)
+        for (t in listOf("OBD TEST BLE", "BLE", "ほかのアダプターを探す", "アダプターを確認", "テスト社 2005-2009（17項目、うち推定5）", "OpenPort（CAN）")) click(t)
         assertEquals(listOf("device:bt2", "link:BLE", "scan", "check", "maker:a", "mode:OPENPORT_CAN"), calls)
         compose.onNodeWithText("メーカー別の項目は実車未確認です").assertExists()
     }
@@ -84,7 +84,7 @@ class AdapterSectionTest {
         click("許可する")
         assertEquals(listOf("permission"), calls)
         ui.value = bluetooth; logging.value = true
-        for (t in listOf("OpenPort（K-Line）", "OBD TEST BLE", "接続を確認", "使わない")) compose.onNodeWithText(t).assertIsNotEnabled()
+        for (t in listOf("OpenPort（K-Line）", "OBD TEST BLE", "アダプターを確認", "使わない")) compose.onNodeWithText(t).assertIsNotEnabled()
     }
 
     @Test fun openPortShowsNoneOfTheObdChoices() {

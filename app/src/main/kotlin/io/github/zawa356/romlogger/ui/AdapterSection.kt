@@ -62,7 +62,7 @@ fun AdapterSection(ui: VehicleUi, logging: Boolean, callbacks: VehicleCallbacks,
             }
         }
 
-        Action("接続を確認", idle, callbacks.onCheckAdapter)
+        Action("アダプターを確認", idle, callbacks.onCheckAdapter)
         Text(ui.adapterLine, color = if (ui.adapterOk) MeterColors.Ok else MeterColors.Caution, fontSize = 16.sp)
 
         if (ui.mode.obd) {
