@@ -42,9 +42,10 @@ data class DefinitionLimits(
  *   <ecuparams><ecuparam id=".." name=".."><ecu id="ID1,ID2"><address>0x..</address></ecu>
  *       <conversions>..</conversions></ecuparam></ecuparams>
    <switches><switch id=".." name=".." byte="0x.." bit="0..7"/></switches>
+ *   <dtcodes><dtcode id=".." name="P0335 .." tmpaddr="0x.." memaddr="0x.." bit="0..7"/></dtcodes>
  * </protocol></protocols></logger>
  * ```
- * Other elements (transports, dtcodes, ...) are ignored.
+ * Other elements (transports, ...) are ignored.
  *
  * Hardening: the input is read with a byte limit, documents with an ENTITY declaration or a
  * DOCTYPE other than RomRaider's own forms (see [precheck]) are rejected before parsing
@@ -206,6 +207,7 @@ class LoggerDefinitionParser(private val limits: DefinitionLimits = DefinitionLi
     private fun build(root: Element, fingerprint: String): LoggerDefinition {
         val protocols = ArrayList<DefinedProtocol>()
         val params = ArrayList<DefinedParameter>()
+        val faultCodes = ArrayList<DefinedFaultCode>()
         var skipped = 0
         for (protocolsEl in children(root, "protocols")) {
             for (p in children(protocolsEl, "protocol")) {
@@ -231,6 +233,11 @@ class LoggerDefinitionParser(private val limits: DefinitionLimits = DefinitionLi
                     entries++
                     checkCount(params.size + entries)
                 }
+                // Unusable entries are left out without counting: they are no measurement items.
+                for (container in children(p, "dtcodes")) for (el in children(container, "dtcode")) {
+                    faultCode(el, pid)?.let { faultCodes += it }
+                    checkCount(faultCodes.size)
+                }
                 // An ID defined twice in one protocol is ambiguous: neither entry is used (never
                 // silently pick one), each is counted as skipped.
                 val dup = parsed.groupingBy { it.id }.eachCount().filterValues { it > 1 }.keys
@@ -241,7 +248,7 @@ class LoggerDefinitionParser(private val limits: DefinitionLimits = DefinitionLi
             }
         }
         if (protocols.isEmpty()) throw DefinitionParseException("no <protocol> found")
-        return LoggerDefinition(fingerprint, optAttr(root, "version"), protocols, params, skipped)
+        return LoggerDefinition(fingerprint, optAttr(root, "version"), protocols, params, skipped, faultCodes)
     }
 
     private fun checkCount(n: Int) {
@@ -314,6 +321,18 @@ class LoggerDefinitionParser(private val limits: DefinitionLimits = DefinitionLi
             byteIndex, bit.takeIf { byteIndex != null }, switchBit = bit, inEngineEcu = inEngineEcu(el))
     }
 
+    /** Null for an unusable entry and for "P0000", which means that there is no trouble code. */
+    private fun faultCode(el: Element, protocolId: String): DefinedFaultCode? = try {
+        val name = requiredAttr(el, "name").trim()
+        val current = hexAddress(requiredAttr(el, "tmpaddr"))
+        val stored = hexAddress(requiredAttr(el, "memaddr"))
+        val bit = requiredAttr(el, "bit").trim().toIntOrNull()?.takeIf { it in 0..7 }
+        if (current == null || stored == null || bit == null || name.startsWith(NO_FAULT_CODE)) null
+        else DefinedFaultCode(protocolId, name, current, stored, bit)
+    } catch (e: DefinitionParseException) {
+        null
+    }
+
     private fun hexAddress(text: String): Long? = text.trim().takeIf { it.startsWith("0x") || it.startsWith("0X") }
         ?.substring(2)?.toLongOrNull(16)?.takeIf { it in 0..0xFFFFFFFFL }
 
@@ -383,6 +402,7 @@ class LoggerDefinitionParser(private val limits: DefinitionLimits = DefinitionLi
         private val ENCODING_RE = Regex("encoding\\s*=\\s*[\"']([A-Za-z0-9._-]+)[\"']")
         private val ALLOWED_ENCODINGS = setOf("UTF-8", "UTF8", "US-ASCII", "ASCII")
         private val ID_RE = Regex("^[A-Za-z0-9_.:-]{1,120}$")
+        private const val NO_FAULT_CODE = "P0000"
         private const val MAX_ECU_BYTE_INDEX = 255
 
         /** Unit of a switch: its value is 1 or 0. */

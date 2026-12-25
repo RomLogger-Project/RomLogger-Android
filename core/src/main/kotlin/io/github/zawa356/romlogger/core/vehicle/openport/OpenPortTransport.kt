@@ -7,8 +7,10 @@ import io.github.zawa356.romlogger.core.vehicle.AdapterSettingResult
 import io.github.zawa356.romlogger.core.vehicle.DroppedRecords
 import io.github.zawa356.romlogger.core.vehicle.EcuLinkFacts
 import io.github.zawa356.romlogger.core.vehicle.LinkFault
+import io.github.zawa356.romlogger.core.vehicle.VehicleSafetyRefusedException
 import io.github.zawa356.romlogger.core.vehicle.VehicleTransport
 import io.github.zawa356.romlogger.core.vehicle.adapter.SsmRequestAllowlist
+import io.github.zawa356.romlogger.core.vehicle.faults.FaultClearPermit
 import java.io.IOException
 import java.util.ArrayDeque
 
@@ -306,6 +308,7 @@ class OpenPortLink(
     private fun defaultWait(c: OpenPortCommand): Long = when (c) {
         is OpenPortCommand.Identify -> timeouts.identifyMs
         is OpenPortCommand.TransmitSsm -> c.budgetUs / 1000L + timeouts.transmitGraceMs
+        is OpenPortCommand.ClearFaultMemory -> OpenPortCommand.DEFAULT_TX_BUDGET_US / 1000L + timeouts.transmitGraceMs
         else -> timeouts.commandMs
     }
 
@@ -603,6 +606,16 @@ class OpenPortSession(
             requestsSent++
             maxSendMs = maxOf(maxSendMs, clock.nowMs() - t0)
             return bytes.size
+        }
+
+        /** Only on a link to a vehicle whose authorization is still valid. */
+        override fun clearFaultMemory(permit: FaultClearPermit) {
+            if (closed || authorization == null || authorization.isRevoked || authorization.isStopping) {
+                throw VehicleSafetyRefusedException("no valid vehicle authorization; not sent")
+            }
+            permit.use()
+            link.execute(OpenPortCommand.ClearFaultMemory)
+            requestsSent++
         }
 
         override fun read(buffer: ByteArray, timeoutMs: Int): Int {

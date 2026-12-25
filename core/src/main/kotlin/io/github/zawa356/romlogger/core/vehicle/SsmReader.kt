@@ -6,6 +6,8 @@ import io.github.zawa356.romlogger.core.model.ParamValue
 import io.github.zawa356.romlogger.core.model.Provenance
 import io.github.zawa356.romlogger.core.model.RawObservation
 import io.github.zawa356.romlogger.core.util.Clock
+import io.github.zawa356.romlogger.core.vehicle.faults.FaultClearAnswer
+import io.github.zawa356.romlogger.core.vehicle.faults.FaultClearPermit
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmError
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmErrorKind
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmExchanger
@@ -183,6 +185,25 @@ class SsmReader(
             errors += r.errors
         }
         return SsmPollResult(capturedAt, values, missing, errors)
+    }
+
+    /** The bytes at [addresses], read in requests as large as those of the measurement. All or nothing: the first failure ends it. */
+    fun readBytes(addresses: List<Int>): SsmOutcome<ByteArray> {
+        stopContinuous()?.let { return SsmOutcome.Failed(it) }
+        var bytes = ByteArray(0)
+        for (part in addresses.chunked(maxAddressesPerRequest)) {
+            when (val r = bytesOf(exchanger.exchange(SsmRequests.readAddresses(part), 1 + part.size), part.size)) {
+                is SsmOutcome.Failed -> return r
+                is SsmOutcome.Ok -> bytes += r.value
+            }
+        }
+        return SsmOutcome.Ok(bytes)
+    }
+
+    /** See [SsmExchanger.clearFaultMemory]. */
+    internal fun clearFaultMemory(permit: FaultClearPermit): FaultClearAnswer {
+        stopContinuous()?.let { return FaultClearAnswer.NOT_SENT }
+        return exchanger.clearFaultMemory(permit)
     }
 
     private var continuous: List<SsmParameterAddress> = emptyList()

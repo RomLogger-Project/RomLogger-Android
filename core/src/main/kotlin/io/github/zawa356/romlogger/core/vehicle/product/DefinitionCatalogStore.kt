@@ -122,7 +122,7 @@ class DefinitionCatalogStore(
     }
 
     private fun isBundledSynthetic(bytes: ByteArray): Boolean =
-        runCatching { LoggerDefinitionParser.sha256Hex(bytes) == SyntheticProductDefinition.fingerprint() }.getOrDefault(false)
+        runCatching { SyntheticProductDefinition.isBundled(bytes) }.getOrDefault(false)
 
     /** Metadata (commit point). Small `key=value` text; label is display-only. */
     internal data class Meta(val fingerprint: String, val label: String, val importedAtMs: Long, val synthetic: Boolean) {

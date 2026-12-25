@@ -15,7 +15,12 @@ import io.github.zawa356.romlogger.core.acquisition.LoggerState
 import io.github.zawa356.romlogger.core.config.AppSettings
 import io.github.zawa356.romlogger.core.config.display.BuiltInDisplayPresets
 import io.github.zawa356.romlogger.core.sync.SyncPhase
+import io.github.zawa356.romlogger.core.vehicle.faults.FaultEvent
+import io.github.zawa356.romlogger.core.vehicle.faults.FaultEventKind
+import io.github.zawa356.romlogger.core.vehicle.faults.FaultHistory
+import io.github.zawa356.romlogger.core.vehicle.faults.FaultReadout
 import io.github.zawa356.romlogger.vehicle.DefinitionUi
+import io.github.zawa356.romlogger.vehicle.FaultUi
 import io.github.zawa356.romlogger.vehicle.ParamSupportUi
 import io.github.zawa356.romlogger.vehicle.VehicleParamUi
 import io.github.zawa356.romlogger.vehicle.VehicleSourceMode
@@ -45,6 +50,7 @@ open class SettingsPictureTest {
             mode = VehicleSourceMode.OPENPORT, adapterLine = "OpenPort 2.0", linkLine = tr("停止中"), safetyAcknowledged = true,
             definition = DefinitionUi("synthetic-demo.xml", "370", "0123456789ab", 1_700_000_000_000L, 621, 600, 2, synthetic = false),
             params = listOf(VehicleParamUi("ecu.iam", "IAM", "", ecuSpecific = true, support = ParamSupportUi.CANDIDATE)),
+            faults = FAULTS,
         )
         compose.setContent {
             view = LocalView.current
@@ -68,6 +74,15 @@ open class SettingsPictureTest {
                 .outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }
     }
+}
+
+/** Invented reading: a new code, one known before and a long name. */
+internal val FAULTS: FaultUi = run {
+    fun event(at: Long, kind: FaultEventKind, current: List<String>, stored: List<String>) = FaultEvent(at, kind, "e", false, FaultReadout(current, stored, 3))
+    val old = "P0420 CATALYST SYSTEM EFFICIENCY BELOW THRESHOLD (BANK 1)"
+    val new = "P0102 MAF SENSOR LOW INPUT"
+    val events = listOf(event(1_700_000_000_000L, FaultEventKind.READ, emptyList(), listOf(old)), event(1_700_090_000_000L, FaultEventKind.READ, listOf(new), listOf(new, old)))
+    FaultUi(inDefinition = true, latest = FaultHistory.latest(events), history = events.asReversed(), riskyAllowed = true)
 }
 
 class SettingsPictureEnglishTest : SettingsPictureTest() {

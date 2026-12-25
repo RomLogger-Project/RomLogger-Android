@@ -2,6 +2,7 @@ package io.github.zawa356.romlogger.daily
 
 import io.github.zawa356.romlogger.core.util.Clock
 import io.github.zawa356.romlogger.core.vehicle.SsmDefinitionBinding
+import io.github.zawa356.romlogger.core.vehicle.VehicleTransport
 import io.github.zawa356.romlogger.core.vehicle.VehicleTransportFactory
 import io.github.zawa356.romlogger.core.vehicle.adapter.AllowlistedSsmTransport
 import io.github.zawa356.romlogger.core.vehicle.product.DefinitionCatalogStore
@@ -9,6 +10,7 @@ import io.github.zawa356.romlogger.core.vehicle.product.DefinitionFiles
 import io.github.zawa356.romlogger.core.vehicle.product.KLineCapacity
 import io.github.zawa356.romlogger.core.vehicle.product.KLineSetting
 import io.github.zawa356.romlogger.core.vehicle.product.ProductCatalogStore
+import io.github.zawa356.romlogger.core.vehicle.product.SyntheticFaultMemory
 import io.github.zawa356.romlogger.core.vehicle.product.SyntheticProductDefinition
 import io.github.zawa356.romlogger.core.vehicle.product.SyntheticSsmEcu
 
@@ -28,9 +30,16 @@ internal object DailyCatalogBridge {
      * poll rate realistic (each exchange sleeps its estimated wire time).
      */
     fun syntheticTransportFactory(clock: Clock): VehicleTransportFactory? {
-        val inner = SyntheticSsmEcu.transportFactory(clock, KLineSetting()) { ms -> if (ms > 0) Thread.sleep(ms) }
+        val inner = SyntheticSsmEcu.transportFactory(clock, KLineSetting(), faults = syntheticFaults) { ms -> if (ms > 0) Thread.sleep(ms) }
         return VehicleTransportFactory { AllowlistedSsmTransport(inner.open()) }
     }
+
+    /** The codes of the synthetic ECU stay cleared until the app ends. */
+    private val syntheticFaults = SyntheticFaultMemory()
+
+    /** The same synthetic ECU with the ignition on and the engine stopped. */
+    fun syntheticFaultTransport(clock: Clock): VehicleTransport =
+        AllowlistedSsmTransport(SyntheticSsmEcu.transportFactory(clock, KLineSetting(), atRest = true, faults = syntheticFaults) { ms -> if (ms > 0) Thread.sleep(ms) }.open())
 
     /** Expected cycles per second of [ids] without a fixed rate. */
     fun fastestHz(binding: SsmDefinitionBinding, ids: List<String>, continuous: Boolean = false): Double =

@@ -58,6 +58,8 @@ class FakeVehicleTransport(
         private set
     val sendingContinuously: Boolean get() = continuous != null
     private var continuous: List<Int>? = null
+    /** Answers 0xB8 with 0xF8 and the written byte. */
+    var acceptsWrites = false
     /** Throw on write. */
     var failWrites = false
     var closed = false
@@ -133,6 +135,7 @@ class FakeVehicleTransport(
                     if (a + it < 0x10000) 0xFF.toByte() else memory[a + it] ?: 0
                 }
             }
+            0xB8 -> if (acceptsWrites) { byteArrayOf(0xF8.toByte(), req.last()) } else { rejected += copy; return bytes.size }
             else -> { rejected += copy; return bytes.size }
         }
         if (silentResponses > 0) { silentResponses--; return bytes.size }

@@ -4,6 +4,8 @@ import android.net.Uri
 import io.github.zawa356.romlogger.core.acquisition.SourceBinding
 import io.github.zawa356.romlogger.core.definitions.ParameterCatalog
 import io.github.zawa356.romlogger.core.i18n.tr
+import io.github.zawa356.romlogger.core.vehicle.faults.FaultEvent
+import io.github.zawa356.romlogger.core.vehicle.faults.LatestFaults
 import io.github.zawa356.romlogger.core.vehicle.product.GaugeHint
 import io.github.zawa356.romlogger.core.vehicle.product.ServerDefinitionStatus
 import io.github.zawa356.romlogger.j2534.product.MakerSet
@@ -71,6 +73,18 @@ interface VehicleFeature {
 
     /** Owner's switch for continuous answers and block reads . Refused while recording. */
     fun setFastReads(enabled: Boolean) {}
+
+    /** Reads the trouble codes of the ECU once. Refused while recording; a recording reads them itself when it starts. */
+    fun readFaults() {}
+
+    /**
+     * Clears the trouble codes once, only from the button on this device: needs [setRiskyAllowed] and
+     * [confirmed], the codes the owner saw; every other condition is checked on the link right before.
+     */
+    fun clearFaults(confirmed: Set<String>) {}
+
+    /** Owner's switch for operations that change something in the car (persisted, default OFF). No remote way to set it. */
+    fun setRiskyAllowed(allowed: Boolean) {}
 
     /** An adapter is attached, or its USB permission changed. */
     fun onUsbAttached() {}
@@ -238,6 +252,19 @@ data class ObdAdapterUi(
     val makerSetId: String? = null,
 )
 
+/** Trouble codes of the K-line path (OBD modes: not supported yet). */
+data class FaultUi(
+    /** The definition has trouble codes for the ECU. */
+    val inDefinition: Boolean = false,
+    val latest: LatestFaults? = null,
+    /** Newest first. */
+    val history: List<FaultEvent> = emptyList(),
+    val working: Boolean = false,
+    /** Why the last action did not work, or what to do next. */
+    val message: String? = null,
+    val riskyAllowed: Boolean = false,
+)
+
 data class VehicleUi(
     val mode: VehicleSourceMode = VehicleSourceMode.OPENPORT,
     /** Owner's debug switch (default OFF): only then the synthetic source and definition are offered and used. */
@@ -263,4 +290,5 @@ data class VehicleUi(
     val busy: Boolean = false,
     val message: String? = null,
     val obd: ObdAdapterUi = ObdAdapterUi(),
+    val faults: FaultUi = FaultUi(),
 )

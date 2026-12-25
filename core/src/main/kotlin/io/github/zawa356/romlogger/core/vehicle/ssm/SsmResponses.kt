@@ -2,7 +2,11 @@ package io.github.zawa356.romlogger.core.vehicle.ssm
 
 import io.github.zawa356.romlogger.core.util.Clock
 import io.github.zawa356.romlogger.core.vehicle.LinkFault
+import io.github.zawa356.romlogger.core.vehicle.VehicleSafetyRefusedException
 import io.github.zawa356.romlogger.core.vehicle.VehicleTransport
+import io.github.zawa356.romlogger.core.vehicle.faults.FaultClearAnswer
+import io.github.zawa356.romlogger.core.vehicle.faults.FaultClearPermit
+import io.github.zawa356.romlogger.core.vehicle.faults.FaultClearRequest
 import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortException
 
 /**
@@ -120,6 +124,27 @@ class SsmExchanger(
             // A late answer of the other control unit is not the answer to this request.
             f.module != request.module || request.command == SsmProtocol.CMD_INIT && f.command == SsmProtocol.RESP_READ_ADDRESSES
         }
+    }
+
+    /**
+     * Sends the fixed clear request once; it is never repeated here. Only the ECU's own confirmation counts
+     * as [FaultClearAnswer.ACCEPTED]; silence or anything else leaves the result open.
+     */
+    fun clearFaultMemory(permit: FaultClearPermit): FaultClearAnswer {
+        check(continuousLength == null) { "continuous read running" }
+        if (needsDrain) drain()
+        decoder.clear()
+        try {
+            transport.clearFaultMemory(permit)
+        } catch (e: VehicleSafetyRefusedException) {
+            return FaultClearAnswer.NOT_SENT
+        } catch (e: Exception) {
+            needsDrain = true
+            return FaultClearAnswer.UNKNOWN
+        }
+        val r = receive(FaultClearRequest.ANSWER_WAIT_BYTES) { it.command != FaultClearRequest.RESPONSE }
+        val confirmed = r is SsmOutcome.Ok && r.value.module == SsmModule.ENGINE && FaultClearRequest.isConfirmation(r.value.data())
+        return if (confirmed) FaultClearAnswer.ACCEPTED else FaultClearAnswer.UNKNOWN
     }
 
     /**

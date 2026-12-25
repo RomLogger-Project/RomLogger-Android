@@ -4,6 +4,8 @@ import io.github.zawa356.romlogger.core.definitions.LoggerDefinitionParser
 import io.github.zawa356.romlogger.core.util.Clock
 import io.github.zawa356.romlogger.core.vehicle.VehicleTransport
 import io.github.zawa356.romlogger.core.vehicle.VehicleTransportFactory
+import io.github.zawa356.romlogger.core.vehicle.faults.FaultClearPermit
+import io.github.zawa356.romlogger.core.vehicle.faults.FaultClearRequest
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmFrame
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmOutcome
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmProtocol
@@ -33,13 +35,31 @@ object SyntheticProductDefinition {
     }
     private val fp: String by lazy { LoggerDefinitionParser.sha256Hex(cached) }
 
+    /** This definition before it had trouble codes: a stored copy is synthetic too. */
+    private const val WITHOUT_FAULTS = "eacbc45528809a7100dc55c26f7f2df505f57c25673a6bfc7ad07236b0cd909b"
+
+    fun isBundled(bytes: ByteArray): Boolean = LoggerDefinitionParser.sha256Hex(bytes).let { it == fingerprint() || it == WITHOUT_FAULTS }
+
     fun bytes(): ByteArray = cached.copyOf()
     fun fingerprint(): String = fp
 }
 
+/** SYNTHETIC trouble codes of [SyntheticSsmEcu]: one present now and stored, one only stored, one address the ECU does not have. */
+class SyntheticFaultMemory(
+    /** False: the ECU stays silent after a clear request and keeps its codes. */
+    @Volatile var answersClear: Boolean = true,
+) {
+    private val bytes = java.util.concurrent.ConcurrentHashMap(mapOf(0x0E1300 to 0x01, 0x0E1301 to 0x00, 0x0E1302 to 0xFF,
+        0x0E1310 to 0x01, 0x0E1311 to 0x02, 0x0E1312 to 0xFF))
+
+    fun byteAt(address: Int): Int? = bytes[address]
+    fun set(address: Int, value: Int) { bytes[address] = value }
+    fun clear() = bytes.replaceAll { _, v -> if (v == 0xFF) v else 0 }
+}
+
 /**
  * SYNTHETIC in-process SSM2 ECU for the multi-parameter product path and capacity tests. Answers
- * only 0xBF (init) and 0xA8 (single read) with self-made bytes; anything else is ignored (silent
+ * only 0xBF (init), 0xA8 (single read) and [clearFaultMemory] with self-made bytes; anything else is ignored (silent
  * ECU). Memory map = [SyntheticProductDefinition]; values are deterministic functions of time.
  *
  * Optional K-Line time model: with [timing] and [advance] each exchange costs
@@ -58,6 +78,9 @@ class SyntheticSsmEcu(
     private val echo: Boolean = true,
     private val dropEvery: Int = 0,
     capabilities: ByteArray = DEFAULT_CAPABILITIES,
+    /** Ignition on, engine stopped, car standing: engine and vehicle speed are 0. */
+    private val atRest: Boolean = false,
+    private val faults: SyntheticFaultMemory = SyntheticFaultMemory(),
 ) : VehicleTransport {
     private val caps = capabilities.copyOf()
     private val rx = ArrayDeque<Byte>()
@@ -95,19 +118,33 @@ class SyntheticSsmEcu(
                 for (i in 0 until n) {
                     val a = ((req[2 + i * 3].toInt() and 0xFF) shl 16) or
                         ((req[3 + i * 3].toInt() and 0xFF) shl 8) or (req[4 + i * 3].toInt() and 0xFF)
-                    out[1 + i] = byteAt(a, t).toByte()
+                    out[1 + i] = (faults.byteAt(a) ?: if (atRest && a in MOTION) 0 else byteAt(a, t)).toByte()
                 }
                 out
             }
             else -> return bytes.size
         }
+        answer(bytes, resp)
+        return bytes.size
+    }
+
+    override fun clearFaultMemory(permit: FaultClearPermit) {
+        if (closed) throw IOException("closed")
+        permit.use()
+        val request = FaultClearRequest.bytes()
+        if (faults.answersClear) {
+            faults.clear()
+            answer(request, byteArrayOf(FaultClearRequest.RESPONSE.toByte(), request[8]))
+        } else spend(timing?.byteMs(request.size))
+    }
+
+    private fun answer(bytes: ByteArray, resp: ByteArray) {
         val respFrame = SsmFrame.response(resp).toBytes()
         exchanges++
         bytesOnWire += bytes.size + respFrame.size
         spend(timing?.exchangeMs(bytes.size, respFrame.size))
         if (echo) bytes.forEach { rx.add(it) }
         respFrame.forEach { rx.add(it) }
-        return bytes.size
     }
 
     override fun read(buffer: ByteArray, timeoutMs: Int): Int {
@@ -159,6 +196,8 @@ class SyntheticSsmEcu(
 
     companion object {
         private val SSM_ID = byteArrayOf(0x00, 0x00, 0x00)
+        /** Engine speed (two bytes) and vehicle speed. */
+        private val MOTION = 0x0E1000..0x0E1002
         private val ROM_ID = byteArrayOf(0x5E, 0x5E, 0x5E, 0x5E, 0x5E)
 
         /** Every capability bit used by the synthetic definition is set. */
@@ -171,7 +210,9 @@ class SyntheticSsmEcu(
         fun transportFactory(
             clock: Clock,
             timing: KLineSetting? = null,
+            atRest: Boolean = false,
+            faults: SyntheticFaultMemory = SyntheticFaultMemory(),
             advance: ((Long) -> Unit)? = null,
-        ): VehicleTransportFactory = VehicleTransportFactory { SyntheticSsmEcu(clock, timing, advance) }
+        ): VehicleTransportFactory = VehicleTransportFactory { SyntheticSsmEcu(clock, timing, advance, atRest = atRest, faults = faults) }
     }
 }

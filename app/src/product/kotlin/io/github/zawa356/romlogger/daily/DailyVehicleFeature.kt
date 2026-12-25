@@ -20,7 +20,6 @@ import io.github.zawa356.romlogger.core.capability.EcuCapabilityObserver
 import io.github.zawa356.romlogger.core.config.SelectedItems
 import io.github.zawa356.romlogger.core.config.profile.BuiltInProfiles
 import io.github.zawa356.romlogger.core.config.profile.ProfileLimits
-import io.github.zawa356.romlogger.core.definitions.LoggerDefinitionParser
 import io.github.zawa356.romlogger.core.definitions.ParameterCatalog
 import io.github.zawa356.romlogger.core.diagnostics.DefinitionFact
 import io.github.zawa356.romlogger.core.diagnostics.DiagIssue
@@ -58,8 +57,11 @@ import io.github.zawa356.romlogger.core.vehicle.daily.SwitchRestoreRule
 import io.github.zawa356.romlogger.core.vehicle.daily.SwitchTicket
 import io.github.zawa356.romlogger.core.vehicle.daily.adapterStartBlocker
 import io.github.zawa356.romlogger.core.vehicle.EcuLinkFailure
+import io.github.zawa356.romlogger.core.vehicle.faults.FaultHistory
 import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortSession
+import io.github.zawa356.romlogger.core.vehicle.openport.UsbBulkIo
 import io.github.zawa356.romlogger.core.vehicle.product.CatalogItemKind
+import io.github.zawa356.romlogger.core.vehicle.product.DirectoryDefinitionFiles
 import io.github.zawa356.romlogger.core.vehicle.product.GaugeHint
 import io.github.zawa356.romlogger.core.vehicle.product.ImportResult
 import io.github.zawa356.romlogger.core.vehicle.product.ProductCatalog
@@ -115,7 +117,7 @@ class DailyVehicleFeature internal constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val store = DailyCatalogBridge.catalogStore(
-        io.github.zawa356.romlogger.core.vehicle.product.DirectoryDefinitionFiles(java.io.File(ctx.filesDir, "definitions")), SystemClock)
+        DirectoryDefinitionFiles(java.io.File(ctx.filesDir, "definitions")), SystemClock)
     private val access = DailyVehicleAccess(DailySafetyAcknowledgement(PrefsSafetyAckStore(prefs)), SystemClock) { UuidGenerator.newId() }
 
     private val _ui = MutableStateFlow(VehicleUi(mode = storedMode(), debugMode = prefs.getBoolean(KEY_DEBUG, false),
@@ -235,6 +237,14 @@ class DailyVehicleFeature internal constructor(
         }
         override fun open() = openUsb(openPort()?.deviceName ?: throw IOException("adapter gone"), reattachable = false) {}
     }) { scope.launch { refreshUi() } }
+
+    private val faults = FaultCodePath(_ui, prefs, scope, access, graph.runSequencer,
+        FaultHistory(DirectoryDefinitionFiles(java.io.File(ctx.filesDir, "faults"))), object : FaultCodeHost {
+            override fun catalog() = storedCatalog()
+            override fun usbOpener(): (() -> UsbBulkIo)? = openPort()?.takeIf { usb?.hasPermission(it) == true }
+                ?.let { dev -> { openUsb(dev.deviceName, reattachable = false) {} } }
+            override fun ecuKey(init: SsmInitResponse): String { onEcuIdentified(init.romIdHex()); return ecuKey.orEmpty() }
+        })
 
     private val obdMode: Boolean get() = _ui.value.mode.obd
 
@@ -385,6 +395,8 @@ class DailyVehicleFeature internal constructor(
                 }
                 b.addresses
             },
+            // Not on a remote switch: the recording goes on and the codes were read when it started.
+            beforeFirstCycle = if (remoteSwitch) null else faults.atRunStart(cat, provenance == Provenance.SYNTHETIC),
             reconnectDelay = openPortFactory?.takeIf { auth?.automatic == true }?.let { f -> f::nextReconnectDelayMs })
         // Without a fixed rate a switch is judged against single reads, which is what a link that cannot do better falls back to.
         val expectedHz = DailyCatalogBridge.expectedHz(pre, ids, targetHz)
@@ -469,7 +481,7 @@ class DailyVehicleFeature internal constructor(
         if (!graph.runSequencer.tryBeginMaintenance()) return null
         try {
             // The bundled demo definition is no definition of a car, wherever it comes from.
-            if (LoggerDefinitionParser.sha256Hex(bytes) == SyntheticProductDefinition.fingerprint()) {
+            if (SyntheticProductDefinition.isBundled(bytes)) {
                 return ImportResult.Rejected(tr("アプリ同梱の合成デモ定義です"))
             }
             val result = store.import(label, bytes)
@@ -602,6 +614,10 @@ class DailyVehicleFeature internal constructor(
     override fun setBluetoothLink(link: io.github.zawa356.romlogger.vehicle.BluetoothLinkChoice) = obd.setLink(link)
     override fun setMakerSet(id: String?) = obd.setMakerSet(id)
     override fun definitionSources(): String? = runCatching { obd.definitionSources() }.getOrNull()
+
+    override fun readFaults() = faults.read()
+    override fun clearFaults(confirmed: Set<String>) = faults.clear(confirmed)
+    override fun setRiskyAllowed(allowed: Boolean) = faults.setRiskyAllowed(allowed)
 
     override fun setFastReads(enabled: Boolean) {
         if (!graph.runSequencer.tryBeginMaintenance()) { message(tr("記録中（開始・停止の処理中を含む）は切り替えられません")); return }
@@ -845,7 +861,7 @@ class DailyVehicleFeature internal constructor(
      * S10: a re-attached adapter gets a new device name, so an automatic run ([reattachable]) accepts it
      * under the new name; permission, firmware pin and pin 16 are checked again by the open path.
      */
-    private fun openUsb(deviceName: String, reattachable: Boolean, onDevice: (String) -> Unit): io.github.zawa356.romlogger.core.vehicle.openport.UsbBulkIo {
+    private fun openUsb(deviceName: String, reattachable: Boolean, onDevice: (String) -> Unit): UsbBulkIo {
         val mgr = usb ?: throw IOException("no USB")
         val original = runCatching { mgr.deviceList[deviceName] }.getOrNull()
             ?.takeIf { UsbAdapterCatalog.classify(it.vendorId, it.productId) == VehicleAdapterKind.OPENPORT2 }
@@ -975,6 +991,7 @@ class DailyVehicleFeature internal constructor(
     private fun rebuildUi() {
         if (obdMode) { refreshObdUi(); return }
         val cat = activeCatalog()
+        faults.refresh(cat)
         val verified = verifiedKey()?.let { prefs.getStringSet(it, emptySet()).orEmpty() }.orEmpty()
         val mode = _ui.value.mode
         val acked = access.acknowledgement.isAcknowledged
