@@ -24,7 +24,9 @@ import java.io.IOException
 /** A manufacturer definition set the owner can pick. None is verified on a vehicle. */
 data class MakerSet(val id: String, val make: String, val scope: String, val published: Int, val predicted: Int,
     /** Its items come from the definition file the owner loaded, so nothing is known about their number here. */
-    val fromDefinitionFile: Boolean = false)
+    val fromDefinitionFile: Boolean = false,
+    /** None of its items can be read through an OpenPort. */
+    val elm327Only: Boolean = false)
 
 /**
  * One item of [ObdCatalog]. [parameterId] is a product id: the StandardParameters id where the
@@ -111,10 +113,10 @@ object ObdProduct {
 
     fun makerSets(): List<MakerSet> = listOf(
         MakerSet(SSM_OVER_CAN, tr("スバル"), tr("SSM（CAN 世代、およそ2007年以降）"), 0, 0, fromDefinitionFile = true),
-        MakerSet(J1939, tr("大型車"), tr("J1939（受信のみ、ELM327 用）"), J1939Parameters.ALL.size, 0),
+        MakerSet(J1939, tr("大型車"), tr("J1939（受信のみ、ELM327 用）"), J1939Parameters.ALL.size, 0, elm327Only = true),
     ) + sets.map { d ->
         val predicted = d.parameters.count { it.definition.confidence == DefinitionConfidence.PREDICTED }
-        MakerSet(d.id, d.make, d.scope, d.parameters.size - predicted, predicted)
+        MakerSet(d.id, d.make, d.scope, d.parameters.size - predicted, predicted, elm327Only = d.ecus.none(OpenPortObdSession::reachable))
     }
 
     /** Throws IllegalArgumentException for an unknown [makerSetId]. [SSM_OVER_CAN] has no items without a definition. */

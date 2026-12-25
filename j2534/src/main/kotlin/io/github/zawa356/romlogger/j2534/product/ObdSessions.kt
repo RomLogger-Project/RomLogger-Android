@@ -356,13 +356,16 @@ internal class OpenPortObdSession private constructor(
     override val batching get() = false
     override fun keyOf(pid: Int) = obd.keyOf(pid)
     /** Neither 29-bit ids nor BMW's extended addressing. */
-    override fun reaches(ecu: ManufacturerEcu) = !ecu.extended && ecu.target == null
+    override fun reaches(ecu: ManufacturerEcu) = reachable(ecu)
     override fun linkEnd(): String? = openPortEnd(wire)
 
     /** Closes channel and adapter. Waits for a command in progress (at most its own time limit). */
     override fun release() = backend.close()
 
     companion object {
+        /** 11-bit identifiers without extended addressing only. */
+        fun reachable(ecu: ManufacturerEcu) = !ecu.extended && ecu.target == null
+
         private const val RESPONSE_MS = 300
         private const val WRITE_MS = 300
 

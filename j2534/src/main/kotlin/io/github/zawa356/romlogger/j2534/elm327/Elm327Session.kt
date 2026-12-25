@@ -304,6 +304,8 @@ class Elm327Session @JvmOverloads constructor(
 
     /** The adapter is told to be silent on the bus before it is told which bus it is. */
     private fun listening(id: String): Elm327Info {
+        // Listening for something nobody sends is normal here and ends with a resynchronisation, which needs this proof.
+        if (linefeeds == null) throw Down(Elm327Error.REFUSED, "the adapter does not support AT L, which listening needs")
         for (line in listOf("ATCSM1", "ATTPA", "ATJHF0")) if (!setting(line)) throw Down(Elm327Error.REFUSED, "the adapter cannot listen to J1939 without taking part")
         return Elm327Info(id, Elm327Protocol.J1939, emptyList(), true, 0, linefeeds != null, interlock, refused.toSet())
     }

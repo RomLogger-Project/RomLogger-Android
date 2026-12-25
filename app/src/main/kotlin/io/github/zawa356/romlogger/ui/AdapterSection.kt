@@ -90,6 +90,7 @@ fun AdapterSection(ui: VehicleUi, logging: Boolean, callbacks: VehicleCallbacks,
                 Text(chosen?.let(::makerSetText) ?: NO_MAKER_SET, color = MeterColors.Text, fontSize = 16.sp)
                 Action(tr("車種を選ぶ"), idle) { choosing = true }
             }
+            if (chosen?.elm327Only == true && ui.mode == VehicleSourceMode.OPENPORT_CAN) Note(tr("選んだ車種の項目は、OpenPort では読めません。ELM327 のアダプターを使ってください。"), problem = true)
             Hint(tr("メーカー別の項目は実車未確認です。"))
             var sources by remember { mutableStateOf<String?>(null) }
             Action(tr("定義の出典"), true) { sources = callbacks.definitionSources() ?: tr("表示できません") }

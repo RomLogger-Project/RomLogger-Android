@@ -45,7 +45,7 @@ internal object SyntheticObdCar {
     }
 
     /** Every parameter group at a constant, invented value. */
-    fun truck() = VirtualElm327(ecus = emptyList()).apply {
+    fun truck(quirks: Elm327Quirks = Elm327Quirks()) = VirtualElm327(quirks = quirks, ecus = emptyList()).apply {
         broadcasts = mapOf(
             0xF004 to intArrayOf(0xFF, 0xFF, 0xFF, 0x80, 0x25, 0xFF, 0xFF, 0xFF), // 1200 rpm
             0xF003 to intArrayOf(0xFF, 100, 45, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF),

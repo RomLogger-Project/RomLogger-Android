@@ -727,5 +727,6 @@
 "スバル": "Subaru",
 "SSM（CAN 世代、およそ2007年以降）": "SSM (CAN generation, from about 2007)",
 "大型車": "Heavy vehicles",
-"J1939（受信のみ、ELM327 用）": "J1939 (listening only, for ELM327)"
+"J1939（受信のみ、ELM327 用）": "J1939 (listening only, for ELM327)",
+"選んだ車種の項目は、OpenPort では読めません。ELM327 のアダプターを使ってください。": "OpenPort cannot read the items of the chosen vehicle. Use an ELM327 adapter."
 }

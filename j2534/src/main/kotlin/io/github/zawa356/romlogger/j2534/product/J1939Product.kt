@@ -39,6 +39,7 @@ internal class J1939ObdSession private constructor(private val authorization: Ve
 
     /** Calls to skip a parameter group nobody sends. */
     private val absent = HashMap<Int, Int>()
+    private val senders = HashMap<Int, Int?>()
 
     private val endLock = Any()
     private var end: String? = null
@@ -63,27 +64,47 @@ internal class J1939ObdSession private constructor(private val authorization: Ve
     override fun read(parameterIds: List<String>, onPart: (List<ObdValue>) -> Unit) {
         val (known, unknown) = parameterIds.distinct().partition { it in J1939Catalog.parameters }
         if (unknown.isNotEmpty()) onPart(unknown.map { ObdValue(it, null, SsmMissingReasons.NOT_DEFINED) })
+        val groups = known.groupBy { J1939Catalog.parameters.getValue(it).pgn }
+        if (groups.keys.all { (absent[it] ?: 0) > 0 }) absent.clear()
         var silent = 0
-        for ((pgn, ids) in known.groupBy { J1939Catalog.parameters.getValue(it).pgn }) {
+        var heard = false
+        for ((pgn, ids) in groups) {
             val pause = absent[pgn] ?: 0
-            // Every group is repeated at least once a second; two of them missing in a row mean a quiet bus.
-            val reply = if (!alive || silent >= 2 || pause > 0) null else session.listen(pgn, LISTEN_MS)
             if (pause > 0) absent[pgn] = pause - 1
-            else if (reply is Elm327Reply.Failed) { silent++; absent[pgn] = ABSENT_PAUSE }
-            else if (reply != null) silent = 0
-            val data = (reply as? Elm327Reply.Messages)?.messages?.single()?.payload
+            // Every group is repeated at least once a second; two of them missing and none heard mean a quiet bus.
+            val asked = alive && pause == 0 && (heard || silent < 2)
+            val data = if (asked) hear(pgn, ids) else null
+            if (data != null) heard = true else if (asked) { silent++; absent[pgn] = ABSENT_PAUSE }
             onPart(ids.map { id ->
                 val v = data?.let { J1939Catalog.parameters.getValue(id).decode(it) }
                 ObdValue(id, v, if (v != null) null else if (data != null) SsmMissingReasons.NOT_DEFINED else SsmMissingReasons.NO_RESPONSE)
             })
         }
-        // The bus was quiet rather than single groups absent: try all of them next time.
-        if (silent >= 2) absent.clear()
+    }
+
+    /**
+     * One broadcast of [pgn]. Several units may send the same group with values of their own: the
+     * first one that has a value for [ids] is the source for the whole session.
+     */
+    private fun hear(pgn: Int, ids: List<String>): ByteArray? {
+        var last: ByteArray? = null
+        repeat(MAX_SENDERS) {
+            val m = (session.listen(pgn, LISTEN_MS) as? Elm327Reply.Messages)?.messages?.single() ?: return null
+            val from = senders[pgn]
+            if (from == m.ecu || from == null && ids.any { J1939Catalog.parameters.getValue(it).decode(m.payload) != null }) {
+                senders[pgn] = m.ecu
+                return m.payload
+            }
+            last = m.payload
+        }
+        // Nobody has a value: that is an answer too, unless the chosen unit was not among them.
+        return if (senders[pgn] == null) last else null
     }
 
     companion object {
         private const val LISTEN_MS = 1_500
         private const val ABSENT_PAUSE = 20
+        private const val MAX_SENDERS = 5
 
         fun open(authorization: VehicleOpenAuthorization, config: Elm327Config, openLink: () -> ByteStreamLink): J1939ObdSession {
             authorization.require()

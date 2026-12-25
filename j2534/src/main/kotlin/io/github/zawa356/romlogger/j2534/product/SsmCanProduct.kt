@@ -68,6 +68,9 @@ internal class SsmCanObdSession private constructor(
     private val bound = HashMap<String, SsmParameterAddress?>()
     private val refused = HashSet<String>()
 
+    /** Calls in a row without an answer, per item. */
+    private val silentItems = HashMap<String, Int>()
+
     private val endLock = Any()
     private var end: String? = null
     override val endReason: String?
@@ -115,14 +118,22 @@ internal class SsmCanObdSession private constructor(
         }
         for ((module, itemIds) in known.groupBy { addressOf(it)!!.module }) {
             val client = clients.getValue(module)
-            var left = itemIds
+            // Items this unit never answers must not keep the others from their turn.
+            if (itemIds.all { (silentItems[it] ?: 0) >= SILENT_LIMIT }) silentItems.keys.removeAll(itemIds.toSet())
+            val (paused, asked) = itemIds.partition { id ->
+                val n = silentItems[id] ?: 0
+                (n >= SILENT_LIMIT && (n - SILENT_LIMIT) % SILENT_PAUSE != SILENT_PAUSE - 1).also { if (it) silentItems[id] = n + 1 }
+            }
+            paused.mapTo(part) { ObdValue(it, null, silence(module)) }
+            var left = asked.sortedBy { silentItems[it] ?: 0 }
             var silent = 0
+            var answered = false
             while (left.isNotEmpty()) {
                 // As many items as one request takes: what follows a pause belongs to another moment.
                 var used = 0
                 val group = left.takeWhile { used += addressOf(it)!!.byteLength; used <= client.addressesPerRequest }.ifEmpty { left.take(1) }
                 left = left.drop(group.size)
-                if (silent >= SILENT_LIMIT || !alive) {
+                if (!answered && silent >= SILENT_LIMIT || !alive) {
                     group.mapTo(part) { ObdValue(it, null, silence(module)) }
                     continue
                 }
@@ -131,7 +142,8 @@ internal class SsmCanObdSession private constructor(
                     val address = addressOf(id)!!
                     part += value(id, address, result.getValue(address))
                 }
-                silent = if (result.values.any { it is SsmCanResult.Silent }) silent + 1 else 0
+                for (id in group) if (result.getValue(addressOf(id) ?: continue) is SsmCanResult.Silent) silentItems.merge(id, 1, Int::plus) else silentItems.remove(id)
+                if (result.values.any { it !is SsmCanResult.Silent }) answered = true else silent++
                 if (System.nanoTime() - partStart >= ObdSession.PART_MS * 1_000_000) flush()
             }
         }
@@ -156,8 +168,11 @@ internal class SsmCanObdSession private constructor(
     }
 
     companion object {
-        /** Requests in a row without an answer before the rest of a call is given up. */
+        /** Requests without any answer before the rest of a call is given up; calls without one before an item is paused. */
         private const val SILENT_LIMIT = 2
+
+        /** Calls until a paused item is asked again. */
+        private const val SILENT_PAUSE = 20
 
         /** serviceNotSupported, subFunctionNotSupported, requestOutOfRange. */
         private val FINAL = setOf(0x11, 0x12, 0x31)

@@ -87,6 +87,19 @@ class NewProtocolsTest {
         assertTrue(elm.executedLines.contains("ATSH7E0"))
     }
 
+    @Test fun `items the ECU is silent about do not hide the others`() {
+        val car = SyntheticObdCar.ssmOverCan()
+        val ecu = car.ecus.single()
+        val ids = ssm.items.filter { it.readable }.map { it.parameterId }.take(6)
+        val silent = HashSet<List<Byte>>()
+        val elm = VirtualElm327(ecus = listOf(VirtualElmEcu(0x7E8, other = { r -> if (r.toList() in silent) null else ecu.other(r) })))
+        open(ssm, elm).use { s ->
+            for (id in ids.take(2)) { val n = elm.busRequests.size; s.one(id); silent += elm.busRequests.drop(n).filter { it[0] == 0xA8.toByte() }.map { it.toList() } }
+            repeat(2) { s.read(ids) }
+            assertEquals(ids.drop(2), s.read(ids).filter { it.value != null }.map { it.parameterId })
+        }
+    }
+
     @Test fun `SSM over CAN needs an ECU that knows it, and a definition`() {
         assertTrue(ObdProduct.catalog(ObdProduct.SSM_OVER_CAN).items.isEmpty())
         val e = assertFailsWith<IOException> { open(ssm, VirtualElm327()) }
@@ -122,14 +135,15 @@ class NewProtocolsTest {
     }
 
     /** Answers from [memory]; may refuse, stay silent, or change the memory between requests. */
-    private class FakeUnit(val memory: (Int) -> Int, var most: Int = 40) : Obd2Transport {
+    private class FakeUnit(val memory: (Int) -> Int, var most: Int = 40, val bad: Int = -1, val nrc: Int = 0x31, val ignoresLong: Boolean = false) : Obd2Transport {
+        var pendingOnly = false
         val requests = ArrayList<List<Int>>()
         var silent = false
         private var answer: ByteArray? = null
         override fun send(request: ByteArray, functional: Boolean) {
             val a = request.drop(2).chunked(3).map { (x, y, z) -> ((x.toInt() and 255) shl 16) or ((y.toInt() and 255) shl 8) or (z.toInt() and 255) }
             requests += a
-            answer = if (silent) null else if (a.size > most) byteArrayOf(0x7F, 0xA8.toByte(), 0x13) else byteArrayOf(0xE8.toByte()) + a.map { memory(it).toByte() }
+            answer = if (silent || ignoresLong && a.size > most) null else if (pendingOnly) byteArrayOf(0x7F, 0xA8.toByte(), 0x78) else if (bad in a) byteArrayOf(0x7F, 0xA8.toByte(), nrc.toByte()) else if (a.size > most) byteArrayOf(0x7F, 0xA8.toByte(), 0x13) else byteArrayOf(0xE8.toByte()) + a.map { memory(it).toByte() }
         }
         override fun receive(timeoutMs: Int) = answer.also { answer = null }
     }
@@ -142,14 +156,57 @@ class NewProtocolsTest {
         val unit = FakeUnit({ a -> val v = if (++reads == 1) 0x0FFF else 0x1000; if (a == 0) v shr 8 else v and 255 })
         val r = SsmCanClient(unit, addressesPerRequest = 1).read(listOf(item(0, 2))).values.single()
         assertContentEquals(bytes(0x10, 0x00), assertIs<SsmCanResult.Ok<ByteArray>>(r).value)
-        assertEquals(6, unit.requests.size)
+        assertEquals(7, unit.requests.size)
         var n = 0
         assertIs<SsmCanResult.Bad>(SsmCanClient(FakeUnit({ n++ }), addressesPerRequest = 1).read(listOf(item(0, 2))).values.single())
         // A float: the two bytes with sign and exponent frame the rest, whichever end they are at.
         val little = SsmParameterAddress("f", listOf(0, 1, 2, 3), 4, { 0.0 }, io.github.zawa356.romlogger.core.vehicle.ssm.SsmModule.ENGINE, lowByte = 0)
         val float = FakeUnit({ it })
         assertContentEquals(bytes(0, 1, 2, 3), assertIs<SsmCanResult.Ok<ByteArray>>(SsmCanClient(float, addressesPerRequest = 1).read(listOf(little)).values.single()).value)
-        assertEquals(listOf(3, 2, 0, 1, 3, 2), float.requests.map { it.single() })
+        assertEquals(listOf(3, 2, 1, 0, 3, 2, 1), float.requests.map { it.single() })
+    }
+
+    @Test fun `a value that crossed a carry and came back is read again`() {
+        val seen = ArrayDeque(listOf(0x0CFF, 0x0D00, 0x0CFF, 0x0CFF, 0x0CFF))
+        val unit = FakeUnit({ a -> val v = seen.removeFirstOrNull() ?: 0x0CFF; if (a == 0) v shr 8 else v and 255 })
+        assertContentEquals(bytes(0x0C, 0xFF), assertIs<SsmCanResult.Ok<ByteArray>>(SsmCanClient(unit, addressesPerRequest = 1).read(listOf(item(0, 2))).values.single()).value)
+        assertEquals(8, unit.requests.size)
+    }
+
+    @Test fun `one refused address does not make all requests shorter, a busy unit is not asked in pieces`() {
+        val unit = FakeUnit({ it and 255 }, bad = 7)
+        val client = SsmCanClient(unit)
+        val r = client.read((0 until 40).map { item(it, 1) })
+        assertEquals(listOf("p7"), r.filterValues { it is SsmCanResult.Refused }.keys.map { it.parameterId })
+        assertEquals(39, r.values.count { it is SsmCanResult.Ok })
+        assertEquals(40, client.addressesPerRequest)
+        val busy = FakeUnit({ 0 }, bad = 7, nrc = 0x21)
+        SsmCanClient(busy).read((0 until 40).map { item(it, 1) })
+        assertEquals(1, busy.requests.size)
+    }
+
+    @Test fun `requests become shorter when the unit ignores long ones`() {
+        val unit = FakeUnit({ it and 255 }, most = 12, ignoresLong = true)
+        val client = SsmCanClient(unit, lateAnswerMs = 1)
+        val items = (0 until 40).map { item(it, 1) }
+        repeat(3) { client.read(items) }
+        assertEquals(10, client.addressesPerRequest)
+        assertTrue(client.read(items).values.all { it is SsmCanResult.Ok })
+        // From then on silence means that the unit is off.
+        unit.silent = true
+        client.read(items)
+        assertEquals(10, client.addressesPerRequest)
+    }
+
+    @Test fun `after an announced delay the next question waits longer`() {
+        val unit = FakeUnit({ 1 })
+        val client = SsmCanClient(unit, lateAnswerMs = 1, lateAnswerAfterPendingMs = 200)
+        unit.pendingOnly = true
+        assertIs<SsmCanResult.Silent>(client.read(listOf(item(0, 1))).values.single())
+        unit.pendingOnly = false
+        val from = System.nanoTime()
+        assertIs<SsmCanResult.Ok<ByteArray>>(client.read(listOf(item(1, 1))).values.single())
+        assertTrue(System.nanoTime() - from >= 150_000_000)
     }
 
     @Test fun `long requests are shortened when the unit refuses them, and silence is no value`() {
@@ -294,6 +351,31 @@ class NewProtocolsTest {
         assertNotNull(Elm327Allowlist.checkRequest(bytes(1, 0), Elm327Destination(Elm327Protocol.J1939, true, null)) { _, _ -> null })
         for (l in listOf("ATMPFEF11", "ATTPA", "ATJHF0", "ATCSM1")) { assertNotNull(Elm327Allowlist.checkAt(l)); assertNull(Elm327Allowlist.checkAt(l, listening = true)) }
         for (l in listOf("ATMA", "ATMPFECA1", "ATMPFEF1", "ATCSM0")) assertNotNull(Elm327Allowlist.checkAt(l, listening = true))
+    }
+
+    @Test fun `parameter groups nobody sends do not hide the others`() {
+        val elm = SyntheticObdCar.truck()
+        elm.broadcasts -= listOf(0xFEEF, 0xFEF2)
+        open(ObdProduct.catalog(ObdProduct.J1939), elm).use { s ->
+            val ids = listOf("ecu.j1939_oil_pressure", "ecu.j1939_fuel_rate", "ecu.j1939_boost")
+            assertTrue(s.read(ids).all { it.value == null })
+            assertEquals(listOf(null, null, 120.0), s.read(ids).map { it.value })
+            assertEquals(listOf(null, null, 120.0), s.read(ids).map { it.value })
+        }
+    }
+
+    @Test fun `one item comes from one unit`() {
+        val elm = SyntheticObdCar.truck()
+        var n = 0
+        // Three units send the speed: one without a value, one with another value.
+        elm.nextSender = { pgn, d -> if (pgn != 0xFEF1) 0 to d else when (n++ % 3) { 0 -> 0x21 to ByteArray(8) { -1 }; 1 -> 0x0B to d; else -> 0x31 to d.copyOf().also { it[2] = 0x10 } } }
+        open(ObdProduct.catalog(ObdProduct.J1939), elm).use { s -> repeat(5) { assertEquals(80.0, s.one("ecu.vehicle_speed").value) } }
+    }
+
+    @Test fun `an adapter without the proof that listening needs is refused at once`() {
+        val elm = SyntheticObdCar.truck(Elm327Quirks(unknownCommands = listOf("ATL")))
+        assertFailsWith<VehicleSafetyRefusedException> { open(ObdProduct.catalog(ObdProduct.J1939), elm) }
+        assertTrue("ATTPA" !in elm.executedLines)
     }
 
     @Test fun `an adapter that cannot promise silence is not used for J1939`() {

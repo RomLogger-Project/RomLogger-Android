@@ -89,7 +89,7 @@ class VirtualElmEcu @JvmOverloads constructor(
 class VirtualElm327 @JvmOverloads constructor(
     private val busProtocol: Elm327Protocol = Elm327Protocol.CAN_11BIT_500K,
     private val quirks: Elm327Quirks = Elm327Quirks(),
-    private val ecus: List<VirtualElmEcu> = listOf(VirtualElmEcu(defaultAddress(busProtocol))),
+    internal val ecus: List<VirtualElmEcu> = listOf(VirtualElmEcu(defaultAddress(busProtocol))),
 ) : ByteStreamLink {
 
     private class Out(val atNanos: Long, val bytes: ByteArray, val busy: Boolean) {
@@ -103,6 +103,9 @@ class VirtualElm327 @JvmOverloads constructor(
 
     /** J1939 broadcasts on the bus: parameter group to data. */
     @Volatile var broadcasts: Map<Int, ByteArray> = emptyMap()
+
+    /** Address of the unit that sends the next broadcast, and what it changes in the data. */
+    @Volatile var nextSender: (Int, ByteArray) -> Pair<Int, ByteArray> = { _, d -> 0 to d }
 
     /** Ids on which the adapter sent flow control frames. */
     val flowControlIds: MutableList<Int> = Collections.synchronizedList(mutableListOf())
@@ -276,7 +279,7 @@ class VirtualElm327 @JvmOverloads constructor(
             Regex("CEA[0-9A-F]{2}").matches(c) -> extension = c.drop(3).toInt(16)
             Regex("MP[0-9A-F]{4}1").matches(c) -> {
                 val pgn = c.substring(2, 6)
-                return broadcasts[pgn.toInt(16)]?.let { "18${pgn}00" + hex(it).replace(" ", "") }.orEmpty()
+                return broadcasts[pgn.toInt(16)]?.let { d -> nextSender(pgn.toInt(16), d) }?.let { (from, d) -> "18$pgn%02X".format(from) + hex(d).replace(" ", "") }.orEmpty()
             }
             c == "FCSM0" -> flowMode = 0
             // Id and data must have been defined before.
