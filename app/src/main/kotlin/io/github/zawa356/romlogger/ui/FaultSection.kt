@@ -36,6 +36,8 @@ import io.github.zawa356.romlogger.core.vehicle.faults.FaultEvent
 import io.github.zawa356.romlogger.core.vehicle.faults.FaultEventKind
 import io.github.zawa356.romlogger.core.vehicle.faults.FaultReadout
 import io.github.zawa356.romlogger.core.vehicle.faults.LatestFaults
+import io.github.zawa356.romlogger.core.vehicle.faults.ObdCodeText
+import io.github.zawa356.romlogger.core.vehicle.faults.ObdFaults
 import io.github.zawa356.romlogger.vehicle.FaultUi
 import io.github.zawa356.romlogger.vehicle.VehicleUi
 import java.text.SimpleDateFormat
@@ -52,14 +54,14 @@ fun FaultSection(ui: VehicleUi, logging: Boolean, callbacks: VehicleCallbacks) {
     val idle = !logging && !ui.busy && !faults.working
     val latest = faults.latest
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (!faults.inDefinition) {
-            Text(if (ui.definition == null) tr("定義XMLを読み込むと使えます") else tr("この定義XMLには故障コードがありません"), color = MeterColors.Caution)
+        if (!faults.readable) {
+            Text(if (ui.mode.obd) tr("この方式では故障コードを読めません") else if (ui.definition == null) tr("定義XMLを読み込むと使えます") else tr("この定義XMLには故障コードがありません"), color = MeterColors.Caution)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(onClick = callbacks.onReadFaults, enabled = idle && faults.inDefinition) { Text(tr("故障コードを読む")) }
+            Button(onClick = callbacks.onReadFaults, enabled = idle && faults.readable) { Text(tr("故障コードを読む")) }
             // Offered for what is on the screen; after a clear it has to be read again first.
-            val codes = latest?.takeIf { it.clearedSince == null }?.read?.readout?.all.orEmpty()
-            if (faults.riskyAllowed && faults.inDefinition) {
+            val codes = latest?.takeIf { it.clearedSince == null }?.read?.readout?.clearable.orEmpty()
+            if (faults.riskyAllowed && faults.readable) {
                 OutlinedButton(onClick = { confirming = codes }, enabled = idle && codes.isNotEmpty()) { Text(tr("消去…"), color = if (idle && codes.isNotEmpty()) MeterColors.Warn else MeterColors.Dim) }
             }
         }
@@ -67,14 +69,14 @@ fun FaultSection(ui: VehicleUi, logging: Boolean, callbacks: VehicleCallbacks) {
         else if (logging) Hint(tr("記録の開始時に自動で読みます。ボタンは記録を停止すると使えます。"))
         faults.message?.let { Text(it, color = MeterColors.Caution) }
         if (latest == null) {
-            if (faults.inDefinition && faults.message == null && !faults.working) Text(tr("まだ読んでいません"), color = MeterColors.GaugeText)
+            if (faults.readable && faults.message == null && !faults.working) Text(tr("まだ読んでいません"), color = MeterColors.GaugeText)
         } else {
             Latest(latest)
         }
         History(faults)
     }
     confirming?.let { codes ->
-        ClearDialog(codes, onDismiss = { confirming = null }, onClear = { confirming = null; callbacks.onClearFaults(codes) })
+        ClearDialog(codes, ui.mode.obd, onDismiss = { confirming = null }, onClear = { confirming = null; callbacks.onClearFaults(codes) })
     }
 }
 
@@ -88,12 +90,35 @@ private fun Latest(latest: LatestFaults) {
         Text(tr("以下は消去の前に読んだ内容です。"), color = MeterColors.GaugeText, fontSize = 15.sp)
     }
     latest.clearedBefore?.let {
-        val left = r.all.size
+        val left = r.clearable.size
         Text(if (left == 0) tr("消去後の読み取りで、コードはありませんでした。") else tr("消去後も{0}件のコードがあります。", left),
             color = if (left == 0) MeterColors.Ok else MeterColors.Caution)
     }
-    Codes(tr("現在の故障"), r.current, latest.new, MeterColors.Warn)
-    Codes(tr("過去の記録"), r.stored, latest.new, MeterColors.Caution)
+    val obd = r.obd
+    if (obd == null) {
+        Codes(tr("現在の故障"), r.current, latest.new, MeterColors.Warn)
+        Codes(tr("過去の記録"), r.stored, latest.new, MeterColors.Caution)
+    } else Obd(obd, r.stored, latest.new)
+}
+
+@Composable
+private fun Obd(obd: ObdFaults, confirmed: List<String>, new: Set<String>) {
+    obd.lamp?.let { on -> Text(if (on) tr("エンジン警告灯: 点灯") else tr("エンジン警告灯: 消灯"), color = if (on) MeterColors.Warn else MeterColors.Text) }
+    if (obd.incomplete) Text(tr("読み取れなかったコードがあります。"), color = MeterColors.Caution)
+    Codes(tr("確定した故障"), confirmed, new, MeterColors.Warn)
+    obd.freezeFrame?.takeIf { it.values.isNotEmpty() }?.let { f ->
+        Column(Modifier.fillMaxWidth().background(MeterColors.Panel, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Text(tr("{0} が記録されたとき", f.code), color = MeterColors.GaugeText, fontSize = 15.sp)
+            for (v in f.values) Row(Modifier.fillMaxWidth()) {
+                Text(itemName(v.name), color = MeterColors.Text, modifier = Modifier.weight(1f))
+                Text("%.1f".format(Locale.ROOT, v.value).removeSuffix(".0") + " " + v.unit, color = MeterColors.Text)
+            }
+        }
+    }
+    val pending = obd.pending
+    if (pending != null) Codes(tr("仮の故障（未確定）"), pending, new, MeterColors.Caution)
+    else { SectionTitle(tr("仮の故障（未確定）")); Text(tr("この車では読めませんでした"), color = MeterColors.GaugeText) }
+    obd.permanent?.takeIf { it.isNotEmpty() }?.let { Codes(tr("消去できない記録"), it, new, MeterColors.Caution) }
 }
 
 @Composable
@@ -104,7 +129,7 @@ private fun Codes(title: String, codes: List<String>, new: Set<String>, color: a
         Row(Modifier.fillMaxWidth().background(MeterColors.Panel, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(c.substringBefore(' '), color = color, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-            Text(c.substringAfter(' ', ""), color = MeterColors.Text, modifier = Modifier.weight(1f))
+            Text(c.substringAfter(' ', "").ifEmpty { ObdCodeText.area(c) }, color = MeterColors.Text, modifier = Modifier.weight(1f))
             if (c in new) Text(tr("新規"), color = MeterColors.Background, fontWeight = FontWeight.Bold, fontSize = 14.sp,
                 modifier = Modifier.background(MeterColors.Caution, RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 2.dp))
         }
@@ -134,13 +159,14 @@ private fun HistoryRow(e: FaultEvent) {
 
 private fun codesLine(r: FaultReadout): String {
     fun line(codes: List<String>) = codes.joinToString(", ") { it.substringBefore(' ') }.ifEmpty { tr("なし") }
-    return tr("現在: {0} / 過去: {1}", line(r.current), line(r.stored))
+    val obd = r.obd ?: return tr("現在: {0} / 過去: {1}", line(r.current), line(r.stored))
+    return tr("確定: {0} / 仮: {1}", line(r.stored), obd.pending?.let(::line) ?: tr("不明"))
 }
 
 /** Names every code that goes away; only a long press clears. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ClearDialog(codes: Set<String>, onDismiss: () -> Unit, onClear: () -> Unit) {
+private fun ClearDialog(codes: Set<String>, obd: Boolean, onDismiss: () -> Unit, onClear: () -> Unit) {
     var tapped by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -149,6 +175,7 @@ private fun ClearDialog(codes: Set<String>, onDismiss: () -> Unit, onClear: () -
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (c in codes.sorted()) Text(c, fontWeight = FontWeight.Bold)
                 Text(tr("・燃料補正などの学習値も消えます。しばらく走りの感じが変わることがあります。"))
+                if (obd) Text(tr("・排出ガス関係の自己診断の進み具合も消えます。"))
                 Text(tr("・故障は直りません。原因が残っていれば、また記録されます。"))
                 Text(tr("・停車してエンジンを止め、イグニッションはONのままにしてください。"))
                 if (tapped) Text(tr("実行するには長押ししてください"), color = MeterColors.Caution)

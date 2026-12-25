@@ -1,6 +1,7 @@
 package io.github.zawa356.romlogger.j2534.elm327
 
 import io.github.zawa356.romlogger.j2534.obd.Obd2ReadOnlyPolicy
+import io.github.zawa356.romlogger.j2534.obd.ObdFaultReads
 import io.github.zawa356.romlogger.j2534.obd.ObdOnUds
 import io.github.zawa356.romlogger.j2534.ssmcan.SsmCanReads
 
@@ -91,7 +92,8 @@ object Elm327Allowlist {
         if (destination.protocol == Elm327Protocol.J1939) return "nothing is sent on J1939"
         val sid = payload[0].toInt() and 0xFF
         // Subaru's own service numbers count as reads only in their exact form and at their own address.
-        if (sid !in READ_SERVICES && SsmCanReads.refusal(destination, payload) != null) return "service 0x%02X is not a read service".format(sid)
+        // So does the one form of 0x19 that reads trouble codes over UDS.
+        if (sid !in READ_SERVICES && SsmCanReads.refusal(destination, payload) != null && !ObdFaultReads.isUds(payload)) return "service 0x%02X is not a read service".format(sid)
         return policy.check(payload.copyOf(), destination)
     }
 

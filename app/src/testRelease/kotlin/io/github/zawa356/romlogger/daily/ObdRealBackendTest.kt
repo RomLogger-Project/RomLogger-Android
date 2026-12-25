@@ -20,7 +20,11 @@ import io.github.zawa356.romlogger.core.vehicle.SsmEcuSource
 import io.github.zawa356.romlogger.core.vehicle.SsmMissingReasons
 import io.github.zawa356.romlogger.core.vehicle.VehicleSafetyRefusedException
 import io.github.zawa356.romlogger.core.vehicle.daily.RunStartTrigger
+import io.github.zawa356.romlogger.core.vehicle.faults.FaultEventKind
 import io.github.zawa356.romlogger.j2534.elm327.VirtualElm327
+import io.github.zawa356.romlogger.j2534.elm327.VirtualElmEcu
+import io.github.zawa356.romlogger.j2534.obd.Obd2VehicleProfile
+import io.github.zawa356.romlogger.j2534.obd.VirtualObdFaults
 import io.github.zawa356.romlogger.j2534.product.ObdProduct
 import io.github.zawa356.romlogger.vehicle.VehicleSourceMode
 import io.github.zawa356.romlogger.vehicle.VehicleUi
@@ -33,6 +37,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
@@ -48,6 +53,7 @@ class ObdRealBackendTest {
 
     @Before fun clean() {
         app.getSharedPreferences("daily_vehicle", Context.MODE_PRIVATE).edit().clear().commit()
+        File(app.filesDir, "faults").deleteRecursively()
         graph.runStartTrigger = RunStartTrigger.MANUAL
         bluetooth.link = { VirtualElm327().also { elms += it } }
     }
@@ -78,15 +84,96 @@ class ObdRealBackendTest {
         until("values") { seen.size > 5 }
         assertEquals(listOf(1726.0, 60.0, 83.0), listOf(RPM, SPEED, COOLANT).map(::value))
         assertTrue(seen.all { it.provenance == Provenance.MEASURED } && seen.first { it.missing.isNotEmpty() }.missing.single { it.parameterId == IAM }.reason == SsmMissingReasons.NOT_DEFINED)
-        // Current data only.
-        assertTrue(elms.single().busRequests.all { it[0].toInt() == 0x01 })
+        // The trouble codes once at the start, then current data only; nothing clears.
+        elms.single().busRequests.map { it[0].toInt() }.let { sent ->
+            assertTrue(sent.all { it in setOf(0x01, 0x02, 0x03, 0x07, 0x0A) } && 0x03 in sent)
+            assertEquals("data last", 0x01, sent.last())
+        }
         v.untilUi("line") { it.linkLine == "読取中・OBD" && it.adapterOk }
         elms.single().loseLink()
         until("reopened") { elms.size == 2 && b.source.state.value.status == SourceStatus.RUNNING }
         val n = seen.size
         until("values again") { seen.drop(n).any { o -> o.values.any { it.parameterId == RPM } } }
+        assertTrue("not read again", elms[1].busRequests.all { it[0].toInt() == 0x01 })
         b.source.stop(); v.onRunEnded()
         assertEquals("停止中", v.ui.value.linkLine)
+    }
+
+    private fun carWithFaults(rpm: Int = 0) = VirtualObdFaults(listOf(0x0301), listOf(0x0171)).also { f ->
+        val still = Obd2VehicleProfile(mapOf(0x0C to byteArrayOf((rpm * 4 shr 8).toByte(), (rpm * 4).toByte()), 0x0D to byteArrayOf(0)), Obd2VehicleProfile.SYNTHETIC_VIN)
+        bluetooth.link = { VirtualElm327(ecus = listOf(VirtualElmEcu(0x7E8, still, faults = f))).also { elms += it } }
+    }
+
+    private fun DailyVehicleFeature.action(f: () -> Unit) { f(); untilUi("done") { !it.faults.working } }
+
+    @Test fun aRunShowsTheCodesOfTheCarAndGoesOn() {
+        carWithFaults(rpm = 800)
+        val v = ready()
+        val b = v.start(RPM)
+        until("values") { value(RPM) == 800.0 }
+        val e = v.ui.value.faults.history.single()
+        assertEquals(FaultEventKind.READ to false, e.kind to e.synthetic)
+        assertEquals(listOf("P0301") to listOf("P0171"), e.readout.stored to e.readout.obd!!.pending)
+        assertEquals(1, elms.size)
+        b.source.stop(); v.onRunEnded()
+    }
+
+    @Test fun theButtonsReadAndClearUnderTheSameConditionsAsOverKLine() {
+        val car = carWithFaults()
+        val v = ready()
+        v.untilUi("offered") { it.faults.readable }
+        v.action { v.readFaults() }
+        val shown = v.ui.value.faults.latest!!.read.readout.clearable
+        assertEquals(setOf("P0301", "P0171"), shown)
+        v.action { v.clearFaults(shown) }
+        assertEquals("消去しませんでした。「危険な操作を許可」がオフです", v.ui.value.faults.message)
+        v.setRiskyAllowed(true)
+        v.action { v.clearFaults(setOf("P0301")) }
+        assertEquals("消去しませんでした。コードが表示と違います。読み直してください", v.ui.value.faults.message)
+        assertEquals(0, car.clears)
+        v.action { v.clearFaults(shown) }
+        assertNull(v.ui.value.faults.message)
+        assertEquals(1, car.clears)
+        assertEquals(FaultEventKind.CLEAR_ACCEPTED, v.ui.value.faults.latest!!.clearedSince!!.kind)
+        v.action { v.readFaults() }
+        assertTrue(v.ui.value.faults.latest!!.read.readout.clearable.isEmpty())
+        // The codes of OBD-II are not shown as those of the K-line.
+        v.setSourceMode(VehicleSourceMode.OPENPORT)
+        v.untilUi("K-line") { it.faults.history.isEmpty() && it.faults.latest == null }
+    }
+
+    @Test fun aRunningEngineAndARefusalClearNothing() {
+        val car = carWithFaults(rpm = 800)
+        val v = ready()
+        v.setRiskyAllowed(true)
+        v.action { v.clearFaults(setOf("P0301", "P0171")) }
+        assertEquals("消去しませんでした。停車してエンジンを止め、イグニッションをONにしてください", v.ui.value.faults.message)
+        assertEquals(0, car.clears)
+        val refusing = carWithFaults().also { it.clearRefusal = 0x22 }
+        v.action { v.clearFaults(setOf("P0301", "P0171")) }
+        assertEquals("消去されませんでした。ECU が受け付けませんでした", v.ui.value.faults.message)
+        assertEquals(1, refusing.clears)
+        assertTrue(v.ui.value.faults.history.none { it.kind.isClear })
+    }
+
+    @Test fun theSyntheticCarCanBeClearedAndJ1939IsNotAsked() {
+        val v = ready()
+        v.setDebugMode(true)
+        v.untilUi("offered") { ui -> ui.obd.devices.any { it.key == ObdVehiclePath.SYNTHETIC_KEY } }
+        v.selectBluetoothDevice(ObdVehiclePath.SYNTHETIC_KEY)
+        v.untilUi("chosen") { it.obd.selectedKey == ObdVehiclePath.SYNTHETIC_KEY }
+        v.setRiskyAllowed(true)
+        v.action { v.readFaults() }
+        val read = v.ui.value.faults.latest!!.read
+        assertTrue(read.synthetic && read.readout.obd!!.freezeFrame!!.values.isNotEmpty())
+        v.action { v.clearFaults(read.readout.clearable) }
+        assertNull(v.ui.value.faults.message)
+        assertEquals(FaultEventKind.CLEAR_ACCEPTED, v.ui.value.faults.latest!!.clearedSince!!.kind)
+        v.setMakerSet(ObdProduct.J1939)
+        v.untilUi("not offered") { it.obd.makerSetId == ObdProduct.J1939 && !it.faults.readable }
+        v.action { v.readFaults() }
+        assertEquals("この方式では故障コードを読めません", v.ui.value.faults.message)
+        assertTrue(elms.isEmpty())
     }
 
     @Test fun syntheticCarIsReadAsSynthetic() {

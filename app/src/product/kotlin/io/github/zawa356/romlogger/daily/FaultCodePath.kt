@@ -15,13 +15,16 @@ import io.github.zawa356.romlogger.core.vehicle.faults.FaultCodeSession
 import io.github.zawa356.romlogger.core.vehicle.faults.FaultEvent
 import io.github.zawa356.romlogger.core.vehicle.faults.FaultEventKind
 import io.github.zawa356.romlogger.core.vehicle.faults.FaultHistory
+import io.github.zawa356.romlogger.core.vehicle.faults.FaultLink
 import io.github.zawa356.romlogger.core.vehicle.faults.FaultProblem
 import io.github.zawa356.romlogger.core.vehicle.faults.FaultReadResult
 import io.github.zawa356.romlogger.core.vehicle.faults.FaultReadout
+import io.github.zawa356.romlogger.core.vehicle.faults.clearFaults
 import io.github.zawa356.romlogger.core.vehicle.openport.UsbBulkIo
 import io.github.zawa356.romlogger.core.vehicle.product.ProductCatalog
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmInitResponse
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmOutcome
+import io.github.zawa356.romlogger.j2534.product.ObdSession
 import io.github.zawa356.romlogger.vehicle.FaultUi
 import io.github.zawa356.romlogger.vehicle.VehicleSourceMode
 import io.github.zawa356.romlogger.vehicle.VehicleUi
@@ -37,10 +40,12 @@ internal interface FaultCodeHost {
     fun usbOpener(): (() -> UsbBulkIo)?
     /** Notes the ECU as connected and returns its salted hash. */
     fun ecuKey(init: SsmInitResponse): String
+    /** The OBD modes. */
+    val obd: ObdVehiclePath
 }
 
 /**
- * Trouble codes over the K-line: read when a recording starts and from the button, cleared only from the
+ * Trouble codes over the K-line and, by [ObdVehiclePath], over OBD-II: read when a recording starts and from the button, cleared only from the
  * button. The button actions open a link of their own under the rules of a manual run (acknowledgement, one
  * link at a time, firmware, pin 16) and hold off a recording and a change of vehicle meanwhile. The history and
  * the permission to clear belong to the vehicle in use.
@@ -56,7 +61,7 @@ internal class FaultCodePath(
 ) {
     @Volatile private var history = openHistory()
     private val riskyAllowed: Boolean get() = prefs().getBoolean(KEY_RISKY, false)
-    private val synthetic: Boolean get() = ui.value.mode == VehicleSourceMode.SYNTHETIC_SSM
+    private val synthetic: Boolean get() = ui.value.mode.let { it == VehicleSourceMode.SYNTHETIC_SSM || it.obd && host.obd.syntheticSelected }
 
     fun setRiskyAllowed(allowed: Boolean) {
         prefs().edit().putBoolean(KEY_RISKY, allowed).apply()
@@ -72,10 +77,12 @@ internal class FaultCodePath(
 
     @Synchronized
     fun refresh(catalog: ProductCatalog?) {
-        // Synthetic and measured codes are never shown together.
-        val events = history.all().filter { it.synthetic == synthetic }
+        // Synthetic and measured codes are never shown together, nor are Subaru's own and those of OBD-II.
+        val synthetic = synthetic
+        val obd = ui.value.mode.obd
+        val events = history.all().filter { it.synthetic == synthetic && (it.readout.obd != null) == obd }
         update {
-            it.copy(inDefinition = catalog?.let { c -> FaultCodeReader.of(c.definition) } != null, latest = FaultHistory.latest(events),
+            it.copy(readable = if (obd) host.obd.faultsReadable else catalog?.let { c -> FaultCodeReader.of(c.definition) } != null, latest = FaultHistory.latest(events),
                 history = events.asReversed(), riskyAllowed = riskyAllowed)
         }
     }
@@ -97,20 +104,35 @@ internal class FaultCodePath(
         }
     }
 
-    fun read() = withLink { session, catalog, ecu, _ ->
+    /** The same for a recording over OBD-II. */
+    fun atObdRunStart(synthetic: Boolean): (ObdSession) -> Unit {
+        val history = history
+        return { session ->
+            val r = try { session.faults?.read() } catch (_: Exception) { FaultReadResult.Failed(FaultProblem.ECU_NO_ANSWER) }
+            if (r != null) {
+                // A link that ended meanwhile has not told everything.
+                val readout = (r as? FaultReadResult.Read)?.readout?.takeIf { session.alive }
+                if (readout != null) history.add(event(FaultEventKind.READ, OBD_KEY, synthetic, readout))
+                update { it.copy(message = if (readout == null) text(FaultProblem.ECU_NO_ANSWER) else null) }
+                refresh(null)
+            }
+        }
+    }
+
+    fun read() = withLink { session, ecu, synthetic, _ ->
         when (val r = session.read()) {
             is FaultReadResult.Failed -> text(r.problem)
             is FaultReadResult.Read -> {
-                val saved = history.add(event(FaultEventKind.READ, ecu, catalog.summary.synthetic, r.readout))
+                val saved = history.add(event(FaultEventKind.READ, ecu, synthetic, r.readout))
                 if (saved) null else tr("読み取りましたが、端末に保存できませんでした")
             }
         }
     }
 
-    fun clear(confirmed: Set<String>) = withLink { session, catalog, ecu, linkValid ->
+    fun clear(confirmed: Set<String>) = withLink { session, ecu, synthetic, linkValid ->
         var saved = false
-        val result = session.clear(confirmed, allowed = { riskyAllowed && linkValid() }, save = { before ->
-            history.add(event(FaultEventKind.CLEAR_UNKNOWN, ecu, catalog.summary.synthetic, before)).also { saved = it }
+        val result = session.clearFaults(confirmed, allowed = { riskyAllowed && linkValid() }, save = { before ->
+            history.add(event(FaultEventKind.CLEAR_UNKNOWN, ecu, synthetic, before)).also { saved = it }
         })
         when (result) {
             FaultClearResult.Accepted -> { history.finishClear(FaultEventKind.CLEAR_ACCEPTED); null }
@@ -121,7 +143,7 @@ internal class FaultCodePath(
 
     /** [action] returns what to tell the owner, or null. The other vehicle actions wait (`busy`) meanwhile. */
     @Synchronized
-    private fun withLink(action: (FaultCodeSession, ProductCatalog, String, () -> Boolean) -> String?) {
+    private fun withLink(action: LinkAction) {
         if (ui.value.busy) return
         if (!sequencer.tryBeginMaintenance()) { message(tr("記録を停止してから操作してください")); return }
         ui.update { it.copy(busy = true, faults = it.faults.copy(working = true, message = null)) }
@@ -135,7 +157,9 @@ internal class FaultCodePath(
         }
     }
 
-    private fun run(action: (FaultCodeSession, ProductCatalog, String, () -> Boolean) -> String?): String? {
+    private fun run(action: LinkAction): String? {
+        val synthetic = synthetic
+        if (ui.value.mode.obd) return host.obd.withFaults { link, valid -> action(link, OBD_KEY, synthetic, valid) }
         val catalog = host.catalog() ?: return tr("定義ファイルが読み込まれていません")
         val codes = FaultCodeReader.of(catalog.definition) ?: return tr("この定義XMLには故障コードがありません")
         if (catalog.summary.synthetic != synthetic) {
@@ -154,11 +178,10 @@ internal class FaultCodePath(
         }
     }
 
-    private fun onLink(transport: VehicleTransport, catalog: ProductCatalog, codes: FaultCodeReader, valid: () -> Boolean,
-        action: (FaultCodeSession, ProductCatalog, String, () -> Boolean) -> String?): String? = transport.use {
+    private fun onLink(transport: VehicleTransport, catalog: ProductCatalog, codes: FaultCodeReader, valid: () -> Boolean, action: LinkAction): String? = transport.use {
         val session = FaultCodeSession(it, catalog, codes, SystemClock)
         val init = session.connect() ?: return text(FaultProblem.ECU_NO_ANSWER)
-        action(session, catalog, host.ecuKey(init), valid)
+        action(session, host.ecuKey(init), catalog.summary.synthetic, valid)
     }
 
     private fun event(kind: FaultEventKind, ecu: String, synthetic: Boolean, readout: FaultReadout) =
@@ -167,17 +190,26 @@ internal class FaultCodePath(
     private fun update(change: (FaultUi) -> FaultUi) = ui.update { it.copy(faults = change(it.faults)) }
     private fun message(m: String) = update { it.copy(message = m) }
 
-    private fun text(p: FaultProblem): String = when (p) {
-        FaultProblem.ECU_NO_ANSWER -> tr("読み取れませんでした。イグニッションがONか確認してください")
-        FaultProblem.NOT_ALLOWED -> tr("消去しませんでした。「危険な操作を許可」がオフです")
-        FaultProblem.CODES_CHANGED -> tr("消去しませんでした。コードが表示と違います。読み直してください")
-        FaultProblem.MOTION_UNKNOWN -> tr("消去しませんでした。回転数と車速を確認できません")
-        FaultProblem.NOT_AT_REST -> tr("消去しませんでした。停車してエンジンを止め、イグニッションをONにしてください")
-        FaultProblem.NOT_SAVED -> tr("消去しませんでした。今のコードを端末に保存できません")
-        FaultProblem.LINK_REFUSED -> tr("消去しませんでした。アダプターとの接続が切れました")
-    }
+    companion object {
+        private const val KEY_RISKY = "risky_operations"
 
-    private companion object {
-        const val KEY_RISKY = "risky_operations"
+        /** The car tells no name of its ECU that could stay on the device; the history belongs to one vehicle anyway. */
+        private const val OBD_KEY = "obd"
+
+        fun text(p: FaultProblem): String = when (p) {
+            FaultProblem.ECU_NO_ANSWER -> tr("読み取れませんでした。イグニッションがONか確認してください")
+            FaultProblem.NOT_ALLOWED -> tr("消去しませんでした。「危険な操作を許可」がオフです")
+            FaultProblem.CODES_CHANGED -> tr("消去しませんでした。コードが表示と違います。読み直してください")
+            FaultProblem.MOTION_UNKNOWN -> tr("消去しませんでした。回転数と車速を確認できません")
+            FaultProblem.NOT_AT_REST -> tr("消去しませんでした。停車してエンジンを止め、イグニッションをONにしてください")
+            FaultProblem.NOT_SAVED -> tr("消去しませんでした。今のコードを端末に保存できません")
+            FaultProblem.LINK_REFUSED -> tr("消去しませんでした。アダプターとの接続が切れました")
+            FaultProblem.ECU_REFUSED -> tr("消去されませんでした。ECU が受け付けませんでした")
+            FaultProblem.INCOMPLETE -> tr("消去しませんでした。読み取れなかったコードがあります")
+            FaultProblem.NOT_SUPPORTED -> tr("消去しませんでした。この車とアダプターでは消去に対応していません")
+        }
     }
 }
+
+/** On an open link: how it reads and clears, the key of the ECU for the history, synthetic or not, whether the link may still be used. */
+private typealias LinkAction = (FaultLink, String, Boolean, () -> Boolean) -> String?

@@ -10,6 +10,7 @@ import io.github.zawa356.romlogger.j2534.elm327.VirtualElmEcu
 import io.github.zawa356.romlogger.j2534.maker.ManufacturerDefinition
 import io.github.zawa356.romlogger.j2534.maker.ManufacturerEcu
 import io.github.zawa356.romlogger.j2534.obd.Obd2VehicleProfile
+import io.github.zawa356.romlogger.j2534.obd.VirtualObdFaults
 import io.github.zawa356.romlogger.j2534.ssmcan.SsmCanReads
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -18,21 +19,25 @@ import kotlin.math.sin
 internal object SyntheticObdCar {
     private const val PERIOD_S = 20.0
 
-    fun link(maker: ManufacturerDefinition?, quirks: Elm327Quirks = Elm327Quirks()): VirtualElm327 {
+    /** A misfire that was confirmed and a mixture code that was seen once. */
+    fun faults() = VirtualObdFaults(listOf(0x0301), listOf(0x0171), emptyList(), mapOf(
+        0x04 to byteArrayOf(140.toByte()), 0x05 to byteArrayOf(125), 0x0C to byteArrayOf(0x2E, 0xE0.toByte()), 0x0D to byteArrayOf(62), 0x0F to byteArrayOf(70)))
+
+    fun link(maker: ManufacturerDefinition?, quirks: Elm327Quirks = Elm327Quirks(), faults: VirtualObdFaults? = null, atRest: Boolean = false): VirtualElm327 {
         val extended = maker != null && maker.ecus.all { it.extended }
         val protocol = if (extended) Elm327Protocol.CAN_29BIT_500K else Elm327Protocol.CAN_11BIT_500K
         val engine = VirtualElm327.defaultAddress(protocol)
         val units = maker?.ecus.orEmpty().filter { it.extended == extended }
         val engineRecords = units.firstOrNull { it.responseId == engine && it.target == null }?.let { records(maker!!, it) }.orEmpty()
         val others = units.filter { it.responseId != engine }.map { VirtualElmEcu(it.responseId, null, it.requestId, records(maker!!, it), it.target) }
-        return VirtualElm327(protocol, quirks, listOf(VirtualElmEcu(engine, Obd2VehicleProfile(Moving(), Obd2VehicleProfile.SYNTHETIC_VIN), records = engineRecords)) + others)
+        return VirtualElm327(protocol, quirks, listOf(VirtualElmEcu(engine, Obd2VehicleProfile(if (atRest) STILL else Moving(), Obd2VehicleProfile.SYNTHETIC_VIN), records = engineRecords, faults = faults)) + others)
     }
 
     /** The core's made-up SSM ECU behind the CAN form of its requests. */
-    fun ssmOverCan(): VirtualElm327 {
+    fun ssmOverCan(faults: VirtualObdFaults? = null, atRest: Boolean = false): VirtualElm327 {
         val ecu = SyntheticSsmEcu(SystemClock, echo = false)
         val buffer = ByteArray(512)
-        return VirtualElm327(ecus = listOf(VirtualElmEcu(0x7E8, other = { request ->
+        return VirtualElm327(ecus = listOf(VirtualElmEcu(0x7E8, if (atRest) Obd2VehicleProfile(STILL, Obd2VehicleProfile.SYNTHETIC_VIN) else Obd2VehicleProfile.synthetic(), faults = faults, other = { request ->
             if (SsmCanReads.refusal(0x7E0, request) != null) null else {
                 val body = if (request.size == 1) byteArrayOf(SsmProtocol.CMD_INIT.toByte()) else request
                 val frame = byteArrayOf(SsmProtocol.HEADER.toByte(), SsmProtocol.ADDR_ECU.toByte(), SsmProtocol.ADDR_TESTER.toByte(), body.size.toByte()) + body

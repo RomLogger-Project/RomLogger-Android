@@ -15,7 +15,7 @@ enum class FaultEventKind {
     val isClear: Boolean get() = this != READ
 }
 
-/** [ecu]: salted hash of the ECU's identity, never the identity itself. For a clear, [readout] is what was there before it. */
+/** [ecu]: salted hash of the ECU's identity, never the identity itself; the same text for every OBD-II reading. For a clear, [readout] is what was there before it. */
 @Serializable
 data class FaultEvent(val atMs: Long, val kind: FaultEventKind, val ecu: String, val synthetic: Boolean, val readout: FaultReadout)
 

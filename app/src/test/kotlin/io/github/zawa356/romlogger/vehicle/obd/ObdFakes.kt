@@ -101,7 +101,7 @@ class FakeObdBackend(private val session: () -> FakeObdSession = { FakeObdSessio
         factory { this.authorization = authorization; openLink() }
     override fun openPortCan(catalog: ObdCatalog, authorization: VehicleOpenAuthorization, clock: Clock, openUsb: () -> UsbBulkIo) =
         factory { this.authorization = authorization; opens++; openFailure()?.let { throw it }; openUsb() }
-    override fun synthetic(catalog: ObdCatalog) = factory {}
+    override fun synthetic(catalog: ObdCatalog, atRest: Boolean) = factory {}
     override fun definitionSources() = "# 定義の出典\n\n- test"
     override fun identifyElm327(link: ByteStreamLink) = "ELM327 v2.2\r"
 }

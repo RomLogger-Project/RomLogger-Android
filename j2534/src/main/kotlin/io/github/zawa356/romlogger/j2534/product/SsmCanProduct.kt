@@ -5,6 +5,7 @@ import io.github.zawa356.romlogger.core.definitions.UnverifiedMark
 import io.github.zawa356.romlogger.core.util.Clock
 import io.github.zawa356.romlogger.core.vehicle.SsmMissingReasons
 import io.github.zawa356.romlogger.core.vehicle.SsmParameterAddress
+import io.github.zawa356.romlogger.core.vehicle.faults.FaultLink
 import io.github.zawa356.romlogger.core.vehicle.openport.UsbBulkIo
 import io.github.zawa356.romlogger.core.vehicle.openport.VehicleOpenAuthorization
 import io.github.zawa356.romlogger.core.vehicle.product.CatalogItemKind
@@ -17,10 +18,14 @@ import io.github.zawa356.romlogger.j2534.elm327.Elm327Address
 import io.github.zawa356.romlogger.j2534.elm327.Elm327Config
 import io.github.zawa356.romlogger.j2534.elm327.Elm327Framing
 import io.github.zawa356.romlogger.j2534.elm327.Elm327Obd2Transport
+import io.github.zawa356.romlogger.j2534.elm327.Elm327Policies
 import io.github.zawa356.romlogger.j2534.elm327.Elm327Session
+import io.github.zawa356.romlogger.j2534.maker.ReadOnlyPolicyUnion
 import io.github.zawa356.romlogger.j2534.measure.DefinitionConfidence
 import io.github.zawa356.romlogger.j2534.obd.BackendChannelObd2Transport
 import io.github.zawa356.romlogger.j2534.obd.Obd2CanIds
+import io.github.zawa356.romlogger.j2534.obd.ObdFaultReadPolicy
+import io.github.zawa356.romlogger.j2534.obd.ObdFaultReads
 import io.github.zawa356.romlogger.j2534.ssmcan.SSM_CAN_ELM_POLICY
 import io.github.zawa356.romlogger.j2534.ssmcan.SsmCanClient
 import io.github.zawa356.romlogger.j2534.ssmcan.SsmCanReadOnlyPolicy
@@ -55,13 +60,17 @@ internal class SsmCanCatalog(private val definition: ProductCatalog?) : ObdCatal
     }
 }
 
-/** SSM over CAN through either adapter. Read only: every request passes [io.github.zawa356.romlogger.j2534.ssmcan.SsmCanReads]. */
+/**
+ * SSM over CAN through either adapter. Values: every request passes [io.github.zawa356.romlogger.j2534.ssmcan.SsmCanReads].
+ * [faults]: these cars take part in OBD-II on the same bus, so their trouble codes are read and cleared the standard way.
+ */
 internal class SsmCanObdSession private constructor(
     private val catalog: SsmCanCatalog,
     private val authorization: VehicleOpenAuthorization,
     override val info: String,
     private val clients: Map<SsmModule, SsmCanClient>,
     private val identity: SsmInitResponse,
+    override val faults: FaultLink,
     private val linkEnd: () -> String?,
     private val release: () -> Unit,
 ) : ObdSession {
@@ -193,14 +202,14 @@ internal class SsmCanObdSession private constructor(
             authorization.require()
             val link = RevocableLink(openAdapter(openLink), authorization)
             try {
-                val session = Elm327Session(link, config.derived(listen = false), SSM_CAN_ELM_POLICY)
+                val session = Elm327Session(link, config.derived(listen = false), Elm327Policies.anyOf(SSM_CAN_ELM_POLICY, ObdFaultReads.ELM_POLICY))
                 val facts = session.start()
                 if (facts.protocol.framing != Elm327Framing.CAN_11BIT) throw IOException("$NO_SSM (${facts.protocol.name})")
                 // The adapter does not segment requests: one address each.
                 fun client(responseId: Int) =
                     SsmCanClient(Elm327Obd2Transport(session, target = Elm327Address.obd(responseId, functional = false, extended = false)), addressesPerRequest = 1)
                 return identify(client(0x7E8), if (catalog.hasTransmission) client(0x7E9) else null) { clients, identity ->
-                    SsmCanObdSession(catalog, authorization, "${displayText(facts.identity)} / SSM over CAN", clients, identity,
+                    SsmCanObdSession(catalog, authorization, "${displayText(facts.identity)} / SSM over CAN", clients, identity, ObdFaultLink(Elm327FaultBus(session)),
                         { if (session.ready) null else "adapter: ${session.endError?.name ?: "closed"}" }, session::close)
                 }
             } catch (e: Exception) {
@@ -210,14 +219,14 @@ internal class SsmCanObdSession private constructor(
         }
 
         fun openOpenPort(catalog: SsmCanCatalog, authorization: VehicleOpenAuthorization, clock: Clock, openUsb: () -> UsbBulkIo): SsmCanObdSession {
-            val policy = SsmCanReadOnlyPolicy()
+            val policy = ReadOnlyPolicyUnion(listOf(SsmCanReadOnlyPolicy(), ObdFaultReadPolicy()))
             return openOpenPortCan(authorization, clock, openUsb, policy, emptySet()) { wire, backend, channel ->
                 fun client(ids: Obd2CanIds) = SsmCanClient(FreshTransport(channel, BackendChannelObd2Transport(channel, ids, policy, writeTimeoutMs = WRITE_MS)), responseTimeoutMs = RESPONSE_MS)
-                val tcuIds = Obd2CanIds(physicalRequest = 0x7E1, response = 0x7E9)
-                val tcu = catalog.hasTransmission && BackendChannelObd2Transport.installFilter(channel, 2, tcuIds) == J2534Status.STATUS_NOERROR
-                identify(client(Obd2CanIds()), if (tcu) client(tcuIds) else null) { clients, identity ->
+                val tcuFilter by lazy(LazyThreadSafetyMode.NONE) { BackendChannelObd2Transport.installFilter(channel, 2, TRANSMISSION_IDS) == J2534Status.STATUS_NOERROR }
+                val tcu = catalog.hasTransmission && tcuFilter
+                identify(client(Obd2CanIds()), if (tcu) client(TRANSMISSION_IDS) else null) { clients, identity ->
                     SsmCanObdSession(catalog, authorization, "OpenPort 2.0 (${displayText(backend.firmwareVersion())}) / SSM over CAN", clients, identity,
-                        { openPortEnd(wire) }, backend::close)
+                        openPortFaults(wire, channel, policy, uds = false, RESPONSE_MS) { tcuFilter }, { openPortEnd(wire) }, backend::close)
                 }
             }
         }

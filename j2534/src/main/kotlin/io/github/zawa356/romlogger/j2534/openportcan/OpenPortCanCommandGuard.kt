@@ -1,5 +1,7 @@
 package io.github.zawa356.romlogger.j2534.openportcan
 
+import io.github.zawa356.romlogger.core.vehicle.faults.FaultClearPermit
+import io.github.zawa356.romlogger.core.vehicle.faults.ObdClearRequest
 import io.github.zawa356.romlogger.core.vehicle.openport.UsbBulkIo
 import io.github.zawa356.romlogger.j2534.api.J2534Config
 import io.github.zawa356.romlogger.j2534.api.J2534Filter
@@ -62,7 +64,7 @@ enum class OpenPortCanDialect(
  *
  * `att` is refused outright unless [allowTransmit]. When allowed, the payload must pass
  * [policy] **and** a fixed floor that no policy can lift ([FORBIDDEN_SERVICES]; on raw CAN also
- * no multi-frame request).
+ * no multi-frame request). The one exception is service 0x04 with a permit ([allowClear]).
  */
 class OpenPortCanCommandGuard @JvmOverloads constructor(
     private val dialect: OpenPortCanDialect = OpenPortCanDialect.NUMBERED,
@@ -130,6 +132,7 @@ class OpenPortCanCommandGuard @JvmOverloads constructor(
     private fun transmitRefusal(channel: Int, txFlags: Int, data: ByteArray): String? {
         if (!allowTransmit) return "transmit is disabled on this wire"
         if (data.size <= ID_BYTES || data.size > MAX_ISO_DATA) return "message length"
+        if (channel == J2534Protocol.ISO15765 && txFlags == J2534TxFlags.ISO15765_FRAME_PAD && clearTarget(data) in clearTo) return null
         if (channel == J2534Protocol.CAN) {
             if (txFlags and J2534TxFlags.ISO15765_FRAME_PAD != 0) return "padding flag on raw CAN"
             if (data.size > ID_BYTES + 8) return "message length"
@@ -163,6 +166,25 @@ class OpenPortCanCommandGuard @JvmOverloads constructor(
         if (!Obd2ReadOnlyPolicy.isPhysical(fc, ext)) return false
         return pattern == if (ext) 0x18DAF100 or ((fc ushr 8) and 0xFF) else fc + 8
     }
+
+    /** Request ids that may get service 0x04 once each; filled only by [OpenPortUsbCanWire.clearFaults]. */
+    private val clearTo = HashSet<Int>()
+
+    internal fun allowClear(permit: FaultClearPermit, requestIds: List<Int>) {
+        require(requestIds.all { Obd2ReadOnlyPolicy.isPhysical(it, false) }) { "not the request id of one OBD-II unit" }
+        permit.use()
+        clearTo += requestIds
+    }
+
+    internal fun endClear() = clearTo.clear()
+
+    /** [write] is about to go out. */
+    internal fun onSending(write: ByteArray) {
+        if (clearTo.isNotEmpty() && write.size > ID_BYTES + 1) clearTo -= clearTarget(write.copyOfRange(write.size - ID_BYTES - 1, write.size))
+    }
+
+    private fun clearTarget(data: ByteArray): Int =
+        if (data.size == ID_BYTES + 1 && data[ID_BYTES].toInt() == ObdClearRequest.SERVICE) id(data, 0) else -1
 
     private fun id(b: ByteArray, at: Int): Int = (0 until ID_BYTES).fold(0) { acc, i -> (acc shl 8) or (b[at + i].toInt() and 0xFF) }
 
@@ -219,7 +241,7 @@ class OpenPortCanGuardIo(private val inner: UsbBulkIo, private val guard: OpenPo
 
     override fun bulkOut(bytes: ByteArray, timeoutMs: Int): Int = when (val v = guard.check(bytes)) {
         is OpenPortCanCommandGuard.Verdict.Refused -> { refusedWrites++; -1 }
-        is OpenPortCanCommandGuard.Verdict.Allowed -> { sent.merge(v.verb, 1, Int::plus); inner.bulkOut(bytes, timeoutMs) }
+        is OpenPortCanCommandGuard.Verdict.Allowed -> { sent.merge(v.verb, 1, Int::plus); guard.onSending(bytes); inner.bulkOut(bytes, timeoutMs) }
     }
 
     override fun bulkIn(buffer: ByteArray, timeoutMs: Int): Int = inner.bulkIn(buffer, timeoutMs)
