@@ -112,7 +112,7 @@
 | D1（S2-D1） | 従来どおり、逆解析由来の公開資料も事実の参考に使う（コードは写さない。実機観測で確定する） |
 | D2 | `experiments/j2534-compat` と `experiments/j2534-harness` は MIT（ルートの `LICENSE`） |
 | D3 | `experiments/j2534-romraider-interop` はそのディレクトリだけ GPL-2.0-or-later で公開を続ける |
-| D4 | ライセンスは MIT。独立リポジトリにするかは確認中 |
+| D4 | ライセンスは MIT。独立リポジトリにするかは、実機での読み取りを確認した後に改めて決める（それまでは実験ブランチのまま） |
 | D5 | アプリ全体を MIT（main 向け PR #94） |
 
 | ID | 事項 | 選択肢と推奨 |
