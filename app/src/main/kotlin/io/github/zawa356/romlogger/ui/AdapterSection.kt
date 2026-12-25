@@ -25,22 +25,23 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.zawa356.romlogger.core.i18n.tr
 import io.github.zawa356.romlogger.j2534.product.MakerSet
 import io.github.zawa356.romlogger.vehicle.BluetoothLinkChoice
 import io.github.zawa356.romlogger.vehicle.VehicleSourceMode
 import io.github.zawa356.romlogger.vehicle.VehicleUi
 
-private val ADAPTERS = listOf(
-    VehicleSourceMode.OPENPORT to "OpenPort（K-Line）",
-    VehicleSourceMode.ELM327_BLUETOOTH to "Bluetooth（ELM327）",
-    VehicleSourceMode.OPENPORT_CAN to "OpenPort（CAN）",
+private val ADAPTERS get() = listOf(
+    VehicleSourceMode.OPENPORT to tr("OpenPort（K-Line）"),
+    VehicleSourceMode.ELM327_BLUETOOTH to tr("Bluetooth（ELM327）"),
+    VehicleSourceMode.OPENPORT_CAN to tr("OpenPort（CAN）"),
 )
 
-private val LINKS = listOf(BluetoothLinkChoice.AUTO to "自動", BluetoothLinkChoice.CLASSIC to "Classic", BluetoothLinkChoice.BLE to "BLE")
+private val LINKS get() = listOf(BluetoothLinkChoice.AUTO to tr("自動"), BluetoothLinkChoice.CLASSIC to "Classic", BluetoothLinkChoice.BLE to "BLE")
 
-internal fun makerSetText(s: MakerSet): String = "${s.make} ${s.scope}（${s.published + s.predicted}項目${if (s.predicted > 0) "、うち推定${s.predicted}" else ""}）"
+internal fun makerSetText(s: MakerSet): String = tr("{0} {1}（{2}項目{3}）", s.make, s.scope, s.published + s.predicted, if (s.predicted > 0) tr("、うち推定{0}", s.predicted) else "")
 
-private const val NO_MAKER_SET = "使わない"
+private val NO_MAKER_SET: String get() = tr("使わない")
 
 /** rc.7: which adapter reads the car, and what the OBD ones need. The check button and its result belong to every adapter. */
 @Composable
@@ -48,36 +49,36 @@ fun AdapterSection(ui: VehicleUi, logging: Boolean, callbacks: VehicleCallbacks,
     val idle = !logging && !ui.busy
     val obd = ui.obd
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SectionTitle("アダプター")
+        SectionTitle(tr("アダプター"))
         for ((mode, label) in ADAPTERS) Choice(label, ui.mode == mode, idle) { callbacks.onSetSourceMode(mode) }
-        Hint("OpenPort（CAN）は、CAN通信の車だけで使ってください。")
+        Hint(tr("OpenPort（CAN）は、CAN通信の車だけで使ってください。"))
 
         if (ui.mode == VehicleSourceMode.ELM327_BLUETOOTH) {
-            SectionTitle("使うアダプター")
+            SectionTitle(tr("使うアダプター"))
             when {
                 obd.permissionMissing -> {
-                    Note("Bluetooth の許可が必要です", problem = true)
-                    Action("許可する", idle, callbacks.onRequestBluetoothPermission)
+                    Note(tr("Bluetooth の許可が必要です"), problem = true)
+                    Action(tr("許可する"), idle, callbacks.onRequestBluetoothPermission)
                 }
-                obd.bluetoothOff -> Note("端末の Bluetooth をオンにしてください", problem = true)
+                obd.bluetoothOff -> Note(tr("端末の Bluetooth をオンにしてください"), problem = true)
             }
             for (d in obd.devices) {
-                Choice(d.name + if (d.paired) "（ペアリング済み）" else "", obd.selectedKey == d.key, idle) { callbacks.onSelectBluetoothDevice(d.key) }
+                Choice(d.name + if (d.paired) tr("（ペアリング済み）") else "", obd.selectedKey == d.key, idle) { callbacks.onSelectBluetoothDevice(d.key) }
             }
             if (!obd.permissionMissing && !obd.bluetoothOff) {
-                Action(if (obd.scanning) "検索中…" else "ほかのアダプターを探す", idle, callbacks.onScanBluetooth)
+                Action(if (obd.scanning) tr("検索中…") else tr("ほかのアダプターを探す"), idle, callbacks.onScanBluetooth)
             }
-            SectionTitle("つなぎ方")
+            SectionTitle(tr("つなぎ方"))
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 for ((link, label) in LINKS) Choice(label, obd.link == link, idle, Modifier) { callbacks.onSetBluetoothLink(link) }
             }
         }
 
-        Action("アダプターを確認", idle, callbacks.onCheckAdapter)
+        Action(tr("アダプターを確認"), idle, callbacks.onCheckAdapter)
         Text(ui.adapterLine, color = if (ui.adapterOk) MeterColors.Ok else MeterColors.Caution, fontSize = 16.sp)
 
         if (ui.mode.obd) {
-            SectionTitle("メーカー別の項目")
+            SectionTitle(tr("メーカー別の項目"))
             val chosen = obd.makerSets.firstOrNull { it.id == obd.makerSetId }
             // About 40 entries: listed only on request.
             var choosing by remember { mutableStateOf(false) }
@@ -87,11 +88,11 @@ fun AdapterSection(ui: VehicleUi, logging: Boolean, callbacks: VehicleCallbacks,
                 for (s in obd.makerSets) Choice(makerSetText(s), obd.makerSetId == s.id, idle) { pick(s.id) }
             } else {
                 Text(chosen?.let(::makerSetText) ?: NO_MAKER_SET, color = MeterColors.Text, fontSize = 16.sp)
-                Action("車種を選ぶ", idle) { choosing = true }
+                Action(tr("車種を選ぶ"), idle) { choosing = true }
             }
-            Hint("メーカー別の項目は実車未確認です。")
+            Hint(tr("メーカー別の項目は実車未確認です。"))
             var sources by remember { mutableStateOf<String?>(null) }
-            Action("定義の出典", true) { sources = callbacks.definitionSources() ?: "表示できません" }
+            Action(tr("定義の出典"), true) { sources = callbacks.definitionSources() ?: tr("表示できません") }
             sources?.let { DefinitionSources(it) { sources = null } }
         }
     }
@@ -101,7 +102,7 @@ fun AdapterSection(ui: VehicleUi, logging: Boolean, callbacks: VehicleCallbacks,
 @Composable
 private fun DefinitionSources(text: String, onClose: () -> Unit) = AlertDialog(
     onDismissRequest = onClose,
-    confirmButton = { TextButton(onClick = onClose) { Text("閉じる", fontSize = 16.sp) } },
+    confirmButton = { TextButton(onClick = onClose) { Text(tr("閉じる"), fontSize = 16.sp) } },
     text = { LazyColumn { items(text.lines()) { Text(it.trimStart('#', ' '), fontSize = 16.sp) } } },
 )
 

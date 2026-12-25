@@ -9,6 +9,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import io.github.zawa356.romlogger.core.i18n.tr
 
 /**
  * Runtime-permission facts the app depends on. Pure data so the policy below can be
@@ -102,16 +103,16 @@ object RuntimePermissionPolicy {
         val out = ArrayList<RuntimeNote>(4)
         when {
             !s.anyLocation && syntheticGnss ->
-                out += RuntimeNote("位置権限なし: 実測GNSSは記録不可（MOCKの合成GNSSは継続）", NoteLevel.INFO)
+                out += RuntimeNote(tr("位置権限なし: 実測GNSSは記録不可（MOCKの合成GNSSは継続）"), NoteLevel.INFO)
             !s.fineLocation && syntheticGnss ->
-                out += RuntimeNote("位置: おおよそのみ→実測GNSSは記録不可（MOCKの合成GNSSは継続）", NoteLevel.INFO)
-            !s.anyLocation -> out += RuntimeNote("位置権限なし: GNSS未記録（ECU/IMUは継続）", NoteLevel.CAUTION)
-            !s.fineLocation -> out += RuntimeNote("位置: おおよそのみ→GNSS未記録（正確な位置の許可が必要）", NoteLevel.CAUTION)
+                out += RuntimeNote(tr("位置: おおよそのみ→実測GNSSは記録不可（MOCKの合成GNSSは継続）"), NoteLevel.INFO)
+            !s.anyLocation -> out += RuntimeNote(tr("位置権限なし: GNSS未記録（ECU/IMUは継続）"), NoteLevel.CAUTION)
+            !s.fineLocation -> out += RuntimeNote(tr("位置: おおよそのみ→GNSS未記録（正確な位置の許可が必要）"), NoteLevel.CAUTION)
         }
         if (!s.postNotifications || !s.notificationsEnabled) {
-            out += RuntimeNote("通知オフ: 計測中表示が見えません（記録は継続）", NoteLevel.INFO)
+            out += RuntimeNote(tr("通知オフ: 計測中表示が見えません（記録は継続）"), NoteLevel.INFO)
         }
-        if (!s.usbHost) out += RuntimeNote("USBホスト非対応端末: OpenPort接続不可", NoteLevel.CAUTION)
+        if (!s.usbHost) out += RuntimeNote(tr("USBホスト非対応端末: OpenPort接続不可"), NoteLevel.CAUTION)
         return out
     }
 }

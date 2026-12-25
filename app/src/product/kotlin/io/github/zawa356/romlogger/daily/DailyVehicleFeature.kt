@@ -30,6 +30,8 @@ import io.github.zawa356.romlogger.core.diagnostics.VehicleDiagFacts
 import io.github.zawa356.romlogger.core.diagnostics.adapterIssueOfIdentity
 import io.github.zawa356.romlogger.core.diagnostics.adapterIssueOfOpenFailure
 import io.github.zawa356.romlogger.core.diagnostics.ecuIssueOf
+import io.github.zawa356.romlogger.ui.itemName
+import io.github.zawa356.romlogger.core.i18n.tr
 import io.github.zawa356.romlogger.core.model.Provenance
 import io.github.zawa356.romlogger.core.model.RawObservation
 import io.github.zawa356.romlogger.core.util.SystemClock
@@ -269,32 +271,32 @@ class DailyVehicleFeature internal constructor(
     private fun bindEcu(ecuIds: List<String>, targetHz: Double, remoteSwitch: Boolean, restore: Boolean): List<SourceBinding> {
         val mode = _ui.value.mode
         if (mode.obd) {
-            if (remoteSwitch) refuse("OBD での記録中は、遠隔から項目を変更できません")
+            if (remoteSwitch) refuse(tr("OBD での記録中は、遠隔から項目を変更できません"))
             val bound = obd.bind(ecuIds, targetHz, graph.runStartTrigger, graph.runtimePrefs.usbAutoStart.value)
             runAuthToken = bound.authorization?.runToken
             runAuthGeneration = graph.runSequencer.currentGeneration
             return listOf(bound.binding)
         }
-        val cat = activeCatalog() ?: refuse("定義ファイルが読み込まれていません（設定 > 定義ファイル）")
+        val cat = activeCatalog() ?: refuse(tr("定義XMLが読み込まれていません（設定 > 車両）"))
         if (mode == VehicleSourceMode.OPENPORT && cat.summary.synthetic) {
-            refuse("合成定義では実車を読み取りません。所有者の定義ファイルを読み込むか、合成 ECU モードにしてください")
+            refuse(tr("合成定義では実車を読み取りません。所有者の定義ファイルを読み込むか、合成 ECU モードにしてください"))
         }
         if (mode == VehicleSourceMode.SYNTHETIC_SSM && !cat.summary.synthetic) {
-            refuse("合成 ECU モードでは同梱の合成定義を使います（設定 > 定義ファイル > 合成定義）")
+            refuse(tr("合成 ECU モードでは同梱の合成定義を使います（設定 > 車両）"))
         }
         val ids = ecuIds.distinct()
-        if (ids.isEmpty() || ids.size != ecuIds.size) refuse("ECU 項目の指定が不正です")
+        if (ids.isEmpty() || ids.size != ecuIds.size) refuse(tr("ECU 項目の指定が不正です"))
         val limits = ProfileLimits()
-        if (ids.size > limits.maxEcuParameters) refuse("ECU 項目が多すぎます（${ids.size} > ${limits.maxEcuParameters}）")
-        if (targetHz != AcquisitionRequest.FASTEST && targetHz !in limits.ecuHz) refuse("取得周期 $targetHz Hz は使えません")
+        if (ids.size > limits.maxEcuParameters) refuse(tr("ECU 項目が多すぎます（{0} > {1}）", ids.size, limits.maxEcuParameters))
+        if (targetHz != AcquisitionRequest.FASTEST && targetHz !in limits.ecuHz) refuse(tr("取得周期 {0} Hz は使えません", targetHz))
         val vocab = cat.vocabulary()
         val items = cat.items().associateBy { it.parameterId }
         val notInCatalog = ids.filter { vocab.find(it) == null }
-        if (notInCatalog.isNotEmpty()) refuse("読めない項目があります: " + notInCatalog.joinToString { names(items, it) })
+        if (notInCatalog.isNotEmpty()) refuse(tr("読めない項目があります: ") + notInCatalog.joinToString { names(items, it) })
         val pre = cat.bind(ids, null)
         // Standard items must be bound now; ECU-specific ones are bound after the ECU init (ROM ID).
         val unbound = ids.filter { it !in pre.addresses && items[it]?.kind != CatalogItemKind.ECU_SPECIFIC }
-        if (unbound.isNotEmpty()) refuse("読めない項目があります: " + unbound.joinToString { names(items, it) })
+        if (unbound.isNotEmpty()) refuse(tr("読めない項目があります: ") + unbound.joinToString { names(items, it) })
         // ECU-specific items are bound only after the ECU init: when nothing is bound yet the
         // capacity check runs after the init (rebindAfterInit below) instead of refusing here.
         if (pre.addresses.isNotEmpty()) DailyCatalogBridge.kLineRefusal(pre, ids, targetHz)?.let { refuse(it) }
@@ -310,15 +312,15 @@ class DailyVehicleFeature internal constructor(
         if (remoteSwitch) {
             val link = current
             if (link == null || link.stopped != restore || linkRunId == null || graph.session.snapshot.value.runId != linkRunId) {
-                refuse("記録中の ECU 読取がないため遠隔変更できません")
+                refuse(tr("記録中の ECU 読取がないため遠隔変更できません"))
             }
-            if (!restore && link.ssm.state.value.status != SourceStatus.RUNNING) refuse("ECU を読み取れていないため遠隔変更できません")
+            if (!restore && link.ssm.state.value.status != SourceStatus.RUNNING) refuse(tr("ECU を読み取れていないため遠隔変更できません"))
             auth = link.auth
         }
         when (mode) {
             VehicleSourceMode.OPENPORT -> {
-                val dev = openPort() ?: refuse("OpenPort が接続されていません")
-                if (usb?.hasPermission(dev) != true) refuse("OpenPort の USB 使用許可がありません（アダプター確認から許可してください）")
+                val dev = openPort() ?: refuse(tr("OpenPort が接続されていません"))
+                if (usb?.hasPermission(dev) != true) refuse(tr("OpenPort の USB 使用許可がありません（アダプター確認から許可してください）"))
                 if (!remoteSwitch) {
                     auth = when (val r = access.authorizeRun(graph.runStartTrigger, graph.runtimePrefs.usbAutoStart.value)) {
                         is DailyVehicleAccess.Result.Authorized -> r.authorization
@@ -328,7 +330,7 @@ class DailyVehicleFeature internal constructor(
                     runAuthToken = auth?.runToken
                     runAuthGeneration = graph.runSequencer.currentGeneration
                 } else {
-                    ticket = (if (restore) auth?.grantRestore() else auth?.grantSwitch()) ?: refuse("車両読取の認可が終了しています")
+                    ticket = (if (restore) auth?.grantRestore() else auth?.grantSwitch()) ?: refuse(tr("車両読取の認可が終了しています"))
                 }
                 val a = auth!!
                 val name = dev.deviceName
@@ -357,7 +359,7 @@ class DailyVehicleFeature internal constructor(
             }
             VehicleSourceMode.SYNTHETIC_SSM -> {
                 factory = DailyCatalogBridge.syntheticTransportFactory(SystemClock)
-                    ?: refuse("このビルドには合成 ECU がありません")
+                    ?: refuse(tr("このビルドには合成 ECU がありません"))
             }
             VehicleSourceMode.ELM327_BLUETOOTH, VehicleSourceMode.OPENPORT_CAN -> error("handled by ObdVehiclePath")
         }
@@ -378,7 +380,7 @@ class DailyVehicleFeature internal constructor(
                 // Review P1-1: re-check K-Line capacity with the ECU-specific items now bound.
                 // Over capacity -> the source stops with this reason (no silent rate shortfall).
                 DailyCatalogBridge.kLineRefusal(b, ids, targetHz)?.let {
-                    message("ECU 接続後の確認で停止しました: $it")
+                    message(tr("ECU 接続後の確認で停止しました: {0}", it))
                     throw VehicleSafetyRefusedException(it)
                 }
                 b.addresses
@@ -399,22 +401,22 @@ class DailyVehicleFeature internal constructor(
                 // S8: the source retries these by itself (same classification as the diagnosis screen).
                 val retried = st.status == SourceStatus.ERROR &&
                     ecuIssueOf(st.status, st.detail).let { it == DiagIssue.ECU_INIT_FAILED || it == DiagIssue.ECU_NO_RESPONSE }
-                val settingFailed = if (link.adapterOpen.last?.issue == DiagIssue.ADAPTER_SETTING_FAILED) "OpenPort の通信設定に失敗: " else ""
-                val line = if (waiting && openPort() == null) "アダプター再接続待ち"
-                else if (waiting && st.status != SourceStatus.RUNNING && openPort()?.let { usb?.hasPermission(it) } == false) "USB の使用許可待ち"
+                val settingFailed = if (link.adapterOpen.last?.issue == DiagIssue.ADAPTER_SETTING_FAILED) tr("OpenPort の通信設定に失敗: ") else ""
+                val line = if (waiting && openPort() == null) tr("アダプター再接続待ち")
+                else if (waiting && st.status != SourceStatus.RUNNING && openPort()?.let { usb?.hasPermission(it) } == false) tr("USB の使用許可待ち")
                 else if (waiting && a!!.standingBy && st.status != SourceStatus.RUNNING) settingFailed + STANDBY_LINE else when (st.status) {
-                    SourceStatus.RUNNING -> "読取中" + when (st.detail) {
-                        SsmEcuSource.CONTINUOUS -> "・連続"
-                        SsmEcuSource.CONTINUOUS_SHORTENED -> "・連続（4バイト項目の一部は上位3バイト）"
-                        SsmEcuSource.CONTINUOUS_GIVEN_UP -> "・連続は中止"
-                        SsmEcuSource.SINGLE_READS_TCU -> "・1回ずつ（変速機の項目あり）"
+                    SourceStatus.RUNNING -> tr("読取中") + when (st.detail) {
+                        SsmEcuSource.CONTINUOUS -> tr("・連続")
+                        SsmEcuSource.CONTINUOUS_SHORTENED -> tr("・連続（4バイト項目の一部は上位3バイト）")
+                        SsmEcuSource.CONTINUOUS_GIVEN_UP -> tr("・連続は中止")
+                        SsmEcuSource.SINGLE_READS_TCU -> tr("・1回ずつ（変速機の項目あり）")
                         else -> st.detail?.takeIf { it.startsWith(SsmEcuSource.SINGLE_READS) }
-                            ?.let { "・1回ずつ（${it.removePrefix(SsmEcuSource.SINGLE_READS)}番地。連続は${SsmProtocol.ADDRESSES_PER_REQUEST}番地まで）" }.orEmpty()
-                    } + (if (provenance == Provenance.SYNTHETIC) "（合成）" else "")
+                            ?.let { tr("・1回ずつ（{0}番地。連続は{1}番地まで）", it.removePrefix(SsmEcuSource.SINGLE_READS), SsmProtocol.ADDRESSES_PER_REQUEST) }.orEmpty()
+                    } + (if (provenance == Provenance.SYNTHETIC) tr("（合成）") else "")
                     SourceStatus.CONNECTING -> if ((a?.consecutiveReconnects ?: 0) > 0)
-                        "再接続 ${a!!.consecutiveReconnects}/${DailyVehicleLimits.MAX_CONSECUTIVE_RECONNECTS}" else "接続中"
-                    SourceStatus.UNAVAILABLE -> settingFailed + "再接続待ち（${a?.consecutiveReconnects ?: 0}/${DailyVehicleLimits.MAX_CONSECUTIVE_RECONNECTS}）"
-                    SourceStatus.ERROR -> (if (retried) "ECU 再接続待ち: " else "ECU 停止: ") + settingFailed + (st.detail ?: "エラー") +
+                        tr("再接続 {0}/{1}", a!!.consecutiveReconnects, DailyVehicleLimits.MAX_CONSECUTIVE_RECONNECTS) else tr("接続中")
+                    SourceStatus.UNAVAILABLE -> settingFailed + tr("再接続待ち（{0}/{1}）", a?.consecutiveReconnects ?: 0, DailyVehicleLimits.MAX_CONSECUTIVE_RECONNECTS)
+                    SourceStatus.ERROR -> (if (retried) tr("ECU 再接続待ち: ") else tr("ECU 停止: ")) + settingFailed + (st.detail ?: tr("エラー")) +
                         (link.factory?.lastFailedStep?.let { " [$it]" } ?: "")
                     else -> st.status.name
                 }
@@ -422,7 +424,7 @@ class DailyVehicleFeature internal constructor(
                 if (st.status == SourceStatus.RUNNING && a?.automatic == true) _ui.update { it.copy(message = null) }
                 if (st.status == SourceStatus.ERROR && !waiting && !retried) {
                     // ECU stops; GNSS/IMU keep recording (their own channel). No restart from here.
-                    _ui.update { it.copy(message = "ECU の読取を停止しました（GNSS/IMU の記録は継続）。再開は記録を停止してから開始し直してください") }
+                    _ui.update { it.copy(message = tr("ECU の読取を停止しました（GNSS/IMU の記録は継続）。再開は記録を停止してから開始し直してください")) }
                 }
             }
         }
@@ -430,7 +432,7 @@ class DailyVehicleFeature internal constructor(
             watches += w
             if (ticket != null && !restore) pendingTicket = ticket
         }
-        _ui.update { it.copy(message = null, linkLine = "接続中") }
+        _ui.update { it.copy(message = null, linkLine = tr("接続中")) }
         return listOf(SourceBinding(tapped, AcquisitionRequest(ids, targetHz)))
     }
 
@@ -450,7 +452,7 @@ class DailyVehicleFeature internal constructor(
                 val bytes = readCapped(uri)
                 store.import(label, bytes, synthetic = false)
             } catch (e: Exception) {
-                ImportResult.Rejected(if (e is TooLarge) "ファイルが大きすぎます（上限 ${DailyCatalogBridge.MAX_IMPORT_BYTES / 1024 / 1024} MB）" else "読み込めませんでした（${e.javaClass.simpleName}）")
+                ImportResult.Rejected(if (e is TooLarge) tr("ファイルが大きすぎます（上限 {0} MB）", DailyCatalogBridge.MAX_IMPORT_BYTES / 1024 / 1024) else tr("読み込めませんでした（{0}）", e.javaClass.simpleName))
             }
             afterImport(result)
         }
@@ -468,11 +470,11 @@ class DailyVehicleFeature internal constructor(
         try {
             // The bundled demo definition is no definition of a car, wherever it comes from.
             if (LoggerDefinitionParser.sha256Hex(bytes) == SyntheticProductDefinition.fingerprint()) {
-                return ImportResult.Rejected("アプリ同梱の合成デモ定義です")
+                return ImportResult.Rejected(tr("アプリ同梱の合成デモ定義です"))
             }
             val result = store.import(label, bytes)
             if (result is ImportResult.Imported) {
-                onDefinitionReplaced("Serverの定義XMLを取り込みました")
+                onDefinitionReplaced(tr("Serverの定義XMLを取り込みました"))
                 refreshUi()
             }
             return result
@@ -488,7 +490,7 @@ class DailyVehicleFeature internal constructor(
         scope.launch {
             try {
                 val bytes = DailyCatalogBridge.syntheticDefinitionBytes()
-                afterImport(if (bytes == null) ImportResult.Rejected("このビルドには合成定義が同梱されていません")
+                afterImport(if (bytes == null) ImportResult.Rejected(tr("このビルドには合成定義が同梱されていません"))
                     else store.import(SyntheticProductDefinition.FILE_LABEL, bytes, synthetic = true))
             } finally {
                 graph.runSequencer.endMaintenance()
@@ -501,28 +503,28 @@ class DailyVehicleFeature internal constructor(
         // Review P1-3: never beside a run (starting/recording) — the same device exclusion as recording.
         if (graph.runSequencer.runActive || linkActive() || obd.active) { message(RUN_LOCKED_ADAPTER); return }
         if (_ui.value.mode == VehicleSourceMode.ELM327_BLUETOOTH) { obd.checkBluetooth(); return }
-        val mgr = usb ?: run { _ui.update { it.copy(adapterLine = "USB を使えません", adapterOk = false) }; return }
+        val mgr = usb ?: run { _ui.update { it.copy(adapterLine = tr("USB を使えません"), adapterOk = false) }; return }
         val unknown = runCatching { mgr.deviceList.values.any { UsbAdapterCatalog.classify(it.vendorId, it.productId) == VehicleAdapterKind.UNKNOWN } }.getOrDefault(false)
         val dev = openPort()
         if (dev == null) {
-            clearAdapter(if (unknown) "対応していない USB 機器です（OpenPort 2.0 のみ）" else "OpenPort が見つかりません")
+            clearAdapter(if (unknown) tr("対応していない USB 機器です（OpenPort 2.0 のみ）") else tr("OpenPort が見つかりません"))
             return
         }
         if (!mgr.hasPermission(dev)) {
             mgr.requestPermission(dev, UsbAttachHandler.permissionPendingIntent(ctx))
-            clearAdapter("USB の使用許可を求めました。許可してから、もう一度「アダプター確認」を押してください")
+            clearAdapter(tr("USB の使用許可を求めました。許可してから、もう一度「アダプター確認」を押してください"))
             return
         }
         if (!graph.runSequencer.tryBeginMaintenance()) { message(RUN_LOCKED_ADAPTER); return }
         checkedAdapter = AdapterResult(dev.deviceName, DiagIssue.ADAPTER_CHECKING)
-        _ui.update { it.copy(busy = true, adapterLine = "確認中…", adapterOk = false) }
+        _ui.update { it.copy(busy = true, adapterLine = tr("確認中…"), adapterOk = false) }
         scope.launch {
             // One-link semaphore shared with every run link: the USB device is never opened twice.
             val release = access.tryAcquireAdapter()
             if (release == null) {
                 graph.runSequencer.endMaintenance()
                 checkedAdapter = null
-                _ui.update { it.copy(busy = false, adapterLine = "アダプターを使用中のため確認できません", adapterOk = false) }
+                _ui.update { it.copy(busy = false, adapterLine = tr("アダプターを使用中のため確認できません"), adapterOk = false) }
                 return@launch
             }
             try { identifyAdapter(mgr, dev) } finally {
@@ -553,7 +555,7 @@ class DailyVehicleFeature internal constructor(
             } catch (e: Exception) {
                 identified = null
                 if (issue == null) issue = DiagIssue.ADAPTER_IDENTIFY_FAILED // identified, but closing it failed
-                "識別に失敗しました（${e.javaClass.simpleName}）"
+                tr("識別に失敗しました（{0}）", e.javaClass.simpleName)
             }
             if (openPort()?.deviceName != dev.deviceName) {
                 // S8 (#66): detached during the check; its result must not replace the detach.
@@ -569,14 +571,14 @@ class DailyVehicleFeature internal constructor(
 
     override fun setSafetyAcknowledged(acknowledged: Boolean) {
         val stored = access.acknowledgement.set(acknowledged)
-        if (!stored) message("安全確認を保存できませんでした")
+        if (!stored) message(tr("安全確認を保存できませんでした"))
         if (!acknowledged && !obd.withdraw()) access.endRun()
         scope.launch { refreshUi() }
     }
 
     override fun setSourceMode(mode: VehicleSourceMode) {
         if (mode == VehicleSourceMode.SYNTHETIC_SSM && !_ui.value.debugMode) return
-        if (!graph.runSequencer.tryBeginMaintenance()) { message("記録中（開始・停止の処理中を含む）は切り替えられません"); return }
+        if (!graph.runSequencer.tryBeginMaintenance()) { message(tr("記録中（開始・停止の処理中を含む）は切り替えられません")); return }
         try {
             val before = _ui.value.mode
             prefs.edit().putString(KEY_MODE, mode.name).apply()
@@ -602,7 +604,7 @@ class DailyVehicleFeature internal constructor(
     override fun definitionSources(): String? = runCatching { obd.definitionSources() }.getOrNull()
 
     override fun setFastReads(enabled: Boolean) {
-        if (!graph.runSequencer.tryBeginMaintenance()) { message("記録中（開始・停止の処理中を含む）は切り替えられません"); return }
+        if (!graph.runSequencer.tryBeginMaintenance()) { message(tr("記録中（開始・停止の処理中を含む）は切り替えられません")); return }
         try {
             prefs.edit().putBoolean(KEY_FAST_READS, enabled).apply()
             _ui.update { it.copy(fastReads = enabled, message = null) }
@@ -613,7 +615,7 @@ class DailyVehicleFeature internal constructor(
     }
 
     override fun setDebugMode(enabled: Boolean) {
-        if (!graph.runSequencer.tryBeginMaintenance()) { message("記録中（開始・停止の処理中を含む）は切り替えられません"); return }
+        if (!graph.runSequencer.tryBeginMaintenance()) { message(tr("記録中（開始・停止の処理中を含む）は切り替えられません")); return }
         try {
             // Only the synthetic source belongs to the debug mode; the owner's adapter choice stays.
             val mode = _ui.value.mode.takeIf { it != VehicleSourceMode.SYNTHETIC_SSM } ?: VehicleSourceMode.OPENPORT
@@ -664,7 +666,7 @@ class DailyVehicleFeature internal constructor(
             it.copy(adapterLine = ADAPTER_DETACHED, adapterOk = false,
                 message = if (current != null && _ui.value.mode == VehicleSourceMode.OPENPORT || obd.active)
                     if (resumes) RESUME_MESSAGE
-                    else "アダプターが外されたため ECU の読取を停止しました"
+                    else tr("アダプターが外されたため ECU の読取を停止しました")
                 else it.message)
         }
         scope.launch { refreshUi() }
@@ -691,7 +693,7 @@ class DailyVehicleFeature internal constructor(
             beforeSwitch = null; switched = null; restored = null
         }
         linkRunId = null
-        _ui.update { it.copy(linkLine = "停止中", message = it.message.takeIf { m -> m != RESUME_MESSAGE }) }
+        _ui.update { it.copy(linkLine = tr("停止中"), message = it.message.takeIf { m -> m != RESUME_MESSAGE }) }
         scope.launch { refreshUi() }
     }
 
@@ -757,7 +759,7 @@ class DailyVehicleFeature internal constructor(
 
     override fun awaitRestored(timeoutMs: Long, aborted: () -> Boolean): String? =
         awaitLink(timeoutMs, aborted, judgeQuality = false).also { r ->
-            if (r == null) message("遠隔の計測変更で ECU を正常に読み取れなかったため、元の計測に戻しました")
+            if (r == null) message(tr("遠隔の計測変更で ECU を正常に読み取れなかったため、元の計測に戻しました"))
         }
 
     /** S13: see [SwitchRestoreRule]. Passive: opens nothing. */
@@ -790,9 +792,8 @@ class DailyVehicleFeature internal constructor(
             link.meter.stop()
             runCatching { link.ssm.stop() }
             _ui.update {
-                it.copy(linkLine = "ECU 停止: 遠隔変更を確認できませんでした",
-                    message = "遠隔の計測変更で ECU を正常に読み取れなかったため ECU の読取を停止しました（GNSS/IMU の記録は継続）。" +
-                        "再開は記録を停止してから開始し直してください")
+                it.copy(linkLine = tr("ECU 停止: 遠隔変更を確認できませんでした"),
+                    message = tr("遠隔の計測変更で ECU を正常に読み取れなかったため ECU の読取を停止しました（GNSS/IMU の記録は継続）。再開は記録を停止してから開始し直してください"))
             }
         }
         return r
@@ -833,7 +834,7 @@ class DailyVehicleFeature internal constructor(
     private fun storedMode(): VehicleSourceMode = VehicleSourceMode.of(prefs.getString(KEY_MODE, null), prefs.getBoolean(KEY_DEBUG, false))
 
     private fun names(items: Map<String, io.github.zawa356.romlogger.core.vehicle.product.CatalogItem>, id: String): String =
-        items[id]?.let { it.name + (it.unsupported?.let { r -> "（${reasonText(r)}）" } ?: "") } ?: id
+        items[id]?.let { itemName(it.name) + (it.unsupported?.let { r -> tr("（{0}）", reasonText(r)) } ?: "") } ?: id
 
     private fun openPort(): UsbDevice? = runCatching {
         usb?.deviceList?.values?.firstOrNull { UsbAdapterCatalog.classify(it.vendorId, it.productId) == VehicleAdapterKind.OPENPORT2 }
@@ -864,9 +865,9 @@ class DailyVehicleFeature internal constructor(
         when (result) {
             is ImportResult.Imported -> {
                 _ui.update { it.copy(busy = false) }
-                onDefinitionReplaced("定義ファイルを読み込みました")
+                onDefinitionReplaced(tr("定義ファイルを読み込みました"))
             }
-            is ImportResult.Rejected -> _ui.update { it.copy(busy = false, definitionError = result.reason + "（以前の定義はそのまま）") }
+            is ImportResult.Rejected -> _ui.update { it.copy(busy = false, definitionError = result.reason + tr("（以前の定義はそのまま）")) }
         }
         refreshUi()
         serverDefinition.localDefinitionChanged()
@@ -986,8 +987,8 @@ class DailyVehicleFeature internal constructor(
         val params = all.map { item ->
             val sameAs = instead.entries.firstOrNull { it.value == item.parameterId }?.key
             val onThisEcu = if (sameAs != null) true else (if (item.transmission) deliverableTcu else deliverable)?.contains(item.parameterId)
-            val source = instead[item.parameterId]?.let { "この ECU では「${names[it]}」(${it.removePrefix("ecu.")}) を読みます" }
-                ?: sameAs?.let { "「${names[it]}」と同じ値です" }
+            val source = instead[item.parameterId]?.let { tr("この ECU では「{0}」({1}) を読みます", names[it], it.removePrefix("ecu.")) }
+                ?: sameAs?.let { tr("「{0}」と同じ値です", names[it]) }
             val support = runtimeSupport[item.parameterId]
                 ?: if (item.parameterId in verified) ParamSupportUi.VERIFIED
                 else if (onThisEcu == false) ParamSupportUi.NOT_SUPPORTED_BY_ECU
@@ -1001,13 +1002,13 @@ class DailyVehicleFeature internal constructor(
                 }
             VehicleParamUi(item.parameterId, item.name, item.unit, item.kind == CatalogItemKind.ECU_SPECIFIC, support,
                 // The catalog only knows the definition; what the connected ECU showed says more.
-                source ?: if (support == ParamSupportUi.VERIFIED) null else if (item.transmission) "変速機の項目は実車で確認していません"
+                source ?: if (support == ParamSupportUi.VERIFIED) null else if (item.transmission) tr("変速機の項目は実車で確認していません")
                 else if (onThisEcu != null || runtimeSupport[item.parameterId] != null) null else item.detail ?: item.unsupported?.let { reasonText(it) },
-                kindLabel = listOfNotNull("変速機".takeIf { item.transmission }, when (item.kind) {
-                    CatalogItemKind.CALCULATED -> "計算"
-                    CatalogItemKind.SWITCH -> "スイッチ"
+                kindLabel = listOfNotNull(tr("変速機").takeIf { item.transmission }, when (item.kind) {
+                    CatalogItemKind.CALCULATED -> tr("計算")
+                    CatalogItemKind.SWITCH -> tr("スイッチ")
                     else -> null
-                }).joinToString("・").ifEmpty { null },
+                }).joinToString(tr("・")).ifEmpty { null },
                 onThisEcu = onThisEcu, addresses = item.addresses)
         }
         val expectedHz = cat?.let { c ->
@@ -1015,17 +1016,17 @@ class DailyVehicleFeature internal constructor(
                 .associate { it.profileId to DailyCatalogBridge.fastestHz(c.bind(it.ecuParameters, null), it.ecuParameters, continuous = _ui.value.fastReads) }
         }.orEmpty() + listOfNotNull(graph.settings.settings.value.selectedEcuParameters.let { ids -> expectedHz(ids)?.let { SelectedItems.ID to it } })
         val blockers = ArrayList<String>()
-        if (cat == null) blockers += "定義ファイルが読み込まれていません"
+        if (cat == null) blockers += tr("定義ファイルが読み込まれていません")
         when (mode) {
             VehicleSourceMode.OPENPORT -> {
-                if (cat?.summary?.synthetic == true) blockers += "合成定義では実車を読み取りません"
-                if (!acked) blockers += "車両読取の安全確認（初回のみ）"
+                if (cat?.summary?.synthetic == true) blockers += tr("合成定義では実車を読み取りません")
+                if (!acked) blockers += tr("車両読取の安全確認（初回のみ）")
                 val dev = openPort()
                 adapterStartBlocker(dev?.deviceName, dev != null && usb?.hasPermission(dev) == true, identified)?.let { blockers += it }
             }
             VehicleSourceMode.SYNTHETIC_SSM -> {
-                if (cat != null && !cat.summary.synthetic) blockers += "合成 ECU モードでは合成定義を使います"
-                if (DailyCatalogBridge.syntheticTransportFactory(SystemClock) == null) blockers += "このビルドには合成 ECU がありません"
+                if (cat != null && !cat.summary.synthetic) blockers += tr("合成 ECU モードでは合成定義を使います")
+                if (DailyCatalogBridge.syntheticTransportFactory(SystemClock) == null) blockers += tr("このビルドには合成 ECU がありません")
             }
             VehicleSourceMode.ELM327_BLUETOOTH, VehicleSourceMode.OPENPORT_CAN -> return // changed meanwhile: the change refreshes again
         }
@@ -1061,12 +1062,12 @@ class DailyVehicleFeature internal constructor(
     }
 
     private fun reasonText(r: UnsupportedReason): String = when (r) {
-        UnsupportedReason.NOT_IN_DEFINITION -> "定義にありません"
-        UnsupportedReason.CONVERSION_UNSUPPORTED -> "変換式に未対応"
-        UnsupportedReason.ECU_ID_MISMATCH -> "この ECU の定義がありません（ECU 接続後に判定）"
-        UnsupportedReason.NOT_SUPPORTED_BY_ECU -> "ECU が非対応"
-        UnsupportedReason.AMBIGUOUS -> "定義内で複数一致（推測しません）"
-        UnsupportedReason.TRANSMISSION_NOT_SEEN -> "変速機のコンピューターの応答を確認できていません"
+        UnsupportedReason.NOT_IN_DEFINITION -> tr("定義にありません")
+        UnsupportedReason.CONVERSION_UNSUPPORTED -> tr("変換式に未対応")
+        UnsupportedReason.ECU_ID_MISMATCH -> tr("この ECU の定義がありません（ECU 接続後に判定）")
+        UnsupportedReason.NOT_SUPPORTED_BY_ECU -> tr("ECU が非対応")
+        UnsupportedReason.AMBIGUOUS -> tr("定義内で複数一致（推測しません）")
+        UnsupportedReason.TRANSMISSION_NOT_SEEN -> tr("変速機のコンピューターの応答を確認できていません")
     }
 
     private class TooLarge : IOException("too large")
@@ -1094,15 +1095,15 @@ class DailyVehicleFeature internal constructor(
 
     private companion object {
         const val PREFS = "daily_vehicle"
-        const val ADAPTER_DETACHED = "アダプターが外されました"
-        const val ADAPTER_ATTACHED = "接続されています（記録開始時に確認します）"
+        val ADAPTER_DETACHED: String get() = tr("アダプターが外されました")
+        val ADAPTER_ATTACHED: String get() = tr("接続されています（記録開始時に確認します）")
         const val KEY_MODE = "source_mode"
         const val KEY_DEBUG = "debug_mode"
         const val KEY_FAST_READS = "fast_reads"
         const val KEY_ECU_SALT = "ecu_key_salt"
-        const val RESUME_MESSAGE = "アダプターが外れました。すぐに再接続すると ECU の読取を再開します"
-        const val STANDBY_LINE = "ECU 待機中（エンジン始動後に自動で読取）"
-        const val RUN_LOCKED_DEFINITION = "記録中（開始・停止の処理中を含む）は定義ファイルを変更できません"
-        const val RUN_LOCKED_ADAPTER = "記録中（開始・停止の処理中を含む）はアダプター確認できません"
+        val RESUME_MESSAGE: String get() = tr("アダプターが外れました。すぐに再接続すると ECU の読取を再開します")
+        val STANDBY_LINE: String get() = tr("ECU 待機中（エンジン始動後に自動で読取）")
+        val RUN_LOCKED_DEFINITION: String get() = tr("記録中（開始・停止の処理中を含む）は定義ファイルを変更できません")
+        val RUN_LOCKED_ADAPTER: String get() = tr("記録中（開始・停止の処理中を含む）はアダプター確認できません")
     }
 }

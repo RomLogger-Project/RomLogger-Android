@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.zawa356.romlogger.core.enrollment.EnrollmentMessages
 import io.github.zawa356.romlogger.core.enrollment.EnrollmentState
+import io.github.zawa356.romlogger.core.i18n.tr
 
 /** Pairing enrollment state shown in settings. Pure data; never holds the code or token. */
 data class EnrollmentUi(
@@ -65,40 +66,40 @@ fun EnrollmentSection(
 
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         when {
-            ui.vehicleDisplayName != null -> Text("登録済み: ${ui.vehicleDisplayName}", color = MeterColors.Ok, fontSize = 16.sp)
-            ui.connectionConfigured -> Text("接続設定済み（手動設定）", color = MeterColors.Ok)
-            else -> Text("未登録（ローカル記録のみ）", color = MeterColors.Caution)
+            ui.vehicleDisplayName != null -> Text(tr("登録済み: {0}", ui.vehicleDisplayName), color = MeterColors.Ok, fontSize = 16.sp)
+            ui.connectionConfigured -> Text(tr("接続設定済み（手動設定）"), color = MeterColors.Ok)
+            else -> Text(tr("未登録（ローカル記録のみ）"), color = MeterColors.Caution)
         }
         if (alreadyConfigured) {
-            if (!ui.connectionConfigured) Text("接続設定が未完了です。登録し直してください。", color = MeterColors.Caution)
+            if (!ui.connectionConfigured) Text(tr("接続設定が未完了です。登録し直してください。"), color = MeterColors.Caution)
         }
         val showForm = !alreadyConfigured || reEnroll || inProgress || ui.state is EnrollmentState.Failed
         if (!showForm) {
-            OutlinedButton(onClick = { reEnroll = true }) { Text("別のServer・車両で登録し直す") }
+            OutlinedButton(onClick = { reEnroll = true }) { Text(tr("別のServer・車両で登録し直す")) }
         } else {
             OutlinedTextField(url, { url = it }, label = { Text("Server URL (https://...)") }, singleLine = true,
                 enabled = !inProgress,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
                 modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(code, { if (it.length <= 32) code = it }, label = { Text("ペアリングコード（8桁）") }, singleLine = true,
+            OutlinedTextField(code, { if (it.length <= 32) code = it }, label = { Text(tr("ペアリングコード（8桁）")) }, singleLine = true,
                 enabled = !inProgress,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false),
                 modifier = Modifier.fillMaxWidth())
-            if (logging) Text("記録中は登録できません。記録を停止してから登録してください", color = MeterColors.Caution, fontSize = 13.sp)
+            if (logging) Text(tr("記録中は登録できません。記録を停止してから登録してください"), color = MeterColors.Caution, fontSize = 13.sp)
 
             if (confirmReplace) {
                 Text(replaceWarning(ui), color = MeterColors.Warn, fontSize = 14.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Button(onClick = { confirmReplace = false; callbacks.onEnroll(url, code) }, enabled = !inProgress && !logging) {
-                        Text("置き換えて登録")
+                        Text(tr("置き換えて登録"))
                     }
-                    OutlinedButton(onClick = { confirmReplace = false }) { Text("キャンセル") }
+                    OutlinedButton(onClick = { confirmReplace = false }) { Text(tr("キャンセル")) }
                 }
             } else {
                 Button(
                     onClick = { if (alreadyConfigured) confirmReplace = true else callbacks.onEnroll(url, code) },
                     enabled = !inProgress && !logging && code.isNotBlank() && url.isNotBlank(),
-                ) { Text(if (alreadyConfigured) "登録し直す" else "登録") }
+                ) { Text(if (alreadyConfigured) tr("登録し直す") else tr("登録")) }
             }
         }
         EnrollmentMessages.text(ui.state)?.let { msg ->
@@ -109,15 +110,15 @@ fun EnrollmentSection(
             }
             Text(msg, color = color)
         }
-        if (showForm) Hint("コードはServerの管理画面で発行します。1回だけ使えます。")
+        if (showForm) Hint(tr("コードはServerの管理画面で発行します。1回だけ使えます。"))
     }
 }
 
 /** Shown before replacing an existing registration. */
 fun replaceWarning(ui: EnrollmentUi): String {
-    val current = ui.vehicleDisplayName?.let { "現在の登録（$it）" } ?: "現在の接続設定"
+    val current = ui.vehicleDisplayName?.let { tr("現在の登録（{0}）", it) } ?: tr("現在の接続設定")
     val pending = ui.pendingRecords?.takeIf { it > 0 }?.let {
-        "未送信の記録${it}件は端末に残ります。これまでの登録で記録した分は、新しい登録では送信されません。"
-    } ?: "これまでの登録で記録した未送信データは、新しい登録では送信されません。"
-    return "$current を置き換えます。$pending"
+        tr("未送信の記録{0}件は端末に残ります。これまでの登録で記録した分は、新しい登録では送信されません。", it)
+    } ?: tr("これまでの登録で記録した未送信データは、新しい登録では送信されません。")
+    return tr("{0} を置き換えます。{1}", current, pending)
 }

@@ -2,6 +2,7 @@ package io.github.zawa356.romlogger.usb
 
 import android.util.Log
 import io.github.zawa356.romlogger.core.acquisition.LoggerState
+import io.github.zawa356.romlogger.core.i18n.tr
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -328,9 +329,9 @@ fun UsbAttachState.isPermissionGranted(): Boolean = this == UsbAttachState.ATTAC
 /** Meter label for the attach state (null = nothing to show). */
 fun UsbAttachState.label(): String? = when (this) {
     UsbAttachState.NONE -> null
-    UsbAttachState.PERMISSION_PENDING -> "USB許可待ち"
-    UsbAttachState.PERMISSION_DENIED -> "USB許可なし"
-    UsbAttachState.ATTACHED_UNSUPPORTED -> "USB接続"
+    UsbAttachState.PERMISSION_PENDING -> tr("USB許可待ち")
+    UsbAttachState.PERMISSION_DENIED -> tr("USB許可なし")
+    UsbAttachState.ATTACHED_UNSUPPORTED -> tr("USB接続")
 }
 
 /**
@@ -340,9 +341,9 @@ fun UsbAttachState.label(): String? = when (this) {
 fun usbStatusText(attach: UsbAttachState, auto: UsbAutoStartStatus, nowMs: Long): String? {
     val autoText = when (auto) {
         UsbAutoStartStatus.Idle -> null
-        UsbAutoStartStatus.RunningByUsb -> "自動開始"
-        is UsbAutoStartStatus.StopPending -> "切断: ${((auto.stopAtMs - nowMs).coerceAtLeast(0) + 999) / 1000}秒後に停止"
-        is UsbAutoStartStatus.StartFailed -> "自動開始失敗（画面から開始してください）"
+        UsbAutoStartStatus.RunningByUsb -> tr("自動開始")
+        is UsbAutoStartStatus.StopPending -> tr("切断: {0}秒後に停止", ((auto.stopAtMs - nowMs).coerceAtLeast(0) + 999) / 1000)
+        is UsbAutoStartStatus.StartFailed -> tr("自動開始失敗（画面から開始してください）")
     }
     val attachText = attach.label()
     return listOfNotNull(attachText, autoText).takeIf { it.isNotEmpty() }?.joinToString(" / ")

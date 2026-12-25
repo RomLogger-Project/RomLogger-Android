@@ -3,6 +3,7 @@ package io.github.zawa356.romlogger.core.vehicle.product
 import io.github.zawa356.romlogger.core.definitions.DefinedParameter
 import io.github.zawa356.romlogger.core.definitions.DefinedParameterKind
 import io.github.zawa356.romlogger.core.definitions.LoggerDefinition
+import io.github.zawa356.romlogger.core.i18n.tr
 import io.github.zawa356.romlogger.core.model.ParameterDef
 import io.github.zawa356.romlogger.core.model.StandardParameters
 import io.github.zawa356.romlogger.core.vehicle.EcuParameterSupport
@@ -83,19 +84,19 @@ object ProductSsmVocabulary {
     private fun resolveOne(def: LoggerDefinition, ssm: List<DefinedParameter>, r: Rule): Resolution {
         val unit = r.standard.unit
         val named = ssm.filter { r.namePattern.matches(baseName(it.name)) }
-        if (named.isEmpty()) return Resolution.Unavailable(r, UnsupportedReason.NOT_IN_DEFINITION, "定義に該当する項目名がありません")
+        if (named.isEmpty()) return Resolution.Unavailable(r, UnsupportedReason.NOT_IN_DEFINITION, tr("定義に該当する項目名がありません"))
         val direct = named.filter { !it.isCalculated }
         if (direct.isEmpty()) {
-            return Resolution.Unavailable(r, UnsupportedReason.CONVERSION_UNSUPPORTED, "計算項目（depends）のみで直接読めません")
+            return Resolution.Unavailable(r, UnsupportedReason.CONVERSION_UNSUPPORTED, tr("計算項目（depends）のみで直接読めません"))
         }
         val inUnit = direct.filter { p -> p.conversions.any { SsmDefinitionBinder.unitsMatch(it.units, unit) } }
         if (inUnit.isEmpty()) {
-            return Resolution.Unavailable(r, UnsupportedReason.CONVERSION_UNSUPPORTED, "単位 $unit の変換が定義にありません（別単位へ読み替えません）")
+            return Resolution.Unavailable(r, UnsupportedReason.CONVERSION_UNSUPPORTED, tr("単位 {0} の変換が定義にありません（別単位へ読み替えません）", unit))
         }
         val ecu = inUnit.filter { it.kind == DefinedParameterKind.ECU_SPECIFIC }
         val standard = inUnit.filter { it.kind == DefinedParameterKind.STANDARD && it.addresses.isNotEmpty() }
         if (standard.size > 1) {
-            return Resolution.Unavailable(r, UnsupportedReason.AMBIGUOUS, "標準項目に同名・同単位の候補が ${standard.size} 件あり、推測しません")
+            return Resolution.Unavailable(r, UnsupportedReason.AMBIGUOUS, tr("標準項目に同名・同単位の候補が {0} 件あり、推測しません", standard.size))
         }
         if (standard.size == 1) {
             val p = standard.single()
@@ -104,10 +105,10 @@ object ProductSsmVocabulary {
             return if (st.support == EcuParameterSupport.POSSIBLY_SUPPORTED) {
                 Resolution.Standard(r, p, fallback = ecu)
             } else {
-                Resolution.Unavailable(r, UnsupportedReason.CONVERSION_UNSUPPORTED, "変換・格納型を安全に評価できません（${st.detail}）")
+                Resolution.Unavailable(r, UnsupportedReason.CONVERSION_UNSUPPORTED, tr("変換・格納型を安全に評価できません（{0}）", st.detail))
             }
         }
         if (ecu.isNotEmpty()) return Resolution.EcuSpecific(r, ecu)
-        return Resolution.Unavailable(r, UnsupportedReason.NOT_IN_DEFINITION, "定義に読める候補がありません")
+        return Resolution.Unavailable(r, UnsupportedReason.NOT_IN_DEFINITION, tr("定義に読める候補がありません"))
     }
 }

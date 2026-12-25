@@ -1,5 +1,6 @@
 package io.github.zawa356.romlogger.core.enrollment
 
+import io.github.zawa356.romlogger.core.i18n.tr
 import io.github.zawa356.romlogger.core.util.Clock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -153,23 +154,23 @@ class EnrollmentController(
 object EnrollmentMessages {
     fun text(state: EnrollmentState): String? = when (state) {
         EnrollmentState.Idle -> null
-        EnrollmentState.InProgress -> "登録中…"
-        is EnrollmentState.Succeeded -> "登録しました: ${state.vehicleDisplayName}"
+        EnrollmentState.InProgress -> tr("登録中…")
+        is EnrollmentState.Succeeded -> tr("登録しました: {0}", state.vehicleDisplayName)
         is EnrollmentState.Failed -> when (state.failure) {
-            EnrollmentFailure.INVALID_URL -> "Server URL は https:// で始まる形式で入力してください"
-            EnrollmentFailure.INVALID_CODE_FORMAT -> "ペアリングコードは8桁の数字です"
-            EnrollmentFailure.RECORDING_ACTIVE -> "記録中は登録できません。記録を停止してから登録してください"
-            EnrollmentFailure.CODE_REJECTED -> "コードが無効・期限切れ・使用済みのいずれかです。コードを確認するか、管理者に新しいコードを発行してもらってください"
-            EnrollmentFailure.RATE_LIMITED -> "試行回数が多すぎます。" +
-                (state.retryAfterSec?.let { "${it}秒ほど待ってから" } ?: "しばらく待ってから") + "再試行してください"
-            EnrollmentFailure.NOT_REACHED -> "Serverに接続できません。URLと通信状態を確認して再試行してください"
-            EnrollmentFailure.TLS -> "Serverの証明書を検証できません。URLを確認してください"
-            EnrollmentFailure.OUTCOME_UNKNOWN -> "登録結果を確認できませんでした。同じコードでもう1回だけ「登録」を押せます"
-            EnrollmentFailure.OUTCOME_UNKNOWN_FINAL -> "登録結果を確認できませんでした。管理者に新しいコードを発行してもらってください"
-            EnrollmentFailure.HTTPS_REQUIRED -> "ServerがHTTPS接続を確認できませんでした。URLを確認するか管理者に連絡してください"
-            EnrollmentFailure.UNAVAILABLE -> "Serverでペアリング登録が利用できません。管理者に連絡してください"
-            EnrollmentFailure.BAD_REQUEST -> "Serverが要求を受け付けませんでした。コードを確認してください"
-            EnrollmentFailure.APPLY_FAILED -> "設定を保存できませんでした。管理者に新しいコードを発行してもらい、再登録してください"
+            EnrollmentFailure.INVALID_URL -> tr("Server URL は https:// で始まる形式で入力してください")
+            EnrollmentFailure.INVALID_CODE_FORMAT -> tr("ペアリングコードは8桁の数字です")
+            EnrollmentFailure.RECORDING_ACTIVE -> tr("記録中は登録できません。記録を停止してから登録してください")
+            EnrollmentFailure.CODE_REJECTED -> tr("コードが無効・期限切れ・使用済みのいずれかです。コードを確認するか、管理者に新しいコードを発行してもらってください")
+            EnrollmentFailure.RATE_LIMITED -> tr("試行回数が多すぎます。") +
+                (state.retryAfterSec?.let { tr("{0}秒ほど待ってから", it) } ?: tr("しばらく待ってから")) + tr("再試行してください")
+            EnrollmentFailure.NOT_REACHED -> tr("Serverに接続できません。URLと通信状態を確認して再試行してください")
+            EnrollmentFailure.TLS -> tr("Serverの証明書を検証できません。URLを確認してください")
+            EnrollmentFailure.OUTCOME_UNKNOWN -> tr("登録結果を確認できませんでした。同じコードでもう1回だけ「登録」を押せます")
+            EnrollmentFailure.OUTCOME_UNKNOWN_FINAL -> tr("登録結果を確認できませんでした。管理者に新しいコードを発行してもらってください")
+            EnrollmentFailure.HTTPS_REQUIRED -> tr("ServerがHTTPS接続を確認できませんでした。URLを確認するか管理者に連絡してください")
+            EnrollmentFailure.UNAVAILABLE -> tr("Serverでペアリング登録が利用できません。管理者に連絡してください")
+            EnrollmentFailure.BAD_REQUEST -> tr("Serverが要求を受け付けませんでした。コードを確認してください")
+            EnrollmentFailure.APPLY_FAILED -> tr("設定を保存できませんでした。管理者に新しいコードを発行してもらい、再登録してください")
         }
     }
 }

@@ -19,6 +19,7 @@ import io.github.zawa356.romlogger.core.config.TokenStore
 import io.github.zawa356.romlogger.core.config.SelectedItems
 import io.github.zawa356.romlogger.core.config.profile.BuiltInProfiles
 import io.github.zawa356.romlogger.core.config.profile.ProfileRevisionFactory
+import io.github.zawa356.romlogger.core.i18n.tr
 import io.github.zawa356.romlogger.core.model.ChannelKind
 import io.github.zawa356.romlogger.core.model.ProfileRevision
 import io.github.zawa356.romlogger.core.remote.CommandJournal
@@ -630,7 +631,7 @@ class AppGraph(context: Context) {
     /** Definition fingerprint recorded in revisions: the vehicle catalog's in the daily build. */
     fun activeDefinitionFingerprint(): String = vehicle.let { v ->
         if (v == null) definitionFingerprint
-        else v.definitionFingerprint() ?: refuseStart("定義ファイルが読み込まれていません（設定 > 定義ファイル）")
+        else v.definitionFingerprint() ?: refuseStart(tr("定義XMLが読み込まれていません（設定 > 車両）"))
     }
 
     /** S6: reports a vehicle start refusal to the vehicle UI and throws it (no fallback to synthetic). */
@@ -659,19 +660,19 @@ class AppGraph(context: Context) {
             // Never drop items silently: a preset the loaded definition cannot map is refused.
             val unknown = profile.ecuParameters.filter { id -> productVocabulary.find(id) == null }
             if (unknown.isNotEmpty() && it.ui.value.mode.obd) {
-                refuseStart("「${profile.name}」に、この接続では使えない項目が${unknown.size}つあります。計測する項目を選び直してください")
+                refuseStart(tr("「{0}」に、この接続では使えない項目が{1}つあります。計測する項目を選び直してください", tr(profile.name), unknown.size))
             }
             if (unknown.isNotEmpty()) {
-                refuseStart("計測プロファイル「${profile.name}」の項目が定義にありません: " +
+                refuseStart(tr("計測プロファイル「{0}」の項目が定義にありません: ", tr(profile.name)) +
                     unknown.joinToString { id -> io.github.zawa356.romlogger.core.model.StandardParameters.byId(id)?.name ?: id } +
-                    "。別のプロファイルを選ぶか定義ファイルを確認してください")
+                    tr("。別のプロファイルを選ぶか定義ファイルを確認してください"))
             }
         }
         val rev = try {
             revisionFactory.createOrReuse(profile, fingerprint, reusable)
         } catch (e: io.github.zawa356.romlogger.core.config.profile.InvalidProfileException) {
             if (vehicle == null) throw e
-            refuseStart("計測プロファイル「${profile.name}」は使えません（${e.message}）")
+            refuseStart(tr("計測プロファイル「{0}」は使えません（{1}）", tr(profile.name), e.message))
         }
         lastRevision = rev
         lastRevisionScope = scope

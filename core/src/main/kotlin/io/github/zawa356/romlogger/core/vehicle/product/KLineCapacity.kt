@@ -2,6 +2,7 @@ package io.github.zawa356.romlogger.core.vehicle.product
 
 import io.github.zawa356.romlogger.core.acquisition.AcquisitionRequest
 import io.github.zawa356.romlogger.core.config.profile.ProfileLimits
+import io.github.zawa356.romlogger.core.i18n.tr
 import io.github.zawa356.romlogger.core.model.StandardParameters
 import io.github.zawa356.romlogger.core.util.Clock
 import io.github.zawa356.romlogger.core.vehicle.SsmDefinitionBinding
@@ -133,25 +134,23 @@ object KLineCapacity {
         limits: ProfileLimits = ProfileLimits(),
         timing: KLineSetting = KLineSetting(),
     ): String? {
-        if (ids.isEmpty()) return "ECU 項目が選択されていません"
-        if (ids.distinct().size != ids.size) return "ECU 項目が重複しています"
+        if (ids.isEmpty()) return tr("ECU 項目が選択されていません")
+        if (ids.distinct().size != ids.size) return tr("ECU 項目が重複しています")
         if (ids.size > limits.maxEcuParameters) {
-            return "ECU 項目が多すぎます（${ids.size} 件 > 上限 ${limits.maxEcuParameters} 件）。間引かずに拒否しました"
+            return tr("ECU 項目が多すぎます（{0} 件 > 上限 {1} 件）。間引かずに拒否しました", ids.size, limits.maxEcuParameters)
         }
         val fastest = targetHz == AcquisitionRequest.FASTEST
         if (!fastest && (!targetHz.isFinite() || targetHz !in limits.ecuHz)) {
-            return "ECU 取得周期 $targetHz Hz は範囲外です（${limits.ecuHz.start}〜${limits.ecuHz.endInclusive} Hz）"
+            return tr("ECU 取得周期 {0} Hz は範囲外です（{1}〜{2} Hz）", targetHz, limits.ecuHz.start, limits.ecuHz.endInclusive)
         }
         val bound = ids.mapNotNull { binding.addresses[it] }
         if (bound.isEmpty()) {
-            return "読み取れる ECU 項目がありません: " + ids.joinToString { "$it=${binding.statuses[it]?.support?.wire ?: "unknown"}" }
+            return tr("読み取れる ECU 項目がありません: ") + ids.joinToString { "$it=${binding.statuses[it]?.support?.wire ?: "unknown"}" }
         }
         if (fastest) return null
         val e = estimate(bound, timing)
         if (targetHz > e.recommendedMaxHz) {
-            return "K-Line 容量超過: ${bound.size} 項目（${e.addresses} アドレス、${e.requests} 要求）の推定周期 " +
-                "${fmt(e.cycleMs)} ms、推定上限 ${fmt(e.maxHz)} Hz（余裕 ${(MARGIN * 100).toInt()}% で ${fmt(e.recommendedMaxHz)} Hz）。" +
-                "要求 ${fmt(targetHz)} Hz は受け付けません。${fmt(floor1(e.recommendedMaxHz))} Hz 以下にするか項目を減らしてください"
+            return tr("K-Line 容量超過: {0} 項目（{1} アドレス、{2} 要求）の推定周期 {3} ms、推定上限 {4} Hz（余裕 {5}% で {6} Hz）。要求 {7} Hz は受け付けません。{8} Hz 以下にするか項目を減らしてください", bound.size, e.addresses, e.requests, fmt(e.cycleMs), fmt(e.maxHz), (MARGIN * 100).toInt(), fmt(e.recommendedMaxHz), fmt(targetHz), fmt(floor1(e.recommendedMaxHz)))
         }
         return null
     }

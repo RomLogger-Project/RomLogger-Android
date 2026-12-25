@@ -1,5 +1,6 @@
 package io.github.zawa356.romlogger.core.vehicle.daily
 
+import io.github.zawa356.romlogger.core.i18n.tr
 import io.github.zawa356.romlogger.core.util.Clock
 import io.github.zawa356.romlogger.core.vehicle.VehicleSafetyRefusedException
 import io.github.zawa356.romlogger.core.vehicle.VehicleTransport
@@ -282,9 +283,9 @@ class DailyVehicleAccess(
 
     /** User-facing (Japanese) refusal reason for [trigger], or null when a run may open the vehicle. */
     fun refusal(trigger: RunStartTrigger, usbAutoStartEnabled: Boolean): String? = when {
-        !acknowledgement.isAcknowledged -> "車両読取の安全確認（初回のみ）が済んでいません"
+        !acknowledgement.isAcknowledged -> tr("車両読取の安全確認（初回のみ）が済んでいません")
         trigger != RunStartTrigger.MANUAL && trigger != RunStartTrigger.REMOTE_REQUEST && !usbAutoStartEnabled ->
-            "自動開始では車両を読み取りません（USB 自動開始が OFF）。画面の開始ボタンから開始してください"
+            tr("自動開始では車両を読み取りません（USB 自動開始が OFF）。画面の開始ボタンから開始してください")
         else -> null
     }
 

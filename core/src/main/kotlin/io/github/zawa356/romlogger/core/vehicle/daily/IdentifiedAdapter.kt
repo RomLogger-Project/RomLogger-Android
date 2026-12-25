@@ -1,5 +1,6 @@
 package io.github.zawa356.romlogger.core.vehicle.daily
 
+import io.github.zawa356.romlogger.core.i18n.tr
 import io.github.zawa356.romlogger.core.vehicle.field.FieldVehicleLimits
 import java.util.Locale
 
@@ -11,17 +12,17 @@ data class IdentifiedAdapter(val deviceName: String, val firmware: String, val m
 
     val line: String
         get() = "OpenPort 2.0 / ${firmware.substringAfter(':').trim()} / " +
-            (millivolts?.let { "%.1f V".format(Locale.ROOT, it / 1000.0) } ?: "電圧読取不可") +
+            (millivolts?.let { "%.1f V".format(Locale.ROOT, it / 1000.0) } ?: tr("電圧読取不可")) +
             when {
-                !firmwareOk -> "（対応外のファームウェア）"
-                !voltageOk -> "（車両電圧 11.0〜15.5 V の範囲外）"
+                !firmwareOk -> tr("（対応外のファームウェア）")
+                !voltageOk -> tr("（車両電圧 11.0〜15.5 V の範囲外）")
                 else -> ""
             }
 
     internal val blocker: String?
         get() = when {
-            !firmwareOk -> "対応外のファームウェアです"
-            !voltageOk -> "車両電圧が範囲外です（11.0〜15.5 V）"
+            !firmwareOk -> tr("対応外のファームウェアです")
+            !voltageOk -> tr("車両電圧が範囲外です（11.0〜15.5 V）")
             else -> null
         }
 }
@@ -31,7 +32,7 @@ data class IdentifiedAdapter(val deviceName: String, val firmware: String, val m
  * a check that was not made (or was lost by unplugging) is no reason.
  */
 fun adapterStartBlocker(attachedName: String?, permitted: Boolean, known: IdentifiedAdapter?): String? = when {
-    attachedName == null -> "OpenPort が接続されていません"
-    !permitted -> "OpenPort の USB 使用許可がありません"
+    attachedName == null -> tr("OpenPort が接続されていません")
+    !permitted -> tr("OpenPort の USB 使用許可がありません")
     else -> known?.takeIf { it.deviceName == attachedName }?.blocker
 }

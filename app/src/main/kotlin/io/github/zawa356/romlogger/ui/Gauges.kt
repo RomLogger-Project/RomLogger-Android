@@ -37,6 +37,7 @@ import io.github.zawa356.romlogger.core.config.display.Freshness
 import io.github.zawa356.romlogger.core.config.display.GaugeValueFormatter
 import io.github.zawa356.romlogger.core.config.display.WarningLevel
 import io.github.zawa356.romlogger.core.config.display.WidgetDisplay
+import io.github.zawa356.romlogger.core.i18n.tr
 import io.github.zawa356.romlogger.core.model.Provenance
 import kotlin.math.cos
 import kotlin.math.sin
@@ -61,13 +62,13 @@ private class Note(val text: String, val color: Color)
  */
 private fun note(display: WidgetDisplay, missing: String?): Note? {
     val age = display.ageMs
-    val synthetic = if (display.provenance == Provenance.SYNTHETIC) "合成" else null
+    val synthetic = if (display.provenance == Provenance.SYNTHETIC) tr("合成") else null
     return when {
         missing != null -> Note(missing, MeterColors.Caution)
         display.freshness == Freshness.STALE && age != null ->
-            Note(listOfNotNull(synthetic, "古い ${GaugeValueFormatter.ageText(age)}").joinToString(" "), MeterColors.Caution)
+            Note(listOfNotNull(synthetic, tr("古い {0}", GaugeValueFormatter.ageText(age))).joinToString(" "), MeterColors.Caution)
         alerts(display) ->
-            Note(listOfNotNull(synthetic, if (display.warning == WarningLevel.HIGH) "▲ 上限" else "▼ 下限").joinToString(" "), MeterColors.Alert)
+            Note(listOfNotNull(synthetic, if (display.warning == WarningLevel.HIGH) tr("▲ 上限") else tr("▼ 下限")).joinToString(" "), MeterColors.Alert)
         synthetic != null -> Note(synthetic, MeterColors.Synthetic)
         else -> null
     }
@@ -76,7 +77,7 @@ private fun note(display: WidgetDisplay, missing: String?): Note? {
 private fun peakText(display: WidgetDisplay): String? {
     val low = display.peakLow ?: return null
     val high = display.peakHigh ?: return null
-    return "最小 ${low.text}  最大 ${high.text}"
+    return tr("最小 {0}  最大 {1}", low.text, high.text)
 }
 
 /**

@@ -4,6 +4,7 @@ import io.github.zawa356.romlogger.core.definitions.DefinedParameter
 import io.github.zawa356.romlogger.core.definitions.DefinedParameterKind
 import io.github.zawa356.romlogger.core.definitions.LoggerDefinition
 import io.github.zawa356.romlogger.core.definitions.ParameterCatalog
+import io.github.zawa356.romlogger.core.i18n.tr
 import io.github.zawa356.romlogger.core.model.ParameterDef
 import io.github.zawa356.romlogger.core.vehicle.EcuParameterStatus
 import io.github.zawa356.romlogger.core.vehicle.EcuParameterSupport
@@ -57,8 +58,8 @@ class DefinitionProductCatalog private constructor(
             else -> UnsupportedReason.ECU_ID_MISMATCH
         }
         val detail = when {
-            problem == UnsupportedReason.TRANSMISSION_NOT_SEEN -> "変速機のコンピューターの応答を確認できていません"
-            problem == UnsupportedReason.ECU_ID_MISMATCH && extra.isForOtherEcu(i, init) -> "別の世代の ECU 用の換算です（この ECU では誤った値になります）"
+            problem == UnsupportedReason.TRANSMISSION_NOT_SEEN -> tr("変速機のコンピューターの応答を確認できていません")
+            problem == UnsupportedReason.ECU_ID_MISMATCH && extra.isForOtherEcu(i, init) -> tr("別の世代の ECU 用の換算です（この ECU では誤った値になります）")
             else -> detailOf(problem, support)
         }
         return CatalogItem(i.def.parameterId, i.def.name, i.def.unit, i.kind, problem == null, problem, detail,
@@ -66,10 +67,10 @@ class DefinitionProductCatalog private constructor(
     }
 
     private fun detailOf(problem: UnsupportedReason?, support: EcuParameterSupport?): String = when (problem) {
-            null -> "定義上は読取可能（実 ECU 未確認）"
-            UnsupportedReason.NOT_SUPPORTED_BY_ECU -> "ECU の対応ビットが未設定です"
-            UnsupportedReason.ECU_ID_MISMATCH -> if (support == null) "ECU 固有項目: ECU 未接続（接続後に ROM ID で判定）" else "接続中の ECU 用のアドレスが定義にありません"
-            else -> "変換・格納型を安全に評価できません"
+            null -> tr("定義上は読取可能（実 ECU 未確認）")
+            UnsupportedReason.NOT_SUPPORTED_BY_ECU -> tr("ECU の対応ビットが未設定です")
+            UnsupportedReason.ECU_ID_MISMATCH -> if (support == null) tr("ECU 固有項目: ECU 未接続（接続後に ROM ID で判定）") else tr("接続中の ECU 用のアドレスが定義にありません")
+            else -> tr("変換・格納型を安全に評価できません")
     }
 
     override fun gauge(parameterId: String): GaugeHint? {
@@ -148,11 +149,11 @@ class DefinitionProductCatalog private constructor(
         is Resolution.Unavailable -> Pick.No(r.reason, r.detail, wireDetailOf(r.reason))
         is Resolution.EcuSpecific -> {
             if (init == null) {
-                Pick.No(UnsupportedReason.ECU_ID_MISMATCH, "ECU 固有項目: ECU 未接続（接続後に ROM ID で判定）",
+                Pick.No(UnsupportedReason.ECU_ID_MISMATCH, tr("ECU 固有項目: ECU 未接続（接続後に ROM ID で判定）"),
                     "ECU-specific parameter but ECU not initialised")
             } else {
                 pickByRomId(r.candidates, init)
-                    ?: Pick.No(UnsupportedReason.ECU_ID_MISMATCH, "接続中の ECU 用のアドレスが定義にありません",
+                    ?: Pick.No(UnsupportedReason.ECU_ID_MISMATCH, tr("接続中の ECU 用のアドレスが定義にありません"),
                         "no address for this ECU ID")
             }
         }
@@ -178,7 +179,7 @@ class DefinitionProductCatalog private constructor(
         return when (matches.size) {
             0 -> null
             1 -> Pick.Use(matches.single())
-            else -> Pick.No(UnsupportedReason.AMBIGUOUS, "接続中の ECU 用の候補が ${matches.size} 件あり、推測しません",
+            else -> Pick.No(UnsupportedReason.AMBIGUOUS, tr("接続中の ECU 用の候補が {0} 件あり、推測しません", matches.size),
                 "ambiguous: ${matches.size} ECU-specific candidates")
         }
     }
@@ -195,15 +196,15 @@ class DefinitionProductCatalog private constructor(
             is Pick.Use -> {
                 val name = pick.parameter.name.trim()
                 if (init == null && r is Resolution.Standard) {
-                    CatalogItem(std.parameterId, name, std.unit, kind, available = true, detail = "定義上は読取可能（実 ECU 未確認）")
+                    CatalogItem(std.parameterId, name, std.unit, kind, available = true, detail = tr("定義上は読取可能（実 ECU 未確認）"))
                 } else {
                     val st = bind(listOf(std.parameterId), init).statuses.getValue(std.parameterId)
                     when (st.support) {
                         EcuParameterSupport.NOT_SUPPORTED ->
-                            unavailable(UnsupportedReason.NOT_SUPPORTED_BY_ECU, "ECU の対応ビットが未設定です", kind, name)
+                            unavailable(UnsupportedReason.NOT_SUPPORTED_BY_ECU, tr("ECU の対応ビットが未設定です"), kind, name)
                         EcuParameterSupport.POSSIBLY_SUPPORTED ->
-                            CatalogItem(std.parameterId, name, std.unit, kind, available = true, detail = "定義上は読取可能（実 ECU 未確認）")
-                        else -> unavailable(UnsupportedReason.CONVERSION_UNSUPPORTED, "変換・格納型を安全に評価できません", kind, name)
+                            CatalogItem(std.parameterId, name, std.unit, kind, available = true, detail = tr("定義上は読取可能（実 ECU 未確認）"))
+                        else -> unavailable(UnsupportedReason.CONVERSION_UNSUPPORTED, tr("変換・格納型を安全に評価できません"), kind, name)
                     }
                 }
             }

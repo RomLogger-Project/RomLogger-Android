@@ -18,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.zawa356.romlogger.core.i18n.tr
 import io.github.zawa356.romlogger.core.remote.display.RemoteDisplayStatus
 import io.github.zawa356.romlogger.service.NoteLevel
 import io.github.zawa356.romlogger.service.RuntimeNote
@@ -89,17 +90,17 @@ fun RuntimeSection(ui: RuntimeUi, callbacks: RuntimeCallbacks, modifier: Modifie
 fun PermissionSection(ui: RuntimeUi, callbacks: RuntimeCallbacks) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (ui.permissionNotes.isEmpty()) {
-            Text("権限: 問題なし", color = MeterColors.Ok)
+            Text(tr("権限: 問題なし"), color = MeterColors.Ok)
         } else {
             for (n in ui.permissionNotes) {
-                Text("・${n.text}", color = if (n.level == NoteLevel.CAUTION) MeterColors.Caution else MeterColors.Dim)
+                Text(tr("・{0}", n.text), color = if (n.level == NoteLevel.CAUTION) MeterColors.Caution else MeterColors.Dim)
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedButton(onClick = callbacks.onRequestPermissions, enabled = ui.canRequestPermissions) { Text("権限を許可") }
-            OutlinedButton(onClick = callbacks.onOpenAppSettings) { Text("アプリ設定を開く") }
+            OutlinedButton(onClick = callbacks.onRequestPermissions, enabled = ui.canRequestPermissions) { Text(tr("権限を許可")) }
+            OutlinedButton(onClick = callbacks.onOpenAppSettings) { Text(tr("アプリ設定を開く")) }
         }
-        Hint("許可しなくても記録できます。")
+        Hint(tr("許可しなくても記録できます。"))
     }
 }
 
@@ -108,18 +109,17 @@ fun PermissionSection(ui: RuntimeUi, callbacks: RuntimeCallbacks) {
 fun UsbAutoStartSection(ui: RuntimeUi, callbacks: RuntimeCallbacks, showStatus: Boolean) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("USB接続で記録を自動開始", color = MeterColors.Text, modifier = Modifier.weight(1f))
+            Text(tr("USB接続で記録を自動開始"), color = MeterColors.Text, modifier = Modifier.weight(1f))
             Switch(checked = ui.usbAutoStart, onCheckedChange = callbacks.onSetUsbAutoStart)
         }
-        Hint("アダプターが外れて${UsbAutoStartController.DEFAULT_DETACH_GRACE_MS / 1000}秒たつと止まります。" +
-            "停止ボタンで止めた後は、次にエンジンをかけるまで自動では始まりません。")
+        Hint(tr("アダプターが外れて{0}秒たつと止まります。停止ボタンで止めた後は、次にエンジンをかけるまで自動では始まりません。", UsbAutoStartController.DEFAULT_DETACH_GRACE_MS / 1000))
         if (showStatus) UsbStatusLine(ui)
     }
 }
 
 @Composable
 fun UsbStatusLine(ui: RuntimeUi) {
-    Text("USB: ${ui.usbStatus ?: "接続なし"}", color = MeterColors.GaugeText)
+    Text("USB: ${ui.usbStatus ?: tr("接続なし")}", color = MeterColors.GaugeText)
 }
 
 /** GNSS upload privacy switch (S3-D). */
@@ -127,11 +127,11 @@ fun UsbStatusLine(ui: RuntimeUi) {
 fun GnssUploadSection(ui: RuntimeUi, callbacks: RuntimeCallbacks) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("位置情報（GNSS）をServerへ送信", color = MeterColors.Text, modifier = Modifier.weight(1f))
+            Text(tr("位置情報（GNSS）をServerへ送信"), color = MeterColors.Text, modifier = Modifier.weight(1f))
             Switch(checked = ui.gnssUpload, onCheckedChange = callbacks.onSetGnssUpload)
         }
-        Hint("OFFの間の位置は端末にだけ残り、後でONに戻しても送信しません。")
-        if (ui.gnssUploadPending) Text("切替を反映中…（通信中の送信の完了を待っています）", color = MeterColors.Caution)
+        Hint(tr("OFFの間の位置は端末にだけ残り、後でONに戻しても送信しません。"))
+        if (ui.gnssUploadPending) Text(tr("切替を反映中…（通信中の送信の完了を待っています）"), color = MeterColors.Caution)
         if (ui.gnssUploadFailed) Text(gnssUploadFailureText(ui.gnssUpload), color = MeterColors.Caution)
     }
 }
@@ -142,12 +142,12 @@ fun RemotePermissionSection(ui: RuntimeUi, callbacks: RuntimeCallbacks) {
     if (!ui.remotePermissionAvailable) return
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("AIからの操作を許可", color = MeterColors.Text, modifier = Modifier.weight(1f))
+            Text(tr("AIからの操作を許可"), color = MeterColors.Text, modifier = Modifier.weight(1f))
             Switch(checked = ui.remotePermission, onCheckedChange = callbacks.onSetRemotePermission)
         }
-        Hint("計測する項目と画面表示の変更、記録の開始ができます。ECUへの書き込みは行いません。")
+        Hint(tr("計測する項目と画面表示の変更、記録の開始ができます。ECUへの書き込みは行いません。"))
         ui.remoteDisplay.lastProblem?.let {
-            Text("前回の表示変更は反映していません（${displayReasonText(it)}）", color = MeterColors.GaugeText)
+            Text(tr("前回の表示変更は反映していません（{0}）", displayReasonText(it)), color = MeterColors.GaugeText)
         }
         if (ui.aiChangesSuspended) AiSuspensionSection(callbacks)
     }
@@ -157,32 +157,32 @@ fun RemotePermissionSection(ui: RuntimeUi, callbacks: RuntimeCallbacks) {
 @Composable
 fun AiSuspensionSection(callbacks: RuntimeCallbacks) {
     var confirming by remember { mutableStateOf(false) }
-    Text("Serverの指示により、遠隔からの計測変更を停止中です。許可をONにし直しても、アプリを再起動しても解除されません。",
+    Text(tr("Serverの指示により、遠隔からの計測変更を停止中です。許可をONにし直しても、アプリを再起動しても解除されません。"),
         color = MeterColors.Caution)
-    OutlinedButton(onClick = { confirming = true }) { Text("遠隔変更の停止を解除") }
+    OutlinedButton(onClick = { confirming = true }) { Text(tr("遠隔変更の停止を解除")) }
     if (confirming) {
         AlertDialog(
             onDismissRequest = { confirming = false },
-            title = { Text("遠隔変更の停止を解除しますか？") },
-            text = { Text("解除後は、許可がONで記録中のときに新しい計測変更を受け取ります。停止中に断った変更は実行しません。") },
-            confirmButton = { TextButton(onClick = { confirming = false; callbacks.onResumeAiChanges() }) { Text("解除する") } },
-            dismissButton = { TextButton(onClick = { confirming = false }) { Text("やめる") } },
+            title = { Text(tr("遠隔変更の停止を解除しますか？")) },
+            text = { Text(tr("解除後は、許可がONで記録中のときに新しい計測変更を受け取ります。停止中に断った変更は実行しません。")) },
+            confirmButton = { TextButton(onClick = { confirming = false; callbacks.onResumeAiChanges() }) { Text(tr("解除する")) } },
+            dismissButton = { TextButton(onClick = { confirming = false }) { Text(tr("やめる")) } },
         )
     }
 }
 
 /** Reasons of display delivery v1 (§6) in plain words; unknown ones are shown as they are. */
 internal fun displayReasonText(reason: String): String = when (reason) {
-    "expired", "expired_while_held" -> "期限切れ"
-    "rejected_by_user" -> "この端末で取り消し"
-    "remote_changes_not_permitted" -> "許可がOFF"
-    "local_safety_gate:logging_stopped_by_user" -> "記録を停止したため"
-    "local_safety_gate:ai_changes_suspended" -> "Serverの停止指示中"
-    "linked_plan_not_applied" -> "対象の計測変更が適用されていない"
-    "display_preset_invalid" -> "表示の内容が不正または未対応"
-    "display_preset_version_not_newer" -> "古い版"
-    "wrong_target" -> "別の端末・車両宛て"
-    "display_save_failed" -> "保存に失敗"
+    "expired", "expired_while_held" -> tr("期限切れ")
+    "rejected_by_user" -> tr("この端末で取り消し")
+    "remote_changes_not_permitted" -> tr("許可がOFF")
+    "local_safety_gate:logging_stopped_by_user" -> tr("記録を停止したため")
+    "local_safety_gate:ai_changes_suspended" -> tr("Serverの停止指示中")
+    "linked_plan_not_applied" -> tr("対象の計測変更が適用されていない")
+    "display_preset_invalid" -> tr("表示の内容が不正または未対応")
+    "display_preset_version_not_newer" -> tr("古い版")
+    "wrong_target" -> tr("別の端末・車両宛て")
+    "display_save_failed" -> tr("保存に失敗")
     else -> reason
 }
 
@@ -191,20 +191,20 @@ internal fun displayReasonText(reason: String): String = when (reason) {
 fun RemoteSessionSection(ui: RuntimeUi, callbacks: RuntimeCallbacks, includeAcknowledge: Boolean) {
     if (!ui.remoteTestAvailable) return
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("遠隔計測変更の試験（停車中・所有者のみ）", color = MeterColors.Text)
+        Text(tr("遠隔計測変更の試験（停車中・所有者のみ）"), color = MeterColors.Text)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedButton(onClick = { callbacks.onRemoteTestSession(true) }) { Text("この記録で試験を開始") }
-            OutlinedButton(onClick = { callbacks.onRemoteTestSession(false) }) { Text("終了") }
+            OutlinedButton(onClick = { callbacks.onRemoteTestSession(true) }) { Text(tr("この記録で試験を開始")) }
+            OutlinedButton(onClick = { callbacks.onRemoteTestSession(false) }) { Text(tr("終了")) }
         }
         if (ui.aiChangesSuspended && !ui.remotePermissionAvailable) AiSuspensionSection(callbacks)
         if (includeAcknowledge) UnknownRemoteAckButton(callbacks)
-        Hint("記録中だけ使えます。60分で自動的に終わります。")
+        Hint(tr("記録中だけ使えます。60分で自動的に終わります。"))
     }
 }
 
 @Composable
 fun UnknownRemoteAckButton(callbacks: RuntimeCallbacks) {
-    OutlinedButton(onClick = callbacks.onAcknowledgeUnknown) { Text("結果不明の遠隔指示を確認済みにする") }
+    OutlinedButton(onClick = callbacks.onAcknowledgeUnknown) { Text(tr("結果不明の遠隔指示を確認済みにする")) }
 }
 
 /** Debug/Lab acquisition mode switch (S3-C C-6); only where the build allows it. */
@@ -213,10 +213,10 @@ fun DeviceSensorSection(ui: RuntimeUi, callbacks: RuntimeCallbacks) {
     if (!ui.deviceSensorModeAvailable) return
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("【debug】端末のGNSS/IMUを実測で記録", color = MeterColors.Text, modifier = Modifier.weight(1f))
+            Text(tr("【debug】端末のGNSS/IMUを実測で記録"), color = MeterColors.Text, modifier = Modifier.weight(1f))
             Switch(checked = ui.deviceSensorMode, onCheckedChange = callbacks.onSetDeviceSensorMode)
         }
-        Hint("次の記録から、GNSSとIMUを端末のセンサーで実測します。ECUは取得しません。")
+        Hint(tr("次の記録から、GNSSとIMUを端末のセンサーで実測します。ECUは取得しません。"))
     }
 }
 
@@ -226,8 +226,7 @@ fun DeviceSensorSection(ui: RuntimeUi, callbacks: RuntimeCallbacks) {
  */
 internal fun gnssUploadFailureText(requestedOn: Boolean): String =
     if (requestedOn) {
-        "位置情報の送信ONを保存できませんでした。今は送信しますが、アプリを再起動すると前回保存された設定（OFFの可能性があります）に戻ります。もう一度ONにしてください。"
+        tr("位置情報の送信ONを保存できませんでした。今は送信しますが、アプリを再起動すると前回保存された設定（OFFの可能性があります）に戻ります。もう一度ONにしてください。")
     } else {
-        "位置情報の送信OFFを保存できませんでした。今は送信しませんが、このままアプリを再起動すると" +
-            "位置情報の送信が再開します（OFFの間の記録は送信しません）。もう一度OFFにしてください。"
+        tr("位置情報の送信OFFを保存できませんでした。今は送信しませんが、このままアプリを再起動すると位置情報の送信が再開します（OFFの間の記録は送信しません）。もう一度OFFにしてください。")
     }

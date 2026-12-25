@@ -20,6 +20,7 @@ import androidx.core.content.ContextCompat
 import io.github.zawa356.romlogger.MainActivity
 import io.github.zawa356.romlogger.RomLoggerApplication
 import io.github.zawa356.romlogger.core.acquisition.LoggerState
+import io.github.zawa356.romlogger.core.i18n.tr
 import io.github.zawa356.romlogger.core.vehicle.daily.RunStartTrigger
 import io.github.zawa356.romlogger.vehicle.VehicleStartRefused
 import io.github.zawa356.romlogger.sync.SyncCoordinator
@@ -148,7 +149,7 @@ class MeasurementService : Service() {
                     is NotImplementedError -> Log.e(TAG, "session not wired (pre-integration build)")
                     else -> {
                         Log.e(TAG, "session start failed: ${error.javaClass.simpleName}")
-                        val m = "記録を開始できませんでした。設定を確認してから開始し直してください"
+                        val m = tr("記録を開始できませんでした。設定を確認してから開始し直してください")
                         notifyStartRefused(m)
                         runCatching { graph.vehicle?.onStartRefused(m) }
                     }
@@ -159,7 +160,7 @@ class MeasurementService : Service() {
             }
         }
         when (seq.requestStart(callbacks) { attempt ->
-            val m = "アダプター確認または定義ファイルの読込中のため開始できませんでした。終わってから開始し直してください"
+            val m = tr("アダプター確認または定義ファイルの読込中のため開始できませんでした。終わってから開始し直してください")
             notifyStartRefused(m)
             runCatching { graph.vehicle?.onStartRefused(m) }
             runCatching { graph.recordingReceiver.onStartFailed("maintenance_running") }
@@ -368,7 +369,7 @@ class MeasurementService : Service() {
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             nm.notify(REFUSED_NOTIFICATION_ID, NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.stat_notify_error)
-                .setContentTitle("記録を開始できません")
+                .setContentTitle(tr("記録を開始できません"))
                 .setContentText(message)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(message))
                 .setAutoCancel(true)
@@ -387,14 +388,14 @@ class MeasurementService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle(if (asWaiting) "RomLogger 待機中" else "RomLogger 計測中")
-            .setContentText(if (asWaiting) "記録は停止しています。AIからの記録開始を待っています" else "記録と送信をバックグラウンドで継続しています")
+            .setContentTitle(if (asWaiting) tr("RomLogger 待機中") else tr("RomLogger 計測中"))
+            .setContentText(if (asWaiting) tr("記録は停止しています。AIからの記録開始を待っています") else tr("記録と送信をバックグラウンドで継続しています"))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(open)
-            .addAction(0, if (asWaiting) "待機を終了" else "停止", stop)
+            .addAction(0, if (asWaiting) tr("待機を終了") else tr("記録停止"), stop)
             .build()
     }
 
@@ -445,8 +446,8 @@ class MeasurementService : Service() {
             val nm = context.getSystemService(NotificationManager::class.java) ?: return
             if (nm.getNotificationChannel(CHANNEL_ID) != null) return
             nm.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "計測サービス", NotificationManager.IMPORTANCE_LOW).apply {
-                    description = "計測中の常駐通知"
+                NotificationChannel(CHANNEL_ID, tr("計測サービス"), NotificationManager.IMPORTANCE_LOW).apply {
+                    description = tr("計測中の常駐通知")
                     setShowBadge(false)
                 }
             )

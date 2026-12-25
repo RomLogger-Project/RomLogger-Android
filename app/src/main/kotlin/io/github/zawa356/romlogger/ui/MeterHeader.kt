@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import io.github.zawa356.romlogger.core.acquisition.LoggerState
 import io.github.zawa356.romlogger.core.acquisition.SourceStatus
 import io.github.zawa356.romlogger.core.config.display.GaugeValueFormatter
+import io.github.zawa356.romlogger.core.i18n.tr
 import io.github.zawa356.romlogger.core.model.ChannelKind
 import io.github.zawa356.romlogger.core.sync.SyncPhase
 import io.github.zawa356.romlogger.vehicle.VehicleSourceMode
@@ -56,24 +57,24 @@ internal fun headerItems(state: MeterUiState): List<HeaderItem> {
     fun failure(text: String) = HeaderItem(text, MeterColors.Warn, bold = true)
     fun detail(text: String) = HeaderItem(text, MeterColors.GaugeText)
     return buildList {
-        state.writeFailure?.let { add(failure("保存失敗: $it")) }
-        sync.authError?.let { add(failure("認証エラー: $it")) }
-        if (vehicle != null && !logging && vehicle.startBlockers.isNotEmpty()) add(caution("開始前に必要: " + vehicle.startBlockers.joinToString("・")))
+        state.writeFailure?.let { add(failure(tr("保存失敗: {0}", it))) }
+        sync.authError?.let { add(failure(tr("認証エラー: {0}", it))) }
+        if (vehicle != null && !logging && vehicle.startBlockers.isNotEmpty()) add(caution(tr("開始前に必要: ") + vehicle.startBlockers.joinToString(tr("・"))))
         vehicle?.message?.let { add(caution(it)) }
         for (c in state.cautions) add(caution(c))
-        state.lastObservedAgeMs?.takeIf { it > NO_DATA_MS }?.let { add(caution("最終受信から ${GaugeValueFormatter.ageText(it)}")) }
+        state.lastObservedAgeMs?.takeIf { it > NO_DATA_MS }?.let { add(caution(tr("最終受信から {0}", GaugeValueFormatter.ageText(it)))) }
         for (m in state.measurement) if (m.caution) add(caution(m.text))
-        if (sync.quarantined > 0) add(HeaderItem("隔離 ${sync.quarantined}", MeterColors.Caution))
-        if (state.dropCount > 0) add(HeaderItem("欠落 ${state.dropCount}", MeterColors.Caution))
-        vehicle?.let { add(detail("ECU接続: ${it.linkLine}")) }
+        if (sync.quarantined > 0) add(HeaderItem(tr("隔離 {0}", sync.quarantined), MeterColors.Caution))
+        if (state.dropCount > 0) add(HeaderItem(tr("欠落 {0}", state.dropCount), MeterColors.Caution))
+        vehicle?.let { add(detail(tr("ECU接続: {0}", it.linkLine))) }
         for (s in state.sources) add(HeaderItem("${channelLabel(s.channel)}:${sourceLabel(s.status)}", sourceColor(s.status)))
         add(HeaderItem(syncLabel(sync.phase), syncColor(sync.phase)))
-        add(detail("未送信 ${sync.pendingRecords?.toString() ?: "?"}"))
-        sync.lastAckAgeMs?.let { add(detail("最終ACK ${GaugeValueFormatter.ageText(it)}前")) }
+        add(detail(tr("未送信 {0}", sync.pendingRecords?.toString() ?: "?")))
+        sync.lastAckAgeMs?.let { add(detail(tr("最終ACK {0}前", GaugeValueFormatter.ageText(it)))) }
         for (m in state.measurement) if (!m.caution) add(detail(m.text))
         state.recentHz?.let { add(detail(String.format(Locale.ROOT, "%.1fHz", it))) }
-        state.profileName?.let { add(detail("プロファイル: $it")) }
-        add(detail("表示: ${state.presetName}"))
+        state.profileName?.let { add(detail(tr("プロファイル: {0}", it))) }
+        add(detail(tr("表示: {0}", state.presetName)))
         for (n in state.notes) add(detail(n))
         state.usbAttach?.let { add(detail(it)) }
         state.runShortId?.let { add(detail("run $it")) }
@@ -88,10 +89,11 @@ internal data class StatusMessage(val text: String, val color: Color)
 
 /** The start of a message, short enough to be read at a glance; the details screen has the whole text. */
 internal fun shortText(text: String): String {
-    val end = listOf("（", "→", "。", " [").map { text.indexOf(it) }.filter { it > 0 }.minOrNull() ?: text.length
+    val end = listOf("（", "→", "。", " [", " (", ". ").map { text.indexOf(it) }.filter { it > 0 }.minOrNull() ?: text.length
     val first = text.take(end).trim()
     val colon = first.indexOf(": ")
-    return if (first.length > 14 && colon > 0) first.take(colon) else first
+    val width = first.length + first.count { it.code > 0xFF } // Japanese letters are twice as wide
+    return if (width > 22 && colon > 0) first.take(colon) else first
 }
 
 /** The one thing the driver needs to know: the most important problem, or that all is well. */
@@ -102,33 +104,33 @@ internal fun statusMessage(state: MeterUiState): StatusMessage {
     val starting = state.loggerState == LoggerState.STARTING
     fun failure(text: String) = StatusMessage(text, MeterColors.Warn)
     fun caution(text: String) = StatusMessage(text, MeterColors.Caution)
-    if (state.writeFailure != null) return failure("記録を保存できません")
-    if (sync.authError != null) return failure("Serverに接続を拒否されました")
+    if (state.writeFailure != null) return failure(tr("記録を保存できません"))
+    if (sync.authError != null) return failure(tr("Serverに接続を拒否されました"))
     if (vehicle != null && !logging && !starting && vehicle.startBlockers.isNotEmpty()) {
         val more = vehicle.startBlockers.size - 1
-        return caution("開始前に必要: ${shortText(vehicle.startBlockers.first())}" + if (more > 0) " ほか${more}件" else "")
+        return caution(tr("開始前に必要: {0}", shortText(vehicle.startBlockers.first())) + if (more > 0) tr(" ほか{0}件", more) else "")
     }
     vehicle?.message?.let { return caution(shortText(it)) }
     if (logging) {
         when (val ecu = state.sources.firstOrNull { it.channel == ChannelKind.ECU }?.status) {
             null, SourceStatus.RUNNING -> Unit
-            SourceStatus.IDLE, SourceStatus.CONNECTING -> return caution(vehicle?.let { ecuLine(it.linkLine) } ?: "ECU 接続中")
+            SourceStatus.IDLE, SourceStatus.CONNECTING -> return caution(vehicle?.let { ecuLine(it.linkLine) } ?: tr("ECU 接続中"))
             else -> return caution(vehicle?.let { ecuLine(it.linkLine) } ?: "ECU ${sourceLabel(ecu)}")
         }
-        state.lastObservedAgeMs?.takeIf { it > NO_DATA_MS }?.let { return caution("データが届いていません") }
+        state.lastObservedAgeMs?.takeIf { it > NO_DATA_MS }?.let { return caution(tr("データが届いていません")) }
     }
-    if (sync.phase == SyncPhase.INCOMPATIBLE || sync.phase == SyncPhase.ERROR) return caution("Serverへ送信できません")
+    if (sync.phase == SyncPhase.INCOMPATIBLE || sync.phase == SyncPhase.ERROR) return caution(tr("Serverへ送信できません"))
     if (sync.phase == SyncPhase.BACKOFF && (sync.lastAckAgeMs ?: Long.MAX_VALUE) > NOT_SENT_MS) {
-        return caution("送信待ち ${sync.pendingRecords ?: 0}件")
+        return caution(tr("送信待ち {0}件", sync.pendingRecords ?: 0))
     }
     state.cautions.firstOrNull()?.let { return caution(shortText(it)) }
-    if (sync.quarantined > 0) return caution("送信できない記録 ${sync.quarantined}件")
-    if (state.dropCount > 0) return caution("記録の欠落 ${state.dropCount}件")
+    if (sync.quarantined > 0) return caution(tr("送信できない記録 {0}件", sync.quarantined))
+    if (state.dropCount > 0) return caution(tr("記録の欠落 {0}件", state.dropCount))
     return when {
-        starting -> caution("接続中")
-        logging -> StatusMessage("正常", MeterColors.Ok)
-        state.loggerState == LoggerState.ERROR -> failure("記録を続けられません")
-        else -> StatusMessage("準備完了", MeterColors.GaugeText)
+        starting -> caution(tr("接続中"))
+        logging -> StatusMessage(tr("正常"), MeterColors.Ok)
+        state.loggerState == LoggerState.ERROR -> failure(tr("記録を続けられません"))
+        else -> StatusMessage(tr("準備完了"), MeterColors.GaugeText)
     }
 }
 
@@ -164,7 +166,7 @@ fun StartStopButton(loggerState: LoggerState, onStart: () -> Unit, onStop: () ->
         shape = RoundedCornerShape(8.dp),
         contentPadding = PaddingValues(horizontal = 18.dp),
         modifier = modifier.height(48.dp),
-    ) { BarText(if (running) "記録停止" else "記録開始", if (running) MeterColors.Text else Color.Black, 20.dp) }
+    ) { BarText(if (running) tr("記録停止") else tr("記録開始"), if (running) MeterColors.Text else Color.Black, 20.dp) }
 }
 
 @Composable
@@ -173,7 +175,7 @@ private fun DisplayButton(name: String, menu: DisplayMenu, modifier: Modifier = 
     Box(modifier) {
         Row(
             Modifier.height(48.dp).clip(RoundedCornerShape(8.dp)).background(MeterColors.Track)
-                .clickable(onClickLabel = "表示を切り替える") { open = true }.padding(horizontal = 12.dp),
+                .clickable(onClickLabel = tr("表示を切り替える")) { open = true }.padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             FitText(name, MeterColors.Text, 20.dp, Modifier.width(104.dp).fillMaxHeight(), maxLines = 2, weight = FontWeight.Bold)
@@ -188,7 +190,7 @@ private fun DisplayButton(name: String, menu: DisplayMenu, modifier: Modifier = 
                 )
             }
             HorizontalDivider(color = MeterColors.Dim)
-            DropdownMenuItem(text = { BarText("最大・最小をリセット", MeterColors.Text, 20.dp) }, onClick = { open = false; menu.onClearPeaks() },
+            DropdownMenuItem(text = { BarText(tr("最大・最小をリセット"), MeterColors.Text, 20.dp) }, onClick = { open = false; menu.onClearPeaks() },
                 modifier = Modifier.height(56.dp))
         }
     }
@@ -212,7 +214,7 @@ fun StatusBar(
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val settings = @Composable {
             Box(Modifier.height(48.dp).clip(RoundedCornerShape(8.dp)).background(MeterColors.Track).clickable(onClick = onOpenSettings)
-                .padding(horizontal = 14.dp), contentAlignment = Alignment.Center) { BarText("設定", MeterColors.Text, 20.dp) }
+                .padding(horizontal = 14.dp), contentAlignment = Alignment.Center) { BarText(tr("設定"), MeterColors.Text, 20.dp) }
         }
         val barModifier = Modifier.fillMaxWidth().height(BAR_HEIGHT).padding(horizontal = 6.dp)
         if (maxWidth < 700.dp) {
@@ -251,10 +253,10 @@ private fun MessagePart(state: MeterUiState, onOpenDiagnostics: () -> Unit, modi
     Row(modifier.fillMaxHeight().clickable(onClick = onOpenDiagnostics).semantics { contentDescription = OPEN_DIAGNOSTICS },
         Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
         if (synthetic) {
-            BarText("合成データ", Color.Black, 20.dp, Modifier.background(MeterColors.Synthetic, RoundedCornerShape(4.dp)).padding(horizontal = 8.dp))
+            BarText(tr("合成データ"), Color.Black, 20.dp, Modifier.background(MeterColors.Synthetic, RoundedCornerShape(4.dp)).padding(horizontal = 8.dp))
         }
         FitText(message.text + " ›", message.color, 26.dp, Modifier.weight(1f).height(52.dp), maxLines = 2, weight = FontWeight.Bold, align = Alignment.CenterStart)
     }
 }
 
-internal const val OPEN_DIAGNOSTICS = "${DIAGNOSTICS_TITLE}を開く"
+internal val OPEN_DIAGNOSTICS: String get() = tr("{0}を開く", DIAGNOSTICS_TITLE)

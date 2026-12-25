@@ -3,6 +3,7 @@ package io.github.zawa356.romlogger.vehicle
 import android.net.Uri
 import io.github.zawa356.romlogger.core.acquisition.SourceBinding
 import io.github.zawa356.romlogger.core.definitions.ParameterCatalog
+import io.github.zawa356.romlogger.core.i18n.tr
 import io.github.zawa356.romlogger.core.vehicle.product.GaugeHint
 import io.github.zawa356.romlogger.core.vehicle.product.ServerDefinitionStatus
 import io.github.zawa356.romlogger.j2534.product.MakerSet
@@ -123,7 +124,7 @@ interface VehicleFeature {
      * [restoreBindings]: the one link allowed for it. [awaitRestored]: as [awaitSwitchReady] for that link.
      */
     fun restoreRefusal(failure: String): String? = "not_supported"
-    fun restoreBindings(ecuIds: List<String>, targetHz: Double): List<SourceBinding> = throw VehicleStartRefused("復帰に対応していません")
+    fun restoreBindings(ecuIds: List<String>, targetHz: Double): List<SourceBinding> = throw VehicleStartRefused(tr("復帰に対応していません"))
     fun awaitRestored(timeoutMs: Long, aborted: () -> Boolean): String? = null
     fun switchEvidence(): kotlinx.serialization.json.JsonObject = kotlinx.serialization.json.JsonObject(emptyMap())
 
@@ -244,7 +245,7 @@ data class VehicleUi(
     /** Continuous answers and block reads are used where they work. */
     val fastReads: Boolean = true,
     /** Adapter identification line, e.g. "OpenPort 2.0 / FW 1.17 / 12.6 V", or a reason. */
-    val adapterLine: String = "未確認",
+    val adapterLine: String = tr("未確認"),
     val adapterOk: Boolean = false,
     val definition: DefinitionUi? = null,
     /** Last import failure (old catalog kept). */
@@ -256,7 +257,7 @@ data class VehicleUi(
     /** Expected cycles per second of the measurement presets without a fixed rate (by profile ID), from their addresses. */
     val expectedHz: Map<String, Double> = emptyMap(),
     /** ECU link during a run: "停止中" / "接続中" / "読取中" / "再接続 1/3" / error text. */
-    val linkLine: String = "停止中",
+    val linkLine: String = tr("停止中"),
     /** Missing readiness items for a vehicle start (empty = ready). */
     val startBlockers: List<String> = emptyList(),
     val busy: Boolean = false,

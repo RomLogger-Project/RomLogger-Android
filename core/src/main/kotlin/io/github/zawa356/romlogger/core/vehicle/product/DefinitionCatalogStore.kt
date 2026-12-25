@@ -3,6 +3,7 @@ package io.github.zawa356.romlogger.core.vehicle.product
 import io.github.zawa356.romlogger.core.definitions.DefinitionLimits
 import io.github.zawa356.romlogger.core.definitions.DefinitionParseException
 import io.github.zawa356.romlogger.core.definitions.LoggerDefinitionParser
+import io.github.zawa356.romlogger.core.i18n.tr
 import io.github.zawa356.romlogger.core.util.Clock
 
 /**
@@ -65,7 +66,7 @@ class DefinitionCatalogStore(
         } catch (e: Exception) {
             // The metadata still points at the old XML; remove only the new, uncommitted XML.
             if (fp != oldFp) runCatching { files.delete(xmlName) }
-            return ImportResult.Rejected("定義の保存に失敗しました（旧定義を維持）: ${e.javaClass.simpleName}", storageFailed = true)
+            return ImportResult.Rejected(tr("定義の保存に失敗しました（旧定義を維持）: {0}", e.javaClass.simpleName), storageFailed = true)
         }
         current = catalog
         restoreProblem = null
@@ -101,22 +102,22 @@ class DefinitionCatalogStore(
     }
 
     private fun validate(bytes: ByteArray, label: String, importedAtMs: Long, synthetic: Boolean): Validated {
-        if (bytes.isEmpty()) return Validated.Bad("定義ファイルが空です")
+        if (bytes.isEmpty()) return Validated.Bad(tr("定義ファイルが空です"))
         if (bytes.size > MAX_DEFINITION_BYTES) {
-            return Validated.Bad("定義ファイルが大きすぎます（上限 ${MAX_DEFINITION_BYTES / (1024 * 1024)} MiB）")
+            return Validated.Bad(tr("定義ファイルが大きすぎます（上限 {0} MiB）", MAX_DEFINITION_BYTES / (1024 * 1024)))
         }
         val def = try {
             parser.parse(bytes.inputStream())
         } catch (e: DefinitionParseException) {
             return Validated.Bad(japaneseReason(e.message ?: ""))
         } catch (e: RuntimeException) {
-            return Validated.Bad("定義ファイルを読み込めません（${e.javaClass.simpleName}）")
+            return Validated.Bad(tr("定義ファイルを読み込めません（{0}）", e.javaClass.simpleName))
         }
         if (def.parametersOf(io.github.zawa356.romlogger.core.vehicle.SsmDefinitionBinder.PROTOCOL_SSM).isEmpty()) {
-            return Validated.Bad("SSM の項目が定義にありません")
+            return Validated.Bad(tr("SSM の項目が定義にありません"))
         }
         val catalog = DefinitionProductCatalog.build(def, label, importedAtMs, synthetic)
-        if (catalog.summary.mappedParameters == 0) return Validated.Bad("読み取れる ECU 項目が定義にありません")
+        if (catalog.summary.mappedParameters == 0) return Validated.Bad(tr("読み取れる ECU 項目が定義にありません"))
         return Validated.Ok(catalog)
     }
 
@@ -164,16 +165,16 @@ class DefinitionCatalogStore(
         internal fun japaneseReason(msg: String): String {
             val m = msg.lowercase()
             val category = when {
-                "larger than" in m -> "定義ファイルが大きすぎます"
-                "entity declarations" in m || "external entities" in m -> "ENTITY 宣言・外部実体は許可されていません"
-                "doctype" in m -> "DOCTYPE は RomRaider 形式の単純な宣言以外許可されていません"
-                "utf-8" in m || "encoding" in m -> "UTF-8 の定義ファイルのみ対応しています"
-                "empty" in m -> "定義ファイルが空です"
-                "root element" in m || "no <protocol>" in m -> "RomRaider ロガー定義（<logger>）の形式ではありません"
-                "more than" in m || "too many" in m -> "定義の項目数が上限を超えています"
-                else -> "XML の構文が不正です"
+                "larger than" in m -> tr("定義ファイルが大きすぎます")
+                "entity declarations" in m || "external entities" in m -> tr("ENTITY 宣言・外部実体は許可されていません")
+                "doctype" in m -> tr("DOCTYPE は RomRaider 形式の単純な宣言以外許可されていません")
+                "utf-8" in m || "encoding" in m -> tr("UTF-8 の定義ファイルのみ対応しています")
+                "empty" in m -> tr("定義ファイルが空です")
+                "root element" in m || "no <protocol>" in m -> tr("RomRaider ロガー定義（<logger>）の形式ではありません")
+                "more than" in m || "too many" in m -> tr("定義の項目数が上限を超えています")
+                else -> tr("XML の構文が不正です")
             }
-            return "$category（${msg.take(120)}）"
+            return tr("{0}（{1}）", category, msg.take(120))
         }
     }
 }
