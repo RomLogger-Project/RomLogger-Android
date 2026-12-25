@@ -1,0 +1,459 @@
+package io.github.zawa356.romlogger.j2534.elm327
+
+import io.github.zawa356.romlogger.j2534.stream.ByteStreamLink
+import java.io.IOException
+
+/**
+ * Whether a line is verified through the adapter's echo before the CR that executes it.
+ *
+ * Why: a request is plain text without checksum. If one character is lost on its way into the
+ * adapter, another valid request can remain: `0142` (module voltage) without its `1` is
+ * `042`, which an adapter that accepts a response count reads as service 04, *clear DTCs*.
+ * No check on our side of the wire can see that, only the echo can. Cost: one extra round trip.
+ */
+enum class EchoInterlock {
+    /** Default. [Elm327Session.start] fails when the adapter does not echo character by character. */
+    REQUIRED,
+
+    /** Use it when it works, otherwise go on without. */
+    IF_AVAILABLE,
+
+    /** Echo off, faster. Only for links and adapters known not to lose input characters. */
+    OFF,
+}
+
+/** Host-side settings. Times are waiting limits, not delays, unless stated. */
+class Elm327Config @JvmOverloads constructor(
+    /** Null = the adapter searches (`AT SP 0`); otherwise only this protocol is tried. */
+    val protocol: Elm327Protocol? = null,
+    val echoInterlock: EchoInterlock = EchoInterlock.REQUIRED,
+    /** `AT ST` in units of 4 ms (1..255): how long the adapter waits for the ECU. */
+    val adapterTimeoutUnits: Int = 0x32,
+    /** `AT AT`: 0 fixed, 1 adaptive (adapter default), 2 aggressive. */
+    val adaptiveTiming: Int = 1,
+    val commandTimeoutMs: Int = 1_000,
+    val resetTimeoutMs: Int = 4_000,
+    /** Until `>` for a request; doubled after each miss up to [maxRequestTimeoutMs], restored by answers. */
+    val requestTimeoutMs: Int = 1_500,
+    val maxRequestTimeoutMs: Int = 6_000,
+    /** Replaces [requestTimeoutMs] while the adapter searches or initialises a K-Line. */
+    val searchTimeoutMs: Int = 20_000,
+    /** The line must be silent this long to count as quiet. */
+    val quietMs: Int = 60,
+    val resyncAttempts: Int = 3,
+    /**
+     * K-Line only: go on although the adapter refuses `AT SW 00` and thus sends its own
+     * keep-alive messages, which no policy of ours sees.
+     */
+    val allowAdapterKeepAlive: Boolean = false,
+) {
+    init {
+        require(adapterTimeoutUnits in 1..255) { "adapterTimeoutUnits must be 1..255" }
+        require(adaptiveTiming in 0..2) { "adaptiveTiming must be 0..2" }
+        require(commandTimeoutMs > 0 && resetTimeoutMs > 0 && requestTimeoutMs > 0 && maxRequestTimeoutMs >= requestTimeoutMs && searchTimeoutMs > 0 && quietMs > 0 && resyncAttempts > 0) { "invalid timing" }
+    }
+}
+
+/** What the adapter was observed to do. The version string is never used to decide anything. */
+data class Elm327Info(
+    /** Answer to `AT I`, for display only; clones print arbitrary versions. */
+    val identity: String,
+    val protocol: Elm327Protocol,
+    /** ECUs that answered the opening request (CAN ids or K-Line addresses); empty without headers. */
+    val ecus: List<Int>,
+    val headersShown: Boolean,
+    val echoInterlock: Boolean,
+    /** Optional commands answered with `?`. */
+    val refusedCommands: Set<String>,
+)
+
+/** Result of a setting command. */
+enum class Elm327SettingResult { OK, NOT_SUPPORTED, REFUSED, FAILED }
+
+/**
+ * Speaks the ELM327 text protocol over a [ByteStreamLink], read-only.
+ *
+ * Synchronisation: the adapter answers one line at a time and ends every answer with `>`.
+ * A request is written only in a proven idle state. Whenever that is in doubt (no prompt,
+ * unparseable text, bytes nobody asked for) the session [resynchronises][resync]: it sends one
+ * space, which interrupts a running request but executes nothing when idle (a CR would repeat
+ * the last command), then `AT I`, and discards everything up to the known identity text. The
+ * adapter works strictly in order, so an answer to an earlier request cannot come after it. If
+ * that fails, the session closes the link and stays [failed]; the caller opens a new one.
+ *
+ * Not thread-safe, except [close]. The session owns [link].
+ */
+class Elm327Session @JvmOverloads constructor(
+    private val link: ByteStreamLink,
+    private val config: Elm327Config = Elm327Config(),
+    private val policy: Elm327RequestPolicy = Elm327RequestPolicy.STANDARD_OBD,
+) : AutoCloseable {
+
+    private enum class State { NEW, STARTING, READY, FAILED, CLOSED }
+
+    /** Internal: the link broke or synchronisation could not be restored. */
+    private class Down(val error: Elm327Error, message: String) : Exception(message)
+
+    @Volatile
+    private var state = State.NEW
+    private val inbox = StringBuilder()
+    private val buffer = ByteArray(512)
+    private var identity: String? = null
+    private var interlock = false
+    private var requestTimeout = config.requestTimeoutMs
+    private var answersInTime = 0
+    private val refused = sortedSetOf<String>()
+
+    /** Facts found by [start]; null before. */
+    var info: Elm327Info? = null
+        private set
+
+    /** Current request id on CAN; null = the adapter's default, the functional OBD id. */
+    var requestId: Int? = null
+        private set
+
+    val ready: Boolean get() = state == State.READY
+    val failed: Boolean get() = state == State.FAILED
+
+    /** Successful resynchronisations so far, for diagnostics. */
+    var resyncs = 0
+        private set
+
+    // ---- start -----------------------------------------------------------------------------
+
+    /**
+     * Restarts the adapter chip, applies the settings, connects to the bus with the request
+     * `01 00` and finds out what the adapter really does. On failure the link is closed.
+     */
+    @Throws(Elm327Exception::class)
+    fun start(): Elm327Info {
+        check(state == State.NEW) { "start() can be called once" }
+        state = State.STARTING
+        try {
+            return doStart().also {
+                info = it
+                state = State.READY
+            }
+        } catch (e: Down) {
+            fail()
+            throw Elm327Exception(e.error, e.message ?: "start failed")
+        } catch (e: IOException) {
+            fail()
+            throw Elm327Exception(Elm327Error.LINK_LOST, "link lost while starting")
+        }
+    }
+
+    private fun doStart(): Elm327Info {
+        interrupt()
+        // The first line may be spoiled by what an earlier user left in the adapter's input.
+        if (!(1..2).any { plain("ATZ", config.resetTimeoutMs) != null }) throw Down(Elm327Error.NO_PROMPT, "no prompt after reset; not an ELM327-like adapter?")
+        drain(config.quietMs)
+        plain(if (config.echoInterlock == EchoInterlock.OFF) "ATE0" else "ATE1", config.commandTimeoutMs)
+        val id = (1..2).firstNotNullOfOrNull {
+            plain("ATI", config.commandTimeoutMs)?.let { t -> Elm327ReplyParser.lines(t, "ATI").lastOrNull() }?.takeIf { l -> l != "?" }
+        } ?: throw Down(Elm327Error.NO_PROMPT, "the adapter does not identify itself")
+        // The marker must be impossible to confuse with an answer.
+        if (id.length < 4 || id.all { it in "0123456789ABCDEF:" } || id == "OK") throw Down(Elm327Error.UNPARSEABLE, "the adapter's identity text cannot serve as a marker")
+        identity = id
+        if (config.echoInterlock != EchoInterlock.OFF) {
+            interlock = true
+            val probe = exchange("ATI", config.commandTimeoutMs)
+            if (probe == null || Elm327ReplyParser.lines(probe, null).lastOrNull() != id) {
+                if (config.echoInterlock == EchoInterlock.REQUIRED) throw Down(Elm327Error.ECHO_MISMATCH, "the adapter does not echo input before CR; requests cannot be verified")
+                interlock = false
+            }
+        }
+
+        listOf("ATH1", "ATL0", "ATS0", "ATM0", "ATAL", "ATCAF1", "ATAT${config.adaptiveTiming}", "ATST%02X".format(config.adapterTimeoutUnits)).forEach { setting(it) }
+        val keepAliveOff = setting("ATSW00")
+        val fixed = config.protocol
+        if (!setting(if (fixed == null) "ATSP0" else "ATTP${fixed.number}")) throw Down(Elm327Error.NOT_UNDERSTOOD, "the adapter refuses the protocol setting")
+
+        val opening = byteArrayOf(0x01, 0x00)
+        // The first request decides the protocol, so the policy sees "unknown" in automatic mode.
+        Elm327Allowlist.checkRequest(opening, Elm327Destination(fixed, true, null), policy)
+            ?.let { throw Down(Elm327Error.REFUSED, "the policy refuses the opening request: $it") }
+        val text = exchange("0100", config.searchTimeoutMs) ?: throw Down(Elm327Error.NO_PROMPT, "no end of the protocol search")
+        val lines = Elm327ReplyParser.lines(text, "0100")
+        Elm327ReplyParser.errorIn(lines, identity)?.let { throw Down(it.error, "opening request: ${it.detail}") }
+        val protocol = describeProtocol(fixed)
+        if (!protocol.isCan && !keepAliveOff && !config.allowAdapterKeepAlive) {
+            throw Down(Elm327Error.REFUSED, "the adapter cannot switch off its own K-Line keep-alive messages")
+        }
+
+        // Behaviour, not the `OK`, decides whether headers are really shown.
+        fun answers(r: Elm327Reply) = (r as? Elm327Reply.Messages)?.messages?.takeIf { m -> m.all { it.payload.size == 6 && it.payload[0] == 0x41.toByte() && it.payload[1] == 0.toByte() } }
+        val withHeaders = answers(Elm327ReplyParser.parse(lines, protocol.framing, headers = true, identity))
+        val headers = withHeaders != null
+        if (!headers) {
+            // Several ECUs may have answered the functional request; each line must be a whole answer.
+            val whole = Regex("(SEARCHING\\.*|BUSINIT:\\.*(OK)?)?(4100[0-9A-F]{8})?")
+            if (lines.none { "4100" in it } || !lines.all { whole.matches(it) }) throw Down(Elm327Error.UNPARSEABLE, "the answer to the opening request is not understood")
+        }
+        return Elm327Info(id, protocol, withHeaders.orEmpty().mapNotNull { it.ecu }.distinct(), headers, interlock, refused.toSet())
+    }
+
+    private fun describeProtocol(fixed: Elm327Protocol?): Elm327Protocol {
+        val text = exchange("ATDPN", config.commandTimeoutMs) ?: throw Down(Elm327Error.NO_PROMPT, "no answer to the protocol question")
+        val l = Elm327ReplyParser.lines(text, "ATDPN").singleOrNull()
+        if (l == "?" && fixed != null) return fixed
+        // "A6": found automatically. A lone "A" would be J1939.
+        val number = l?.takeIf { Regex("A?[0-9A-C]").matches(it) }?.last()
+            ?: throw Down(Elm327Error.UNPARSEABLE, "the adapter does not name the protocol; set a fixed one")
+        val p = Elm327Protocol.ofNumber(number) ?: throw Down(Elm327Error.UNABLE_TO_CONNECT, "protocol $number is not supported by this client")
+        if (fixed != null && p != fixed) throw Down(Elm327Error.UNPARSEABLE, "the adapter uses another protocol than requested")
+        return p
+    }
+
+    /** One `AT` setting during start; false when the adapter answers `?`. */
+    private fun setting(line: String): Boolean = when (command(line)) {
+        Elm327SettingResult.OK -> true
+        Elm327SettingResult.NOT_SUPPORTED -> false
+        // One lost byte must not end the start; a second failure does.
+        else -> when (command(line)) {
+            Elm327SettingResult.OK -> true
+            Elm327SettingResult.NOT_SUPPORTED -> false
+            else -> throw Down(Elm327Error.UNPARSEABLE, "no usable answer to an adapter setting")
+        }
+    }
+
+    private fun command(line: String): Elm327SettingResult {
+        if (Elm327Allowlist.checkAt(line) != null) return Elm327SettingResult.REFUSED
+        val text = exchange(line, config.commandTimeoutMs) ?: return Elm327SettingResult.FAILED
+        val lines = Elm327ReplyParser.lines(text, line)
+        return when (lines.singleOrNull()) {
+            "OK" -> Elm327SettingResult.OK
+            "?" -> Elm327SettingResult.NOT_SUPPORTED.also { refused += line }
+            else -> {
+                resyncOrThrow()
+                Elm327SettingResult.FAILED
+            }
+        }
+    }
+
+    // ---- requests ----------------------------------------------------------------------------
+
+    /**
+     * Sends one request and returns the complete answer(s) of all ECUs the adapter let
+     * through, or one error. Answers are not matched to the request here: the payload names
+     * its service and identifier and the caller must compare them (as `Obd2Client` does).
+     */
+    fun request(payload: ByteArray): Elm327Reply {
+        val i = info
+        if (state != State.READY || i == null) return Elm327Reply.Failed(Elm327Error.SESSION_DOWN, "session is not usable")
+        val functional = !i.protocol.isCan || (requestId ?: FUNCTIONAL_11) == FUNCTIONAL_11 || requestId == FUNCTIONAL_29
+        Elm327Allowlist.checkRequest(payload, Elm327Destination(i.protocol, functional, requestId.takeIf { i.protocol.isCan }), policy)
+            ?.let { return Elm327Reply.Failed(Elm327Error.REFUSED, it) }
+        val line = payload.joinToString("") { "%02X".format(it) }
+        return guarded { requestLine(line, i) }
+    }
+
+    private fun requestLine(line: String, i: Elm327Info): Elm327Reply {
+        var echoFailed = false
+        val text = exchange(line, requestTimeout) { echoFailed = true }
+        if (text == null) {
+            if (echoFailed) return Elm327Reply.Failed(Elm327Error.ECHO_MISMATCH, "the adapter echoed something else; request not executed")
+            requestTimeout = minOf(requestTimeout * 2, config.maxRequestTimeoutMs)
+            answersInTime = 0
+            return Elm327Reply.Failed(Elm327Error.NO_PROMPT, "the adapter did not finish in time")
+        }
+        if (++answersInTime >= 20) requestTimeout = config.requestTimeoutMs
+        val reply = Elm327ReplyParser.parse(Elm327ReplyParser.lines(text, line), i.protocol.framing, i.headersShown, identity)
+        if (reply is Elm327Reply.Failed) {
+            if (reply.error == Elm327Error.ADAPTER_RESET) throw Down(Elm327Error.ADAPTER_RESET, "the adapter restarted; its settings are gone")
+            if (reply.error.resync) resyncOrThrow()
+        }
+        return reply
+    }
+
+    /** Selects the CAN request id ([Elm327Allowlist.isDiagnosticRequestId] only). */
+    fun setRequestId(id: Int): Elm327SettingResult {
+        val p = info?.protocol ?: return Elm327SettingResult.FAILED
+        if (!Elm327Allowlist.isDiagnosticRequestId(id, p)) return Elm327SettingResult.REFUSED
+        if (id == requestId) return Elm327SettingResult.OK
+        val r = settingInSession {
+            if (p.framing == Elm327Framing.CAN_11BIT) {
+                command("ATSH%03X".format(id))
+            } else {
+                when (val cp = command("ATCP18")) {
+                    Elm327SettingResult.OK -> command("ATSH%06X".format(id and 0xFFFFFF))
+                    else -> cp
+                }
+            }
+        }
+        if (r == Elm327SettingResult.OK) requestId = id
+        return r
+    }
+
+    /** Lets the adapter pass only [id] (diagnostic response ids only). An aid: callers still filter. */
+    fun setReceiveFilter(id: Int): Elm327SettingResult {
+        val p = info?.protocol ?: return Elm327SettingResult.FAILED
+        if (!p.isCan || !Elm327Allowlist.isDiagnosticResponseId(id, p.framing)) return Elm327SettingResult.REFUSED
+        return settingInSession { command((if (p.framing == Elm327Framing.CAN_11BIT) "ATCRA%03X" else "ATCRA%08X").format(id)) }
+    }
+
+    private fun settingInSession(block: () -> Elm327SettingResult): Elm327SettingResult {
+        if (state != State.READY) return Elm327SettingResult.FAILED
+        return try {
+            block()
+        } catch (e: Down) {
+            fail()
+            Elm327SettingResult.FAILED
+        } catch (e: IOException) {
+            fail()
+            Elm327SettingResult.FAILED
+        }
+    }
+
+    private inline fun guarded(block: () -> Elm327Reply): Elm327Reply = try {
+        block()
+    } catch (e: Down) {
+        fail()
+        Elm327Reply.Failed(e.error, e.message ?: "session failed")
+    } catch (e: IOException) {
+        fail()
+        Elm327Reply.Failed(Elm327Error.LINK_LOST, "the connection to the adapter broke")
+    }
+
+    private fun fail() {
+        if (state != State.CLOSED) state = State.FAILED
+        link.close()
+    }
+
+    /** Closes the link. The adapter is left as it is; nothing more is written. */
+    override fun close() {
+        state = State.CLOSED
+        link.close()
+    }
+
+    // ---- text exchange -------------------------------------------------------------------------
+
+    /**
+     * Writes [line] from a proven idle state and returns the text up to `>`. Null means that
+     * no usable text came; synchronisation has then already been restored (or [Down] thrown).
+     * The echo is consumed when the interlock is on.
+     */
+    private fun exchange(line: String, timeoutMs: Int, onEchoMismatch: () -> Unit = {}): String? {
+        if (drain(1).isNotBlank()) resyncOrThrow()
+        if (interlock) {
+            write(line)
+            if (!echoed(line)) {
+                // Make the partial line a syntax error, which the adapter answers without executing it.
+                write("ZZZZ\r")
+                readToPrompt(config.commandTimeoutMs)
+                onEchoMismatch()
+                resyncOrThrow()
+                return null
+            }
+            write("\r")
+        } else {
+            write(line + "\r")
+        }
+        return readToPrompt(timeoutMs) ?: run {
+            resyncOrThrow()
+            null
+        }
+    }
+
+    /** True when exactly [line] came back. */
+    private fun echoed(line: String): Boolean {
+        val deadline = System.nanoTime() + config.commandTimeoutMs * NS
+        while (true) {
+            val seen = inbox.filter { it != '\u0000' }.toString()
+            if (seen.length >= line.length || !line.startsWith(seen)) {
+                inbox.setLength(0)
+                return seen == line
+            }
+            val left = remaining(deadline)
+            if (left <= 0) return false.also { inbox.setLength(0) }
+            fill(left)
+        }
+    }
+
+    /** For the first lines, before the session knows an identity to synchronise on. */
+    private fun plain(line: String, timeoutMs: Int): String? {
+        check(Elm327Allowlist.checkAt(line) == null)
+        write(line + "\r")
+        return readToPrompt(timeoutMs)
+    }
+
+    private fun resyncOrThrow() {
+        if (!resync()) throw Down(Elm327Error.SESSION_DOWN, "synchronisation with the adapter could not be restored")
+        resyncs++
+    }
+
+    private fun resync(): Boolean {
+        val marker = identity ?: return false
+        repeat(config.resyncAttempts) { attempt ->
+            interrupt()
+            write("ATI\r")
+            while (true) {
+                val block = readToPrompt(config.commandTimeoutMs) ?: break
+                if (Elm327ReplyParser.lines(block, "ATI").lastOrNull() != marker) continue
+                // Answers to the markers of earlier attempts may follow; let them pass.
+                val rest = drain(if (attempt == 0) config.quietMs else config.quietMs + config.commandTimeoutMs)
+                if (attempt > 0 || rest.isBlank()) return true
+                break
+            }
+        }
+        return false
+    }
+
+    /** One space: stops a running request, is ignored otherwise. Then waits for silence. */
+    private fun interrupt() {
+        write(" ")
+        readToPrompt(config.quietMs * 2)
+        drain(config.quietMs)
+    }
+
+    /** Text before the next `>`, or null when none comes in time (the partial text is dropped). */
+    private fun readToPrompt(timeoutMs: Int): String? {
+        val start = System.nanoTime()
+        var limitMs = timeoutMs
+        while (true) {
+            val at = inbox.indexOf(">")
+            if (at >= 0) return inbox.substring(0, at).also { inbox.delete(0, at + 1) }
+            if (inbox.length > MAX_REPLY) throw Down(Elm327Error.UNPARSEABLE, "endless text without a prompt")
+            // K-Line initialisation and the protocol search take seconds and announce themselves.
+            if (limitMs < config.searchTimeoutMs && timeoutMs >= config.requestTimeoutMs && SLOW.any { inbox.contains(it) }) limitMs = config.searchTimeoutMs
+            val left = remaining(start + limitMs * NS)
+            if (left <= 0) {
+                inbox.setLength(0)
+                return null
+            }
+            fill(left)
+        }
+    }
+
+    /** Reads until nothing arrived for [quietMs]; returns and forgets everything (prompts removed). */
+    private fun drain(quietMs: Int): String {
+        val end = System.nanoTime() + (config.maxRequestTimeoutMs + quietMs) * NS
+        val sb = StringBuilder()
+        do {
+            sb.append(inbox)
+            inbox.setLength(0)
+            if (System.nanoTime() > end) throw Down(Elm327Error.UNPARSEABLE, "the adapter does not stop sending")
+        } while (fill(quietMs))
+        return sb.filter { it != '>' && it != '\u0000' }.toString()
+    }
+
+    private fun fill(timeoutMs: Int): Boolean {
+        val n = link.read(buffer, timeoutMs)
+        for (k in 0 until n) inbox.append((buffer[k].toInt() and 0xFF).toChar())
+        return n > 0
+    }
+
+    private fun write(s: String) = link.write(s.toByteArray(Charsets.ISO_8859_1))
+
+    private fun remaining(deadline: Long): Int = ((deadline - System.nanoTime() + NS - 1) / NS).toInt()
+
+    private companion object {
+        const val NS = 1_000_000L
+        const val FUNCTIONAL_11 = 0x7DF
+        const val FUNCTIONAL_29 = 0x18DB33F1
+
+        /** Far above any OBD answer (a 4095-byte ISO-TP message is about 13 KB of text). */
+        const val MAX_REPLY = 32_768
+        val SLOW = listOf("SEARCHING", "BUS INIT", "BUSINIT")
+    }
+}
