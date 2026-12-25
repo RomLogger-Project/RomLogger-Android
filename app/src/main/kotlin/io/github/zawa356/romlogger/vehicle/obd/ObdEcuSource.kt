@@ -27,6 +27,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** The links of one run: budget, one-link rule and the adapter are behind it. */
 interface ObdLinks {
@@ -63,6 +64,11 @@ class ObdEcuSource(
     private val _state = MutableStateFlow(SourceState(SourceStatus.IDLE))
     override val state: StateFlow<SourceState> = _state.asStateFlow()
     private var job: Job? = null
+    @Volatile private var live: ObdSession? = null
+
+    /** The end of the link after [stop]; the authorization is revoked only after it, else the adapter cannot be told to leave the bus. */
+    @Volatile var closing: Job? = null
+        private set
 
     @Synchronized
     override fun start(request: AcquisitionRequest, sink: ObservationSink) {
@@ -82,15 +88,18 @@ class ObdEcuSource(
         job = scope.launch { runLoop(readable, unreadable, periodMs, sink) }
     }
 
-    /** Returns at once; a link that does not end within [stopGraceMs] is cut. */
+    /** Returns at once. The link is closed beside the running request; if that takes longer than [stopGraceMs] it is cut. */
     @Synchronized
     override fun stop() {
         val ending = job
         ending?.cancel()
         job = null
         _state.value = SourceState(SourceStatus.IDLE)
-        if (ending != null && !ending.isCompleted) scope.launch {
-            withTimeoutOrNull(stopGraceMs) { ending.join() } ?: links.abort()
+        if (ending == null || ending.isCompleted) return
+        val open = live
+        closing = scope.launch {
+            val close = launch { runCatching { open?.close() } }
+            withTimeoutOrNull(stopGraceMs) { close.join(); ending.join() } ?: links.abort()
         }
     }
 
@@ -109,7 +118,7 @@ class ObdEcuSource(
         while (isActive) {
             report(me, SourceStatus.CONNECTING)
             val session = try {
-                links.open()
+                CloseOnce(links.open()).also { live = it }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -153,9 +162,15 @@ class ObdEcuSource(
             } finally {
                 // Before backing off: a failed link is never held open.
                 runCatching { session.close() }
+                if (live === session) live = null
             }
             delay(links.reconnectDelayMs())
         }
+    }
+
+    private class CloseOnce(private val inner: ObdSession) : ObdSession by inner {
+        private val closed = AtomicBoolean(false)
+        override fun close() { if (closed.compareAndSet(false, true)) inner.close() }
     }
 
     /** Also: true when not one request was answered. A vehicle that answers "not supported" is not silent. */

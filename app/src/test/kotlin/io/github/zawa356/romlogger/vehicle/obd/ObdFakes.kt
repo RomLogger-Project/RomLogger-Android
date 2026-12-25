@@ -44,8 +44,15 @@ class FakeObdSession(private val reader: (String) -> ObdValue = { ObdValue(it, 1
     @Volatile override var alive = true
     override var endReason: String? = null
     @Volatile var closed = 0
-    override fun read(parameterIds: List<String>) = parameterIds.map(reader)
-    override fun close() { closed++ }
+    override fun read(parameterIds: List<String>): List<ObdValue> {
+        if (blockRead) { ended.await(); return parameterIds.map { ObdValue(it, null, "ecu_no_response") } }
+        return parameterIds.map(reader)
+    }
+    /** Reads block until [close], like a request the ECU does not answer. */
+    @Volatile var blockRead = false
+    var onClose: () -> Unit = {}
+    private val ended = CountDownLatch(1)
+    override fun close() { onClose(); closed++; ended.countDown() }
 }
 
 class FakeObdBluetooth(@Volatile var trouble: BtProblem? = null, @Volatile var bonded: List<BtDevice> = emptyList()) : ObdBluetooth {
@@ -83,8 +90,10 @@ class FakeObdBackend(private val session: () -> FakeObdSession = { FakeObdSessio
         require(makerSetId == null || makerSetId == "test")
         return FakeObdCatalog(makerSetId)
     }
+    @Volatile var authorization: VehicleOpenAuthorization? = null
     private fun factory(open: () -> Unit) = ObdSessionFactory { open(); session().also { sessions += it } }
-    override fun elm327(catalog: ObdCatalog, authorization: VehicleOpenAuthorization, openLink: () -> ByteStreamLink) = factory { openLink() }
+    override fun elm327(catalog: ObdCatalog, authorization: VehicleOpenAuthorization, openLink: () -> ByteStreamLink) =
+        factory { this.authorization = authorization; openLink() }
     override fun openPortCan(catalog: ObdCatalog, authorization: VehicleOpenAuthorization, clock: Clock, openUsb: () -> UsbBulkIo) = factory { openUsb() }
     override fun synthetic(catalog: ObdCatalog) = factory {}
     override fun identifyElm327(link: ByteStreamLink) = "ELM327 v2.2\r"

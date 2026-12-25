@@ -50,6 +50,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 
 /** The attached OpenPort as [DailyVehicleFeature] sees it (same device, permission and re-attach rules as K-line). */
@@ -342,10 +343,23 @@ internal class ObdVehiclePath(
 
     fun onAdapterGone() { checked = null; current?.opened = null }
 
-    fun endRun() = synchronized(this) {
-        current?.watch?.cancel()
-        current?.opened?.let { checked = it }
-        current = null
+    /**
+     * True: an OBD run was closing its link and its authorization is revoked right after that (at the
+     * latest after [REVOKE_LIMIT_MS]). False: nothing to wait for, the caller revokes.
+     */
+    fun endRun(): Boolean {
+        val run = synchronized(this) {
+            current?.watch?.cancel()
+            current?.opened?.let { checked = it }
+            current.also { current = null }
+        }
+        val auth = run?.auth ?: return false
+        val closing = run.source.closing?.takeIf { !it.isCompleted } ?: return false
+        scope.launch {
+            withTimeoutOrNull(REVOKE_LIMIT_MS) { closing.join() }
+            access.endRun(auth.runToken)
+        }
+        return true
     }
 
     private inner class Tapped(private val run: Run, private val source: ObdEcuSource) : AcquisitionSource by source {
@@ -456,5 +470,6 @@ internal class ObdVehiclePath(
         const val KEY_LINK = "obd_bt_link"
         const val KEY_MAKER = "obd_maker_set"
         private const val SCAN_S = 8
+        private const val REVOKE_LIMIT_MS = 4_000L
     }
 }

@@ -678,7 +678,7 @@ class DailyVehicleFeature internal constructor(
     }
 
     private fun endRunState(token: String?) {
-        if (token != null) access.endRun(token) else access.endRun()
+        if (!obd.endRun()) { if (token != null) access.endRun(token) else access.endRun() }
         runAuthToken = null; runAuthGeneration = 0
         synchronized(snapshotLock) { runCatalog = null; runCatalogGeneration = -1 }
         synchronized(linkLock) {
@@ -690,7 +690,6 @@ class DailyVehicleFeature internal constructor(
             beforeSwitch = null; switched = null; restored = null
         }
         linkRunId = null
-        obd.endRun()
         _ui.update { it.copy(linkLine = "停止中", message = it.message.takeIf { m -> m != RESUME_MESSAGE }) }
         scope.launch { refreshUi() }
     }

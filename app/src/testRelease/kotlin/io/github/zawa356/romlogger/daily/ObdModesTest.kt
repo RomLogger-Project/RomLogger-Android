@@ -151,6 +151,20 @@ class ObdModesTest {
         next.source.stop(); v.onRunEnded()
     }
 
+    /** A revoked authorization would also stop the command that takes the adapter off the bus. */
+    @Test fun theLinkIsClosedBeforeTheAuthorizationIsRevoked() {
+        val v = ready()
+        val revokedAtClose = CopyOnWriteArrayList<Boolean>()
+        val b = v.start()
+        until("values") { seen.isNotEmpty() }
+        backend.sessions.single().run { onClose = { Thread.sleep(200); revokedAtClose += backend.authorization!!.isRevoked }; blockRead = true }
+        Thread.sleep(50)
+        b.source.stop(); v.onRunEnded()
+        until("revoked") { backend.authorization!!.isRevoked }
+        assertEquals(listOf(false), revokedAtClose.toList())
+        assertEquals(1, backend.sessions.single().closed)
+    }
+
     @Test fun lostRunIsEndedAndAnUnreachableAdapterNamesNoDevice() {
         val v = ready()
         bluetooth.failOpen = true
