@@ -206,7 +206,9 @@ jobs:
           bash experiments/j2534-harness/scripts/run-modes.sh "$APK" harness-out synthetic enumerate adapter bt-list || rc=$?
           # bt-list above ran without the runtime permission; now with it (no scan, no adapter here).
           adb shell pm grant io.github.zawa356.romlogger.j2534lab android.permission.BLUETOOTH_CONNECT
-          bash experiments/j2534-harness/scripts/run-modes.sh - harness-out/bt-granted bt-list bt-connect || rc=$?
+          bash experiments/j2534-harness/scripts/run-modes.sh - harness-out/bt-granted bt-list bt-connect elm-read || rc=$?
+          # elm-read without --ez vehicle_ok true must refuse before opening anything.
+          grep -qF '"result":"REFUSED_NEEDS_VEHICLE_OK"' harness-out/bt-granted/logcat-elm-read.txt || { echo "::error::elm-read did not refuse"; rc=1; }
           {
             echo "## J2534 harness on emulator API ${API} (ART)"
             echo "- apk sha256: $(sha256sum "$APK" | cut -d' ' -f1)"

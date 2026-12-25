@@ -32,6 +32,8 @@ import java.util.concurrent.atomic.AtomicInteger
  *   --es mode bt-list [--ei scan_s 1..15]       bonded devices; a BLE scan only when asked for
  *   --es mode bt-connect --ei index N [--es link auto|spp|ble] [--ez force true]
  *                                               connect, ATI + AT@1, disconnect
+ *   --es mode elm-read --ei index N --ez vehicle_ok true [--ei cycles 1..100] [--es link …] [--ez force true]
+ *                                               generic OBD-II mode 01 reads, see [ElmRead]
  *
  * N refers to the last bt-list of the same process, so it cannot drift to another device.
  */
@@ -43,6 +45,7 @@ internal class BtModes(private val activity: Activity, private val emit: (String
             MODE_LIST -> runList((intent?.getIntExtra("scan_s", 0) ?: 0).coerceIn(0, MAX_SCAN_S))
             MODE_CONNECT -> runConnect(intent?.getIntExtra("index", -1) ?: -1, intent?.getStringExtra("link"),
                 intent?.getBooleanExtra("force", false) ?: false)
+            MODE_ELM_READ -> runElmRead(intent)
             else -> return false
         }
         return true
@@ -159,10 +162,17 @@ internal class BtModes(private val activity: Activity, private val emit: (String
 
     // --- bt-connect ------------------------------------------------------------------------
 
-    private fun runConnect(index: Int, link: String?, force: Boolean) {
-        val a = adapter(MODE_CONNECT, scan = false) ?: return
+    /** An open link with what is worth reporting about it. */
+    private class Opened(val link: ByteStreamLink, val common: Array<Pair<String, Any?>>)
+
+    /**
+     * Resolves the selection, connects and hands the link to [use], which must report; the link
+     * is always closed. Every failure is reported here, with [failure] added to it.
+     */
+    private fun withLink(mode: String, index: Int, link: String?, force: Boolean, failure: Array<Pair<String, Any?>>, use: (Opened) -> Unit) {
+        val a = adapter(mode, scan = false) ?: return
         val choice = when (val c = BtReport.choose(lastListing, index, link, force)) {
-            is BtReport.Choice.Refused -> { summary(MODE_CONNECT, c.result, "detail" to c.detail); return }
+            is BtReport.Choice.Refused -> { summary(mode, c.result, "detail" to c.detail); return }
             is BtReport.Choice.Connect -> c
         }
         val common = arrayOf<Pair<String, Any?>>("index" to index, "link" to choice.link.name.lowercase())
@@ -179,18 +189,34 @@ internal class BtModes(private val activity: Activity, private val emit: (String
                 }
             }
             stage = "identify"
-            val r = opened.use { AdapterIdentify.run(it) }
-            summary(MODE_CONNECT, if (r.identified) "IDENTIFIED" else "NO_REPLY", *common, "ble_profile" to profile, "mtu" to mtu,
+            opened.use { use(Opened(it, common + arrayOf("ble_profile" to profile, "mtu" to mtu))) }
+        } catch (e: BleUartNotFoundException) {
+            summary(mode, "NO_UART_SERVICE", *common, "gatt" to BtReport.gattLayout(e.services), *failure)
+        } catch (e: IOException) {
+            // Messages of the link classes carry no address; other exceptions are reported by class only.
+            summary(mode, "FAILED", *common, "stage" to stage, "ble_profile" to profile, "detail" to safeDetail(e), *failure)
+        } catch (e: RuntimeException) {
+            summary(mode, "FAILED", *common, "stage" to stage, "detail" to e.javaClass.simpleName, *failure)
+        }
+    }
+
+    private fun runConnect(index: Int, link: String?, force: Boolean) =
+        withLink(MODE_CONNECT, index, link, force, arrayOf("vehicle_requests" to 0)) { o ->
+            val r = AdapterIdentify.run(o.link)
+            summary(MODE_CONNECT, if (r.identified) "IDENTIFIED" else "NO_REPLY", *o.common,
                 "elm_version_claimed" to r.elmVersion,
                 "replies" to r.replies.map { mapOf("command" to it.command, "text" to it.text, "complete" to it.complete, "bytes" to it.bytes) },
                 "sent" to r.replies.map { it.command }, "vehicle_requests" to 0)
-        } catch (e: BleUartNotFoundException) {
-            summary(MODE_CONNECT, "NO_UART_SERVICE", *common, "gatt" to BtReport.gattLayout(e.services), "vehicle_requests" to 0)
-        } catch (e: IOException) {
-            // Messages of the link classes carry no address; other exceptions are reported by class only.
-            summary(MODE_CONNECT, "FAILED", *common, "stage" to stage, "ble_profile" to profile, "detail" to safeDetail(e), "vehicle_requests" to 0)
-        } catch (e: RuntimeException) {
-            summary(MODE_CONNECT, "FAILED", *common, "stage" to stage, "detail" to e.javaClass.simpleName, "vehicle_requests" to 0)
+        }
+
+    // --- elm-read ----------------------------------------------------------------------------
+
+    private fun runElmRead(intent: Intent?) {
+        // Before anything else, so that without the owner's word not even Bluetooth is looked at.
+        if (intent?.getBooleanExtra("vehicle_ok", false) != true) { emit(ElmRead.refusedJson()); return }
+        val cycles = intent.getIntExtra("cycles", ElmRead.DEFAULT_CYCLES)
+        withLink(MODE_ELM_READ, intent.getIntExtra("index", -1), intent.getStringExtra("link"), intent.getBooleanExtra("force", false), emptyArray()) { o ->
+            ElmRead(cycles = cycles).run(o.link, o.common.toList(), emit)
         }
     }
 
@@ -201,7 +227,8 @@ internal class BtModes(private val activity: Activity, private val emit: (String
         const val MODE_GRANT = "bt-grant"
         const val MODE_LIST = "bt-list"
         const val MODE_CONNECT = "bt-connect"
-        val MODES = listOf(MODE_GRANT, MODE_LIST, MODE_CONNECT)
+        const val MODE_ELM_READ = ElmRead.MODE
+        val MODES = listOf(MODE_GRANT, MODE_LIST, MODE_CONNECT, MODE_ELM_READ)
         private const val MAX_SCAN_S = 15
         private const val REQUEST_CODE = 0x4254
 

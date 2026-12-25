@@ -17,6 +17,8 @@ import io.github.zawa356.romlogger.j2534.obd.Obd2TransportException
  * answer to the first one could not be told from an answer to the second. Two answers of one
  * ECU to one request are ambiguous and both are dropped.
  *
+ * Several transports (one per ECU) can share a session; each selects its pair before sending.
+ *
  * On K-Line the adapter's default (functional) header is always used. When the adapter
  * refuses `AT SH`, requests stay functional and other ECUs' answers are filtered here.
  */
@@ -24,15 +26,20 @@ class Elm327Obd2Transport @JvmOverloads constructor(
     private val session: Elm327Session,
     /** CAN response id or K-Line address; default: the engine ECU if it answered, else the first one. */
     ecu: Int? = null,
-    private val useReceiveFilter: Boolean = true,
     private val lateAnswerWindowMs: Int = 300,
     private val pendingWindowMs: Int = 2_000,
+    /**
+     * Fixed pair instead of an ECU found by the opening request, e.g. a manufacturer control
+     * unit that does not take part in OBD-II. Requests go there physically or not at all.
+     */
+    private val target: Elm327Address? = null,
 ) : Obd2Transport {
     private val info = checkNotNull(session.info) { "session is not started" }
 
     /** The ECU whose answers are delivered; null when the adapter shows no headers. */
     val ecu: Int? = when {
         !info.headersShown -> null
+        target != null -> target.responseId
         ecu != null -> ecu.also { require(it in info.ecus) { "this ECU did not answer the opening request" } }
         else -> info.ecus.firstOrNull { it in PREFERRED } ?: info.ecus.first()
     }
@@ -41,20 +48,24 @@ class Elm327Obd2Transport @JvmOverloads constructor(
     var lastFailure: Elm327Reply.Failed? = null
         private set
 
+    /** Kinds of all failures thrown since the caller last cleared it. */
+    internal val raised = LinkedHashSet<Elm327Error>()
+
     /** Complete answers of other ECUs seen and dropped. */
     var foreignAnswers = 0
         private set
 
     private val queue = ArrayDeque<ByteArray>()
     private val unanswered = HashMap<List<Byte>, Long>()
-    private var filterTried = false
-    private var headerRefused = false
 
     override fun send(request: ByteArray, functional: Boolean) {
         queue.clear()
         lastFailure = null
+        val to = destination(functional)
+        // Before anything is written, addressing included.
+        if (session.ready) session.refusal(request, to)?.let { raise(Elm327Reply.Failed(Elm327Error.REFUSED, it)) }
         waitForLateAnswers(request)
-        address(functional)
+        if (to != null) address(to)
         when (val reply = session.request(request)) {
             is Elm327Reply.Messages -> accept(request, reply.messages)
             is Elm327Reply.Failed -> {
@@ -108,6 +119,7 @@ class Elm327Obd2Transport @JvmOverloads constructor(
 
     private fun raise(f: Elm327Reply.Failed): Nothing {
         lastFailure = f
+        raised += f.error
         throw Obd2TransportException(f.error.status, "ELM327 ${f.error.name}: ${f.detail}")
     }
 
@@ -122,37 +134,28 @@ class Elm327Obd2Transport @JvmOverloads constructor(
         unanswered.values.removeAll { it - System.nanoTime() <= 0 }
     }
 
-    private fun address(functional: Boolean) {
+    /** Null = the adapter's default header (K-Line, or nobody to address). */
+    private fun destination(functional: Boolean): Elm327Address? {
+        if (target != null || !info.protocol.isCan) return target
         val e = ecu
-        if (!info.protocol.isCan || e == null && functional) return
+        if (e == null && functional) return null
         val ext = info.protocol.framing == Elm327Framing.CAN_29BIT
         // Without headers the sender is unknown; the engine ECU's id is the only defensible target.
-        val responder = e ?: if (ext) 0x18DAF110 else 0x7E8
-        val want = when {
-            functional -> if (ext) 0x18DB33F1 else 0x7DF
-            ext -> 0x18DA00F1 or ((responder and 0xFF) shl 8)
-            else -> responder - 8
-        }
-        if (!headerRefused && session.requestId != want) apply(session.setRequestId(want)) { headerRefused = true }
-        if (useReceiveFilter && !filterTried) {
-            filterTried = true
-            apply(session.setReceiveFilter(responder)) {}
-        }
+        return Elm327Address.obd(e ?: if (ext) 0x18DAF110 else 0x7E8, functional, ext)
     }
 
-    private inline fun apply(r: Elm327SettingResult, unsupported: () -> Unit) {
-        when (r) {
-            Elm327SettingResult.OK -> Unit
-            Elm327SettingResult.NOT_SUPPORTED, Elm327SettingResult.REFUSED -> unsupported()
-            Elm327SettingResult.FAILED -> {
-                // Unknown whether it took effect: nothing is sent to an uncertain address.
-                filterTried = false
-                raise(
-                    if (session.ready) Elm327Reply.Failed(Elm327Error.NOT_UNDERSTOOD, "addressing could not be set; request not sent")
-                    else Elm327Reply.Failed(Elm327Error.SESSION_DOWN, "session is not usable"),
-                )
-            }
-        }
+    private fun address(to: Elm327Address) {
+        val r = session.select(to)
+        if (r == Elm327SettingResult.OK) return
+        // Only a generic OBD request may go out on the untouched default header instead.
+        if (r == Elm327SettingResult.NOT_SUPPORTED && target == null && session.address == null) return
+        raise(
+            when {
+                !session.ready -> Elm327Reply.Failed(Elm327Error.SESSION_DOWN, "session is not usable")
+                r == Elm327SettingResult.REFUSED -> Elm327Reply.Failed(Elm327Error.REFUSED, "this address does not fit the bus")
+                else -> Elm327Reply.Failed(Elm327Error.NOT_UNDERSTOOD, "addressing could not be set; request not sent")
+            },
+        )
     }
 
     private companion object {

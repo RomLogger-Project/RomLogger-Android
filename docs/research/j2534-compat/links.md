@@ -74,6 +74,7 @@ minSdk 26、targetSdk 35。根拠は https://developer.android.com/develop/conne
 | `bt-grant` | なし | 権限ダイアログを出す（所有者が端末の前にいるとき） | `GRANTED` / `DENIED` / `ALREADY_GRANTED` |
 | `bt-list` | `--ei scan_s 1..15`（省略時はスキャンなし） | ペアリング済み一覧と、指定時だけ短い BLE スキャン。接続しない | `FOUND` / `NO_OBD_LIKE` |
 | `bt-connect` | `--ei index N`、`--es link auto\|spp\|ble`、`--ez force true` | 接続し、`ATI` と `AT@1` だけを送り、切断する | `IDENTIFIED` / `NO_REPLY` / `NO_UART_SERVICE` / `FAILED` |
+| `elm-read` | `--ez vehicle_ok true`（必須）、`--ei index N`、`--ei cycles 1..100`（既定 10）、`--es link`、`--ez force` | 接続し、アダプターを初期化して標準 OBD-II のサービス 01 だけを読み、切断する。**車両への要求が出る。** 手順は [elm327.md](elm327.md) §8.1 | `READ_OK` / `NO_VALUES` / `INIT_FAILED` / `LINK_LOST` / `STOPPED_TIME_LIMIT` / `REFUSED_NEEDS_VEHICLE_OK` / `NO_UART_SERVICE` / `FAILED` |
 
 共通の result: `NO_BLUETOOTH`、`BLUETOOTH_OFF`、`BLOCKED_NO_PERMISSION`。Bluetooth を自動でオンにはしない。
 
@@ -82,6 +83,7 @@ minSdk 26、targetSdk 35。根拠は https://developer.android.com/develop/conne
   名前に含まれていた既定語（`veepeak`、`obd` など）、種別（classic / le / dual）、合った BLE サービスの id。
 - スキャンで見つけた無関係な機器は件数だけ数える。
 - 応答の文字列は、アドレスや製造番号に見える部分を `#` に置き換え、80 文字までにする。
+- `elm-read` は `--ez vehicle_ok true` がなければ、Bluetooth の状態も調べずに `REFUSED_NEEDS_VEHICLE_OK` で終わる。
 - `index` は**同じプロセスの直前の `bt-list`** の番号。プロセスが終わると `LIST_FIRST` になる。別の機器へつながることを防ぐため。
 - OBD らしい手がかりのない機器は `--ez force true` がなければ接続しない。
 - `link` の既定値: LE 専用は BLE、ペアリング済みの classic / dual は SPP。SPP はペアリング済みの機器だけに接続し、ペアリングは始めない。
@@ -96,13 +98,14 @@ minSdk 26、targetSdk 35。根拠は https://developer.android.com/develop/conne
 - **USB のボーレート**は既定 38400。アダプターによって違い、自動判定はしない。
 - **SPP**: 標準の UUID `00001101-0000-1000-8000-00805f9b34fb` だけを使う。SDP 応答が壊れた互換品のための非公開 API や、insecure 接続への切替えはない。
 - **SPP と TCP の書込み**には個別の時間制限がない。止まった場合は別スレッドからの `close()` で終わる。
+  ELM327 の層（`Elm327Session`）は、1 回の書込みが 5 秒を超えるとリンクを閉じる。
 - **TCP** の時間制限に名前解決は含まれない。IP アドレスで指定する。
 - BLE の接続失敗（Android の status 133 など）の自動再試行はしない。もう一度 `bt-connect` を実行する。
 
 ## 7. 実機試験の手順（所有者、NOT RUN）
 
 対象は Veepeak などの ELM327 系アダプター。**エンジンは停止、イグニッションはオフ**にする。車両の OBD 端子は常時電源なので、
-イグニッションがオフでもアダプターには電源が入る。車外で 12 V を供給できるならそのほうがよい。ハーネスは車両への要求を出さない。
+イグニッションがオフでもアダプターには電源が入る。車外で 12 V を供給できるならそのほうがよい。この手順の `bt-*` モードは車両への要求を出さない（出すのは `elm-read` だけ）。
 
 1. アダプターに電源を入れる。他の OBD アプリは終了する（同時に 1 台しか接続できない製品がある）。
 2. 端末の Bluetooth 設定でアダプターをペアリングする。PIN を求められたら製品の説明書に従う。BLE 専用品は不要。
@@ -124,7 +127,8 @@ minSdk 26、targetSdk 35。根拠は https://developer.android.com/develop/conne
    ```
    期待: `"result":"IDENTIFIED"`、`"elm_version_claimed":"1.5"` など、`"vehicle_requests":0`。
 6. `NO_UART_SERVICE` のときは `gatt` の内容（UUID と属性だけ）が、サービス表へ追加する材料になる。
-7. アダプターを外し、`adb shell am force-stop io.github.zawa356.romlogger.j2534lab` で終える。
+7. 車両の値を読む場合は、ここで [elm327.md](elm327.md) §8.1 に進む（別途承認が要る）。
+8. アダプターを外し、`adb shell am force-stop io.github.zawa356.romlogger.j2534lab` で終える。
 
 記録するもの: 機種名、Android の版、`radio`、`link`、`ble_profile`、`mtu`、`elm_version_claimed`、result。
 MAC アドレス、PIN、製造番号は記録しない。`elm_version_claimed` はアダプターの自己申告で、互換品では実際の機能と合わないことがある。

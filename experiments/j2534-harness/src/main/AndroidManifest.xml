@@ -2,7 +2,7 @@
 <!-- J2534 lab harness (Issue #50, research only). Deliberately NO USB device-attached
      intent filter / device_filter.xml: the product app stays the default handler of the
      OpenPort. No INTERNET permission (so the TCP link cannot be used here). Bluetooth only for
-     the explicit bt-* modes (ELM327-class adapters). Exported only so that `adb shell am start -n` can
+     the explicit bt-* and elm-read modes (ELM327-class adapters). Exported only so that `adb shell am start -n` can
      launch it; it has no launcher icon. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 

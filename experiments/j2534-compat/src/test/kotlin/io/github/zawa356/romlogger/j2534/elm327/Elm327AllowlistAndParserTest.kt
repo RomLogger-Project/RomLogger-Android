@@ -1,5 +1,6 @@
 package io.github.zawa356.romlogger.j2534.elm327
 
+import io.github.zawa356.romlogger.j2534.maker.ManufacturerCatalog
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -25,11 +26,36 @@ class Elm327AllowlistAndParserTest {
         val forbidden = listOf(
             "ATPPS", "ATPP0CSV23", "ATPPFFON", "ATWM8110F13E", "ATSW01", "ATSW96", "ATSW", "ATBRD10", "ATBRT0F", "ATLP", "ATMA", "ATMR10", "ATMT10",
             "ATSP6", "ATSP00", "ATTP0", "ATTP1", "ATTPA", "ATCAF0", "ATFCSM1", "ATFCSH7E0", "ATRTR", "ATBI", "ATFI", "ATSI", "ATIIA01", "ATSD55", "ATCEA10",
-            "ATSH000", "ATSH7E8", "ATSH123", "ATSH8110F1", "ATSHDB33F2", "ATCRA123", "ATCRA7E0", "ATCRA18DA10F1", "ATST00", "ATCP1F", "ATR0",
+            "ATSH000", "ATSH7E8", "ATSH123", "ATSH8110F1", "ATSHDB33F2", "ATCRA123", "ATCRA7E0", "ATCRA18DA10F1", "ATCRA", "ATSH7E0", "ATCRA7E8", "ATCP18", "ATFCSM0", "ATST00", "ATCP1F", "ATR0",
             "STPX", "STP33", "", "\r", "ATI\r04", "ATI 04", "atz", "ATZ0", "04", "0100",
         )
         for (l in forbidden) assertNotNull(Elm327Allowlist.checkAt(l), l)
-        for (l in listOf("ATZ", "ATSW00", "ATTP6", "ATSH7E0", "ATSHDA10F1", "ATCRA7E8", "ATCRA18DAF110")) assertNull(Elm327Allowlist.checkAt(l), l)
+        for (l in listOf("ATZ", "ATSW00", "ATTP6")) assertNull(Elm327Allowlist.checkAt(l), l)
+    }
+
+    @Test
+    fun addressingIsLimitedToTheSelectedPair() {
+        val abs = Elm327Address.manufacturer(0x784, 0x785)!!
+        assertEquals(setOf("ATSH784", "ATCRA785", "ATFCSH784", "ATFCSD300000", "ATFCSM1", "ATFCSM0"), Elm327Allowlist.pairCommands(abs))
+        for (l in Elm327Allowlist.pairCommands(abs)) assertNull(Elm327Allowlist.checkAt(l, abs), l)
+        for (l in listOf("ATSH7E0", "ATCRA784", "ATFCSH785", "ATFCSH7DF", "ATFCSD310000", "ATFCSD300000AA", "ATFCSM2", "ATCFC0")) assertNotNull(Elm327Allowlist.checkAt(l, abs), l)
+        val gearbox = Elm327Address.manufacturer(0x18DA1EF1, 0x18DAF11E)!!
+        assertEquals(setOf("ATCP18", "ATSHDA1EF1", "ATCRA18DAF11E", "ATFCSM0"), Elm327Allowlist.pairCommands(gearbox))
+        assertEquals(setOf("ATSH7DF", "ATCRA7E9", "ATFCSM0"), Elm327Allowlist.pairCommands(Elm327Address.obd(0x7E9, functional = true, extended = false)!!))
+        for ((q, r) in listOf(0x7DF to 0x7E8, 0x7E8 to 0x7E0, 0x123 to 0x12B, 0x784 to 0x784, 0x784 to 0x100, 0x18DB33F1 to 0x18DAF110, 0x18DA1EF1 to 0x18DAF110, 0 to 8)) {
+            assertNull(Elm327Address.manufacturer(q, r), "%X".format(q))
+        }
+        assertNull(Elm327Address.obd(0x785, functional = false, extended = false))
+        // Every shipped definition can be addressed.
+        val ecus = ManufacturerCatalog.loadAll().flatMap { it.ecus }
+        assertEquals(emptyList(), ecus.filter { Elm327Address.of(it) == null })
+    }
+
+    @Test
+    fun framesOfAPairOutsideTheObdRangeNeedThatPair() {
+        val l = Elm327ReplyParser.lines("785 03 61 05 7D 00 00 00 00", null)
+        assertEquals(Elm327Error.UNPARSEABLE, assertIs<Elm327Reply.Failed>(Elm327ReplyParser.parse(l, Elm327Framing.CAN_11BIT, true)).error)
+        assertEquals(0x785, assertIs<Elm327Reply.Messages>(Elm327ReplyParser.parse(l, Elm327Framing.CAN_11BIT, true, responseId = 0x785)).messages.single().ecu)
     }
 
     @Test

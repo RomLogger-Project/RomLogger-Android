@@ -28,6 +28,8 @@ import io.github.zawa356.romlogger.j2534lab.usb.toDescriptor
  *   ... --es mode can-adapter   same condition; CAN channels on an adapter without a vehicle, no transmit
  *   ... --es mode grant         asks the USB permission dialog (owner present only)
  *   ... --es mode bt-list|bt-connect|bt-grant   Bluetooth adapters, see [BtModes] (ATI/AT@1 only)
+ *   ... --es mode elm-read --ei index N --ez vehicle_ok true   generic OBD-II reads on a vehicle, only
+ *                               with the owner's explicit vehicle_ok; see [BtModes]
  *
  * Every result is one JSON object per line on logcat tag J2534LAB and on screen; the last
  * line of a run has "type":"summary". Optional `--es run <id>` adds "run":"<id>" to each line. Modes run on a worker thread, one at a time.

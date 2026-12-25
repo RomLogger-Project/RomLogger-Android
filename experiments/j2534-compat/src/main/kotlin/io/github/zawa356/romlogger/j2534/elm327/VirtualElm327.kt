@@ -45,8 +45,27 @@ class Elm327Quirks @JvmOverloads constructor(
     }
 }
 
-/** A pretend ECU behind the adapter. [address] is the CAN response id or the K-Line address. */
-class VirtualElmEcu(val address: Int, val profile: Obd2VehicleProfile = Obd2VehicleProfile.synthetic())
+/**
+ * A pretend ECU behind the adapter. [address] is the CAN response id or the K-Line address.
+ * Without a [profile] it takes no part in OBD-II. [records] are its answers to 0x21 / 0x22 by
+ * (service, identifier), as in `VirtualManufacturerEcu`, and only on [requestId].
+ */
+class VirtualElmEcu @JvmOverloads constructor(
+    val address: Int,
+    val profile: Obd2VehicleProfile? = Obd2VehicleProfile.synthetic(),
+    /** Null = the standard id belonging to [address]. */
+    val requestId: Int? = null,
+    @Volatile var records: Map<Pair<Int, Int>, ByteArray> = emptyMap(),
+) {
+    /** Do not answer anything. */
+    @Volatile var silent = false
+
+    /** Answer (service, identifier) with `7F service nrc`. */
+    @Volatile var negatives: Map<Pair<Int, Int>, Int> = emptyMap()
+
+    /** Requests that reached this unit. */
+    val requests: MutableList<ByteArray> = Collections.synchronizedList(mutableListOf())
+}
 
 /**
  * A pretend ELM327 with its bus and ECUs, as a [ByteStreamLink]. SYNTHETIC: written from the
@@ -70,6 +89,9 @@ class VirtualElm327 @JvmOverloads constructor(
 
     /** Requests that reached the pretend bus. */
     val busRequests: MutableList<ByteArray> = Collections.synchronizedList(mutableListOf())
+
+    /** Ids on which the adapter sent flow control frames. */
+    val flowControlIds: MutableList<Int> = Collections.synchronizedList(mutableListOf())
 
     /** Lines executed (after CR), upper case without spaces. */
     val executedLines: MutableList<String> = Collections.synchronizedList(mutableListOf())
@@ -102,6 +124,9 @@ class VirtualElm327 @JvmOverloads constructor(
     private var linefeeds = false
     private var requestId: Int? = null
     private var receiveId: Int? = null
+    private var flowId: Int? = null
+    private var flowData = false
+    private var flowMode = 0
     private var protocolChar: Char = '0'
     private var searched = false
     private var lastLine = ""
@@ -193,7 +218,7 @@ class VirtualElm327 @JvmOverloads constructor(
         when {
             c == "Z" -> {
                 echo = true; headers = false; spaces = true; linefeeds = quirks.linefeedsStuckOn
-                requestId = null; receiveId = null; searched = false; protocolChar = '0'
+                requestId = null; receiveId = null; flowId = null; flowData = false; flowMode = 0; searched = false; protocolChar = '0'
                 return "\r" + quirks.identity
             }
             c == "I" -> return quirks.identity
@@ -207,6 +232,11 @@ class VirtualElm327 @JvmOverloads constructor(
             Regex("SH[0-9A-F]{3}").matches(c) -> requestId = c.drop(2).toInt(16)
             Regex("SH[0-9A-F]{6}").matches(c) -> requestId = 0x18000000 or c.drop(2).toInt(16)
             Regex("CRA([0-9A-F]{3}|[0-9A-F]{8})").matches(c) -> receiveId = c.drop(3).toInt(16)
+            Regex("FCSH([0-9A-F]{3}|[0-9A-F]{8})").matches(c) -> flowId = c.drop(4).toInt(16)
+            Regex("FCSD([0-9A-F]{2}){1,5}").matches(c) -> flowData = true
+            c == "FCSM0" -> flowMode = 0
+            // Id and data must have been defined before.
+            c == "FCSM1" -> if (flowId != null && flowData) flowMode = 1 else return "?"
             Regex("M[01]|AL|NL|CAF[01]|AT[012]|ST[0-9A-F]{2}|SW00|CP18|AR").matches(c) -> Unit
             else -> return "?"
         }
@@ -233,24 +263,41 @@ class VirtualElm327 @JvmOverloads constructor(
         }
         searched = true
         busRequests += req
-        val lines = ecus.filter { reaches(it) }.flatMap { ecu -> answer(ecu, req)?.let { format(ecu.address, it) }.orEmpty() }
+        val lines = ecus.filter { reaches(it) }.flatMap { ecu ->
+            ecu.requests += req
+            val p = if (ecu.silent) null else answer(ecu, req)
+            val lines = p?.let { format(ecu.address, it) }.orEmpty()
+            // Without flow control on its own request id the unit stops after the first frame.
+            if (p != null && p.size > 7 && busProtocol.isCan && !flowControlReaches(ecu)) lines.take(if (headers) 1 else 2) else lines
+        }
         return prefix + if (lines.isEmpty()) "NO DATA" else lines.joinToString("\r")
     }
 
+    private fun requestIdOf(e: VirtualElmEcu): Int = e.requestId
+        ?: if (busProtocol.framing == Elm327Framing.CAN_11BIT) e.address - 8 else 0x18DA00F1 or ((e.address and 0xFF) shl 8)
+
+    private fun functional() = requestId.let { it == null || it == 0x7DF || it == 0x18DB33F1 }
+
     private fun reaches(e: VirtualElmEcu): Boolean {
         if (!busProtocol.isCan) return true
-        val id = requestId
-        val asked = when {
-            id == null || id == 0x7DF || id == 0x18DB33F1 -> true
-            busProtocol.framing == Elm327Framing.CAN_11BIT -> id + 8 == e.address
-            else -> (id ushr 8) and 0xFF == e.address and 0xFF
-        }
-        return asked && (receiveId == null || receiveId == e.address)
+        if (!functional() && requestId != requestIdOf(e)) return false
+        // The default filter passes the OBD-II response ids only.
+        return receiveId?.let { it == e.address } ?: Elm327Allowlist.isDiagnosticResponseId(e.address, busProtocol.framing)
+    }
+
+    /** Mode 0 is modelled as "standard partner of the response id"; the documents name no rule for other pairs. */
+    private fun flowControlReaches(e: VirtualElmEcu): Boolean {
+        val id = if (flowMode == 1) flowId!! else requestIdOf(VirtualElmEcu(e.address, null))
+        flowControlIds += id
+        return id == requestIdOf(e)
     }
 
     private fun answer(e: VirtualElmEcu, req: ByteArray): ByteArray? {
-        val data = e.profile.mode01
-        return when (req[0].toInt()) {
+        val sid = req[0].toInt() and 0xFF
+        if (sid == 0x21 || sid == 0x22) return record(e, sid, req)
+        val profile = e.profile ?: return null
+        val data = profile.mode01
+        return when (sid) {
             0x01 -> {
                 var out = byteArrayOf(0x41)
                 for (b in req.drop(1)) {
@@ -264,10 +311,26 @@ class VirtualElm327 @JvmOverloads constructor(
                 }
                 out.takeIf { it.size > 1 }
             }
-            0x09 -> if (req.size == 2 && req[1].toInt() == 2) byteArrayOf(0x49, 2, 1) + e.profile.vin.toByteArray(Charsets.US_ASCII) else null
+            0x09 -> if (req.size == 2 && req[1].toInt() == 2) byteArrayOf(0x49, 2, 1) + profile.vin.toByteArray(Charsets.US_ASCII) else null
             0x04 -> byteArrayOf(0x44) // recorded in busRequests; tests assert it never happens
             else -> null
         }
+    }
+
+    private fun record(e: VirtualElmEcu, sid: Int, req: ByteArray): ByteArray? {
+        if (busProtocol.isCan && functional()) return null
+        fun negative(nrc: Int) = byteArrayOf(0x7F, sid.toByte(), nrc.toByte())
+        if (e.records.isEmpty()) return negative(0x11)
+        val width = if (sid == 0x22) 2 else 1
+        if (req.size == 1 || (req.size - 1) % width != 0) return negative(0x13)
+        val ids = (1 until req.size step width).map { at -> (0 until width).fold(0) { acc, i -> (acc shl 8) or (req[at + i].toInt() and 0xFF) } }
+        ids.firstNotNullOfOrNull { e.negatives[sid to it] }?.let { return negative(it) }
+        var out = byteArrayOf((sid + 0x40).toByte())
+        for (id in ids) e.records[sid to id]?.let { d ->
+            for (i in width - 1 downTo 0) out += (id ushr (8 * i)).toByte()
+            out += d
+        }
+        return if (out.size == 1) negative(0x31) else out
     }
 
     private fun hex(b: ByteArray) = b.joinToString(if (spaces) " " else "") { "%02X".format(it) }

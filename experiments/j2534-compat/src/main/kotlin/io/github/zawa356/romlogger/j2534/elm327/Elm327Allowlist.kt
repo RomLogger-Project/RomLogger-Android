@@ -7,7 +7,7 @@ data class Elm327Destination(val protocol: Elm327Protocol?, val functional: Bool
 
 /**
  * Decides which request payloads (service id first) may be sent. Injectable so that a
- * manufacturer read-only policy can be used; whatever it says, [Elm327Allowlist.READ_SERVICES]
+ * manufacturer read-only policy can be used ([Elm327Policies]); whatever it says, [Elm327Allowlist.READ_SERVICES]
  * stays the outer limit.
  */
 fun interface Elm327RequestPolicy {
@@ -22,14 +22,14 @@ fun interface Elm327RequestPolicy {
 }
 
 /**
- * The complete list of what may be written to the adapter. A line is either one of [AT] or
- * the hex form of a payload that passes [checkRequest]. Everything else is refused before a
+ * The complete list of what may be written to the adapter. A line is either one of [AT], one
+ * of the addressing commands of the [Elm327Address] being selected ([pairCommands]), or the hex form of a payload that passes [checkRequest]. Everything else is refused before a
  * byte is written.
  *
  * Deliberately absent, among others: `AT PP` (programmable parameters, persistent), `AT WM`
  * and `AT SW` other than 00 (periodic transmissions), `AT BRD`/`BRT` (baud rate), `AT LP`
  * (sleep), `AT MA`/`MR`/`MT` (monitoring), `AT SP` with a protocol number (stored in the
- * adapter's EEPROM; `AT TP` does the same without storing), `AT CAF0`, `AT FC`, `AT RTR`,
+ * adapter's EEPROM; `AT TP` does the same without storing), `AT CAF0`, `AT CFC0`, `AT RTR`,
  * `AT BI`, `AT FI`/`SI`, `AT IIA`, `AT CEA`, `AT SD`, `AT @3`, all `ST…` commands.
  */
 object Elm327Allowlist {
@@ -40,8 +40,6 @@ object Elm327Allowlist {
         "ATAT[012]", "ATST(?!00)[0-9A-F]{2}", // adapter-side waiting time
         "ATSW00", // stop the periodic K-Line keep-alive
         "ATSP0", "ATTP[3-9]", "ATDPN", // protocol
-        "ATCP18", "ATSH7DF", "ATSH7E[0-7]", "ATSHDB33F1", "ATSHDA[0-9A-F]{2}F1", // request ids
-        "ATCRA7E[89A-F]", "ATCRA18DAF1[0-9A-F]{2}", // response ids
     ).map { Regex(it) }
 
     /**
@@ -55,8 +53,20 @@ object Elm327Allowlist {
     /** Longest request that fits one CAN single frame; the adapter does not segment requests. */
     const val MAX_REQUEST = 7
 
-    /** [line] without CR, upper case, no spaces. */
-    fun checkAt(line: String): String? = if (AT.any { it.matches(line) }) null else "adapter command is not in the allowlist"
+    /** Flow control "continue, no block limit, no pause": the only data this layer ever defines. */
+    const val FLOW_CONTROL_DATA = "ATFCSD300000"
+
+    /**
+     * Addressing for [pair] only: request id, receive filter and, for a non-standard pair, the
+     * id, data and mode of the flow control frame the adapter itself sends after a first frame.
+     */
+    fun pairCommands(pair: Elm327Address): Set<String> =
+        (pair.headerCommands + pair.filterCommand + "ATFCSM0").toSet() +
+            if (pair.standard) emptySet() else setOf(pair.flowControlId, FLOW_CONTROL_DATA, "ATFCSM1")
+
+    /** [line] without CR, upper case, no spaces; [pair] is the pair being selected, if any. */
+    fun checkAt(line: String, pair: Elm327Address? = null): String? =
+        if (AT.any { it.matches(line) } || pair != null && line in pairCommands(pair)) null else "adapter command is not in the allowlist"
 
     fun checkRequest(payload: ByteArray, destination: Elm327Destination, policy: Elm327RequestPolicy): String? {
         if (payload.isEmpty()) return "empty request"
@@ -65,9 +75,6 @@ object Elm327Allowlist {
         if (sid !in READ_SERVICES) return "service 0x%02X is not a read service".format(sid)
         return policy.check(payload.copyOf(), destination)
     }
-
-    fun isDiagnosticRequestId(id: Int, protocol: Elm327Protocol): Boolean = protocol.isCan &&
-        (protocol.framing == Elm327Framing.CAN_29BIT).let { Obd2ReadOnlyPolicy.isFunctional(id, it) || Obd2ReadOnlyPolicy.isPhysical(id, it) }
 
     fun isDiagnosticResponseId(id: Int, framing: Elm327Framing): Boolean = when (framing) {
         Elm327Framing.CAN_11BIT -> id in 0x7E8..0x7EF

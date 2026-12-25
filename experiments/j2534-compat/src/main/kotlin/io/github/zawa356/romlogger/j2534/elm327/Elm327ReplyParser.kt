@@ -44,16 +44,19 @@ object Elm327ReplyParser {
         return null
     }
 
-    /** Parses [lines] (from [lines]) of a reply on a bus with [framing]. */
-    fun parse(lines: List<String>, framing: Elm327Framing, headers: Boolean, identity: String? = null): Elm327Reply {
+    /**
+     * Parses [lines] (from [lines]) of a reply on a bus with [framing]. CAN frames must come from
+     * an OBD-II response id or from [responseId], the active manufacturer pair's.
+     */
+    fun parse(lines: List<String>, framing: Elm327Framing, headers: Boolean, identity: String? = null, responseId: Int? = null): Elm327Reply {
         errorIn(lines, identity)?.let { return it }
         // Progress texts of the automatic search / K-Line initialisation precede the data.
         val data = lines.map { it.replace(PROGRESS, "") }.filter { it.isNotEmpty() }
         if (data.isEmpty()) return bad("no data and no message before the prompt")
         return when {
             !headers -> headerless(data)
-            framing == Elm327Framing.CAN_11BIT -> can(data, 3, framing)
-            framing == Elm327Framing.CAN_29BIT -> can(data, 8, framing)
+            framing == Elm327Framing.CAN_11BIT -> can(data, 3, framing, responseId)
+            framing == Elm327Framing.CAN_29BIT -> can(data, 8, framing, responseId)
             else -> kLine(data, framing)
         }
     }
@@ -72,7 +75,7 @@ object Elm327ReplyParser {
     }
 
     /** `<id><up to 8 bytes>` per line, PCI included. Same layout with automatic formatting on or off. */
-    private fun can(lines: List<String>, idDigits: Int, framing: Elm327Framing): Elm327Reply {
+    private fun can(lines: List<String>, idDigits: Int, framing: Elm327Framing, responseId: Int?): Elm327Reply {
         val out = ArrayList<Elm327Message>()
         val open = LinkedHashMap<Int, Assembly>()
         for (l in lines) {
@@ -80,7 +83,7 @@ object Elm327ReplyParser {
             val id = l.substring(0, idDigits).toLong(16).toInt()
             val d = hex(l.substring(idDigits))
             if (d == null || d.size > 8) return bad("CAN frame with a broken data length")
-            if (!Elm327Allowlist.isDiagnosticResponseId(id, framing)) return bad("not a diagnostic response id")
+            if (id != responseId && !Elm327Allowlist.isDiagnosticResponseId(id, framing)) return bad("not a diagnostic response id")
             val pci = d[0].toInt() and 0xFF
             // Legislated OBD frames are padded to 8 bytes; an unpadded frame has exactly the announced size.
             fun sizeOk(used: Int) = d.size == 8 || d.size == used + 1

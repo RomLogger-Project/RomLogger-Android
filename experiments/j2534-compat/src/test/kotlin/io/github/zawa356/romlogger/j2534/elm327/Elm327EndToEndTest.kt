@@ -244,8 +244,7 @@ class Elm327EndToEndTest {
             assertEquals(Elm327Error.REFUSED, assertIs<Elm327Reply.Failed>(r.session.request(req)).error)
         }
         assertFailsWith<Obd2TransportException> { r.transport.send(byteArrayOf(4), false) }
-        for (id in listOf(0, 0x123, 0x7E8, 0x18DA10F1)) assertEquals(Elm327SettingResult.REFUSED, r.session.setRequestId(id))
-        assertEquals(Elm327SettingResult.REFUSED, r.session.setReceiveFilter(0x100))
+        assertEquals(Elm327SettingResult.REFUSED, r.session.select(Elm327Address.manufacturer(0x18DA10F1, 0x18DAF110)!!), "29-bit pair on an 11-bit bus")
         assertEquals(before, r.elm.bytesReceived)
         assertEquals(1726.0, r.read(0x0C).valueOrNull)
         assertTrue(r.elm.executedLines.none { it.startsWith("ATPP") || it.startsWith("ATMA") || it.startsWith("ATBR") })
@@ -257,7 +256,8 @@ class Elm327EndToEndTest {
         val r = Rig(VirtualElm327(), policy = { p, d -> seen += d; if (p[0] == 0x22.toByte() && d.functional) "physical only" else null })
         assertEquals(Elm327Error.REFUSED, assertIs<Elm327Reply.Failed>(r.session.request(byteArrayOf(0x22, 0x10, 0x20))).error)
         r.read(0x0C)
-        assertEquals(Elm327Error.NO_DATA, assertIs<Elm327Reply.Failed>(r.session.request(byteArrayOf(0x22, 0x10, 0x20))).error)
+        val answer = assertIs<Elm327Reply.Messages>(r.session.request(byteArrayOf(0x22, 0x10, 0x20))).messages.single()
+        assertContentEquals(byteArrayOf(0x7F, 0x22, 0x11), answer.payload)
         assertEquals(Elm327Destination(Elm327Protocol.CAN_11BIT_500K, false, 0x7E0), seen.last())
         assertContentEquals(byteArrayOf(0x22, 0x10, 0x20), r.elm.busRequests.last())
         assertEquals(Elm327Error.REFUSED, assertIs<Elm327Reply.Failed>(r.session.request(byteArrayOf(0x2E, 0x10, 0x20))).error)

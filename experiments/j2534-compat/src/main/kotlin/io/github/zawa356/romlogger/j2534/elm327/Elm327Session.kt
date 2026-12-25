@@ -2,6 +2,8 @@ package io.github.zawa356.romlogger.j2534.elm327
 
 import io.github.zawa356.romlogger.j2534.stream.ByteStreamLink
 import java.io.IOException
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /**
  * Whether a line is verified through the adapter's echo before the CR that executes it.
@@ -38,6 +40,8 @@ class Elm327Config @JvmOverloads constructor(
     val maxRequestTimeoutMs: Int = 6_000,
     /** Replaces [requestTimeoutMs] while the adapter searches or initialises a K-Line. */
     val searchTimeoutMs: Int = 20_000,
+    /** A single write that takes longer closes the link: SPP and TCP writes have no limit of their own. */
+    val writeTimeoutMs: Int = 5_000,
     /** The line must be silent this long to count as quiet. */
     val quietMs: Int = 60,
     val resyncAttempts: Int = 3,
@@ -50,7 +54,7 @@ class Elm327Config @JvmOverloads constructor(
     init {
         require(adapterTimeoutUnits in 1..255) { "adapterTimeoutUnits must be 1..255" }
         require(adaptiveTiming in 0..2) { "adaptiveTiming must be 0..2" }
-        require(commandTimeoutMs > 0 && resetTimeoutMs > 0 && requestTimeoutMs > 0 && maxRequestTimeoutMs >= requestTimeoutMs && searchTimeoutMs > 0 && quietMs > 0 && resyncAttempts > 0) { "invalid timing" }
+        require(commandTimeoutMs > 0 && resetTimeoutMs > 0 && requestTimeoutMs > 0 && maxRequestTimeoutMs >= requestTimeoutMs && searchTimeoutMs > 0 && quietMs > 0 && writeTimeoutMs > 0 && resyncAttempts > 0) { "invalid timing" }
     }
 }
 
@@ -108,9 +112,28 @@ class Elm327Session @JvmOverloads constructor(
     var info: Elm327Info? = null
         private set
 
-    /** Current request id on CAN; null = the adapter's default, the functional OBD id. */
-    var requestId: Int? = null
+    /** The pair in effect; null = the adapter's defaults, i.e. the functional OBD id. */
+    var address: Elm327Address? = null
         private set
+
+    /**
+     * False while the adapter's addressing is not exactly [address]: a change was refused half
+     * way or its outcome is unknown. No request is sent until [select] succeeds.
+     */
+    private var addressed = true
+
+    // What the adapter is known to be set to; null = default (0 for the mode) or unknown, i.e. send it again.
+    private var headerSet: String? = null
+    private var filterSet: String? = null
+    private var flowIdSet: String? = null
+    private var flowDataSet = false
+    private var flowModeSet: String? = "ATFCSM0"
+
+    /** `AT SH`, `AT CRA`, `AT FC`: groups the adapter answered with `?`; not tried again. */
+    private val refusedGroups = HashSet<String>()
+
+    private val watchdog = ScheduledThreadPoolExecutor(1) { r -> Thread(r, "elm327-write-limit").apply { isDaemon = true } }
+        .apply { removeOnCancelPolicy = true }
 
     val ready: Boolean get() = state == State.READY
     val failed: Boolean get() = state == State.FAILED
@@ -217,8 +240,8 @@ class Elm327Session @JvmOverloads constructor(
         }
     }
 
-    private fun command(line: String): Elm327SettingResult {
-        if (Elm327Allowlist.checkAt(line) != null) return Elm327SettingResult.REFUSED
+    private fun command(line: String, pair: Elm327Address? = null): Elm327SettingResult {
+        if (Elm327Allowlist.checkAt(line, pair) != null) return Elm327SettingResult.REFUSED
         val text = exchange(line, config.commandTimeoutMs) ?: return Elm327SettingResult.FAILED
         val lines = Elm327ReplyParser.lines(text, line)
         return when (lines.singleOrNull()) {
@@ -241,11 +264,17 @@ class Elm327Session @JvmOverloads constructor(
     fun request(payload: ByteArray): Elm327Reply {
         val i = info
         if (state != State.READY || i == null) return Elm327Reply.Failed(Elm327Error.SESSION_DOWN, "session is not usable")
-        val functional = !i.protocol.isCan || (requestId ?: FUNCTIONAL_11) == FUNCTIONAL_11 || requestId == FUNCTIONAL_29
-        Elm327Allowlist.checkRequest(payload, Elm327Destination(i.protocol, functional, requestId.takeIf { i.protocol.isCan }), policy)
-            ?.let { return Elm327Reply.Failed(Elm327Error.REFUSED, it) }
+        if (!addressed) return Elm327Reply.Failed(Elm327Error.NOT_UNDERSTOOD, "the adapter's addressing is uncertain; request not sent")
+        refusal(payload, address)?.let { return Elm327Reply.Failed(Elm327Error.REFUSED, it) }
         val line = payload.joinToString("") { "%02X".format(it) }
         return guarded { requestLine(line, i) }
+    }
+
+    /** Why [payload] would be refused at [target] (null = adapter defaults); writes nothing. */
+    fun refusal(payload: ByteArray, target: Elm327Address?): String? {
+        val p = info?.protocol ?: return "session is not started"
+        val destination = if (p.isCan) Elm327Destination(p, target?.functional ?: true, target?.requestId) else Elm327Destination(p, true, null)
+        return Elm327Allowlist.checkRequest(payload, destination, policy)
     }
 
     private fun requestLine(line: String, i: Elm327Info): Elm327Reply {
@@ -258,7 +287,7 @@ class Elm327Session @JvmOverloads constructor(
             return Elm327Reply.Failed(Elm327Error.NO_PROMPT, "the adapter did not finish in time")
         }
         if (++answersInTime >= 20) requestTimeout = config.requestTimeoutMs
-        val reply = Elm327ReplyParser.parse(Elm327ReplyParser.lines(text, line), i.protocol.framing, i.headersShown, identity)
+        val reply = Elm327ReplyParser.parse(Elm327ReplyParser.lines(text, line), i.protocol.framing, i.headersShown, identity, address?.responseId)
         if (reply is Elm327Reply.Failed) {
             if (reply.error == Elm327Error.ADAPTER_RESET) throw Down(Elm327Error.ADAPTER_RESET, "the adapter restarted; its settings are gone")
             if (reply.error.resync) resyncOrThrow()
@@ -266,31 +295,79 @@ class Elm327Session @JvmOverloads constructor(
         return reply
     }
 
-    /** Selects the CAN request id ([Elm327Allowlist.isDiagnosticRequestId] only). */
-    fun setRequestId(id: Int): Elm327SettingResult {
+    /**
+     * Addresses all following requests to [target]: request id, receive filter and flow control.
+     * The filter is set again after every change of the request id, because the documents do not
+     * say whether the adapter keeps it. Standard pairs work without `AT CRA` (the caller filters
+     * too); others need it and `AT FC`: with its automatic flow control the adapter would answer a
+     * first frame on an id nobody here has chosen.
+     *
+     * Unless the result is OK nothing can be sent, with one exception: when `AT SH` is not
+     * supported at all, the adapter keeps [address] as before.
+     */
+    fun select(target: Elm327Address): Elm327SettingResult {
         val p = info?.protocol ?: return Elm327SettingResult.FAILED
-        if (!Elm327Allowlist.isDiagnosticRequestId(id, p)) return Elm327SettingResult.REFUSED
-        if (id == requestId) return Elm327SettingResult.OK
-        val r = settingInSession {
-            if (p.framing == Elm327Framing.CAN_11BIT) {
-                command("ATSH%03X".format(id))
-            } else {
-                when (val cp = command("ATCP18")) {
-                    Elm327SettingResult.OK -> command("ATSH%06X".format(id and 0xFFFFFF))
-                    else -> cp
-                }
-            }
-        }
-        if (r == Elm327SettingResult.OK) requestId = id
-        return r
+        if (!p.isCan || target.extended != (p.framing == Elm327Framing.CAN_29BIT)) return Elm327SettingResult.REFUSED
+        if (addressed && address == target) return Elm327SettingResult.OK
+        return settingInSession { selectNow(target) }
     }
 
-    /** Lets the adapter pass only [id] (diagnostic response ids only). An aid: callers still filter. */
-    fun setReceiveFilter(id: Int): Elm327SettingResult {
-        val p = info?.protocol ?: return Elm327SettingResult.FAILED
-        if (!p.isCan || !Elm327Allowlist.isDiagnosticResponseId(id, p.framing)) return Elm327SettingResult.REFUSED
-        return settingInSession { command((if (p.framing == Elm327Framing.CAN_11BIT) "ATCRA%03X" else "ATCRA%08X").format(id)) }
+    private fun selectNow(target: Elm327Address): Elm327SettingResult {
+        val header = target.headerCommands.last()
+        if (headerSet != header) {
+            if ("ATSH" in refusedGroups) return Elm327SettingResult.NOT_SUPPORTED
+            val before = headerSet
+            val wasAddressed = addressed
+            addressed = false
+            headerSet = null
+            for (line in target.headerCommands) {
+                val r = command(line, target)
+                if (r == Elm327SettingResult.OK) continue
+                if (r == Elm327SettingResult.NOT_SUPPORTED) {
+                    refusedGroups += "ATSH"
+                    // Neither command changed anything: ATCP18 only repeats the default.
+                    headerSet = before
+                    addressed = wasAddressed
+                }
+                return r
+            }
+            headerSet = header
+            filterSet = null
+        }
+        addressed = false
+        if (!target.standard) {
+            if ("ATFC" in refusedGroups || "ATCRA" in refusedGroups) return Elm327SettingResult.NOT_SUPPORTED
+            if (flowIdSet != target.flowControlId) {
+                flowIdSet = null
+                part("ATFC", target.flowControlId, target)?.let { return it }
+                flowIdSet = target.flowControlId
+            }
+            if (!flowDataSet) {
+                part("ATFC", Elm327Allowlist.FLOW_CONTROL_DATA, target)?.let { return it }
+                flowDataSet = true
+            }
+        }
+        val mode = if (target.standard) "ATFCSM0" else "ATFCSM1"
+        if (flowModeSet != mode) {
+            flowModeSet = null
+            part("ATFC", mode, target)?.let { return it }
+            flowModeSet = mode
+        }
+        if (filterSet != target.filterCommand && "ATCRA" !in refusedGroups) {
+            filterSet = null
+            val r = part("ATCRA", target.filterCommand, target)
+            if (r == null) filterSet = target.filterCommand
+            // A refused filter leaves the default one, which passes the standard response ids.
+            else if (r != Elm327SettingResult.NOT_SUPPORTED || !target.standard) return r
+        }
+        address = target
+        addressed = true
+        return Elm327SettingResult.OK
     }
+
+    /** Null when [line] was accepted, otherwise the result to return. */
+    private fun part(group: String, line: String, target: Elm327Address): Elm327SettingResult? =
+        command(line, target).also { if (it == Elm327SettingResult.NOT_SUPPORTED) refusedGroups += group }.takeIf { it != Elm327SettingResult.OK }
 
     private fun settingInSession(block: () -> Elm327SettingResult): Elm327SettingResult {
         if (state != State.READY) return Elm327SettingResult.FAILED
@@ -317,12 +394,14 @@ class Elm327Session @JvmOverloads constructor(
 
     private fun fail() {
         if (state != State.CLOSED) state = State.FAILED
+        watchdog.shutdownNow()
         link.close()
     }
 
     /** Closes the link. The adapter is left as it is; nothing more is written. */
     override fun close() {
         state = State.CLOSED
+        watchdog.shutdownNow()
         link.close()
     }
 
@@ -443,14 +522,23 @@ class Elm327Session @JvmOverloads constructor(
         return n > 0
     }
 
-    private fun write(s: String) = link.write(s.toByteArray(Charsets.ISO_8859_1))
+    private fun write(s: String) {
+        val limit = try {
+            watchdog.schedule({ link.close() }, config.writeTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            throw IOException("session is closed")
+        }
+        try {
+            link.write(s.toByteArray(Charsets.ISO_8859_1))
+        } finally {
+            limit.cancel(false)
+        }
+    }
 
     private fun remaining(deadline: Long): Int = ((deadline - System.nanoTime() + NS - 1) / NS).toInt()
 
     private companion object {
         const val NS = 1_000_000L
-        const val FUNCTIONAL_11 = 0x7DF
-        const val FUNCTIONAL_29 = 0x18DB33F1
 
         /** Far above any OBD answer (a 4095-byte ISO-TP message is about 13 KB of text). */
         const val MAX_REPLY = 32_768
