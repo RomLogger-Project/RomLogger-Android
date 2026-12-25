@@ -60,7 +60,7 @@ class ObdCanRunTest {
                 override fun bulkIn(buffer: ByteArray, timeoutMs: Int) = -1
                 override fun close() {}
             }
-        }) {}
+        }, definition = { null }) {}
 
     @After fun end() = scope.cancel()
 

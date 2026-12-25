@@ -21,6 +21,7 @@ import io.github.zawa356.romlogger.core.vehicle.SsmMissingReasons
 import io.github.zawa356.romlogger.core.vehicle.VehicleSafetyRefusedException
 import io.github.zawa356.romlogger.core.vehicle.daily.RunStartTrigger
 import io.github.zawa356.romlogger.j2534.elm327.VirtualElm327
+import io.github.zawa356.romlogger.j2534.product.ObdProduct
 import io.github.zawa356.romlogger.vehicle.VehicleSourceMode
 import io.github.zawa356.romlogger.vehicle.VehicleUi
 import io.github.zawa356.romlogger.vehicle.obd.FakeObdBluetooth
@@ -103,7 +104,7 @@ class ObdRealBackendTest {
     @Test fun aMakerSetChangesTheFingerprintAndItsItemsSayUnverifiedInTheRevision() {
         val v = ready()
         val generic = v.definitionFingerprint()!!
-        val set = ProductObdBackend.makerSets().first()
+        val set = ProductObdBackend.makerSets().first { !it.fromDefinitionFile && it.id != ObdProduct.J1939 }
         v.setMakerSet(set.id)
         v.untilUi("set") { it.obd.makerSetId == set.id }
         val withSet = v.definitionFingerprint()!!
@@ -117,6 +118,42 @@ class ObdRealBackendTest {
         v.setMakerSet(null)
         until("generic again") { v.definitionFingerprint() == generic }
         assertNull(v.catalog()!!.find(item.parameterId))
+    }
+
+    @Test fun subaruOverCanReadsTheItemsOfTheLoadedDefinition() {
+        val v = ready()
+        v.setMakerSet(ObdProduct.SSM_OVER_CAN)
+        // Nothing can be recorded without a definition file, on any adapter.
+        v.untilUi("no definition") { ui -> ui.startBlockers.any { "定義XML" in it } }
+        assertTrue(v.ui.value.params.isEmpty())
+        val empty = v.definitionFingerprint()!!
+        v.setDebugMode(true)
+        v.loadSyntheticDefinition()
+        // The bundled definition describes no car, so a real adapter does not use it.
+        v.untilUi("synthetic definition") { ui -> ui.startBlockers.any { "合成定義" in it } && ui.params.any { it.parameterId == RPM } }
+        assertNotEquals(empty, v.definitionFingerprint())
+        assertTrue(v.ui.value.params.all { "実車未確認" in it.name })
+        v.selectBluetoothDevice(ObdVehiclePath.SYNTHETIC_KEY)
+        v.untilUi("ready") { it.startBlockers.isEmpty() }
+        val b = v.start(RPM, SPEED, IAM)
+        // IAM belongs to one ECU: its address is known only after that ECU has said who it is.
+        until("values") { listOf(RPM, SPEED, IAM).all { value(it) != null } }
+        assertTrue(seen.all { it.provenance == Provenance.SYNTHETIC } && elms.isEmpty())
+        b.source.stop(); v.onRunEnded()
+    }
+
+    @Test fun heavyVehiclesAreListenedToAndOnlyThroughAnElm327() {
+        val v = ready()
+        v.setDebugMode(true)
+        v.setMakerSet(ObdProduct.J1939)
+        v.untilUi("offered") { ui -> ui.obd.devices.any { it.key == ObdVehiclePath.SYNTHETIC_KEY } }
+        v.selectBluetoothDevice(ObdVehiclePath.SYNTHETIC_KEY)
+        v.untilUi("ready") { it.startBlockers.isEmpty() && it.obd.makerSetId == ObdProduct.J1939 }
+        val b = v.start(RPM, SPEED)
+        until("values") { value(RPM) != null && value(SPEED) != null }
+        b.source.stop(); v.onRunEnded()
+        v.setSourceMode(VehicleSourceMode.OPENPORT_CAN)
+        v.untilUi("refused") { ui -> ui.startBlockers.any { "J1939" in it } }
     }
 
     @Test fun aRunOfUnsupportedItemsEndsWithItsReason() {

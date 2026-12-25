@@ -31,7 +31,7 @@ class Obd2MeasurementSource(
 ) : MeasurementSource {
 
     init {
-        require(protocol == VehicleProtocol.OBD2_ISO15765 || protocol == VehicleProtocol.OBD2_KLINE) { "not an OBD-II protocol: $protocol" }
+        require(protocol == VehicleProtocol.OBD2_ISO15765 || protocol == VehicleProtocol.OBD2_KLINE || protocol == VehicleProtocol.OBD2_J1850) { "not an OBD-II protocol: $protocol" }
     }
 
     /** Key of a mode 01 PID; a PID without a client decoder gets an empty unit and its hex name. */

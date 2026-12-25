@@ -47,7 +47,7 @@ class Elm327EndToEndTest {
 
     @Test
     fun allProtocolsAutomaticAndFixed() {
-        for (p in Elm327Protocol.values()) for (fixed in listOf(null, p)) {
+        for (p in Elm327Protocol.values().toList() - Elm327Protocol.J1939) for (fixed in listOf(null, p)) {
             val r = Rig(VirtualElm327(p), config(fixed))
             assertEquals(p, r.info.protocol)
             assertReadsAll(r)

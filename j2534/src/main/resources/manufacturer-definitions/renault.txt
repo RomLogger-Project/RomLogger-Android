@@ -1,5 +1,6 @@
 source | k9k_pids | https://github.com/MeganeClubUkraine/k9k_pids (cbefbdb) | MIT
 source | ovms_zoe | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_renaultzoe | MIT
+source | ovms_zoe2 | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_renaultzoe_ph2 | MIT
 
 set | renault_k9k | Renault/Dacia
 scope | 1.5 dCi (K9K 636 / 836 / 837): Megane 3, Dacia Lodgy
@@ -15,3 +16,37 @@ ecu | vehicle_control | 7E4 | 7EC | 1 | ids from ovms_zoe
 param | hv_voltage | vehicle_control | 22 | 3203 | 2 | 0:2 | u | 0.5 | 0 | V | 100..500 | PUBLISHED_UNVERIFIED | ovms_zoe | High voltage battery voltage |
 param | hv_current | vehicle_control | 22 | 3204 | 2 | 0:2 | u | 0.25 | -8192 | A | -500..500 | PUBLISHED_UNVERIFIED | ovms_zoe | High voltage battery current | Sign convention as delivered by the ECU, not checked
 param | inverter_temp | vehicle_control | 22 | 33F6 | 1 | 0:1 | u | 1 | -40 | °C | -39..150 | PUBLISHED_UNVERIFIED | ovms_zoe | Inverter temperature | Raw 0 means no value according to the source
+
+set | renault_zoe_ph2 | Renault/Dacia
+scope | Zoe phase 2 (ZE50, 2019 on)
+note | The source reads these values without changing the diagnostic session. Two other projects (evDash, Iternio) open an extended session first; this project never does that, so a refusal (NRC 0x7F) is possible.
+ecu | battery | 18DADBF1 | 18DAF1DB | 1 | ids from ovms_zoe2
+ecu | inverter | 18DADFF1 | 18DAF1DF | 1 | ids from ovms_zoe2
+ecu | vehicle_control | 18DADAF1 | 18DAF1DA | 1 | ids from ovms_zoe2
+ecu | body | 745 | 765 | 1 | ids from ovms_zoe2
+ecu | climate | 744 | 764 | 1 | ids from ovms_zoe2
+param | hv_soc | battery | 22 | 9002 | 2 | 0:2 | u | 0.01 | 0 | % | 0..100 | PUBLISHED_UNVERIFIED | ovms_zoe2 | High voltage battery state of charge (battery unit) |
+param | hv_soh | battery | 22 | 9003 | 2 | 0:2 | u | 0.01 | 0 | % | 1..110 | PUBLISHED_UNVERIFIED | ovms_zoe2 | High voltage battery state of health |
+param | hv_voltage | battery | 22 | 9005 | 2 | 0:2 | u | 0.1 | 0 | V | 100..500 | PUBLISHED_UNVERIFIED | ovms_zoe2 | High voltage battery voltage |
+param | hv_current | battery | 22 | 925D | 2 | 0:2 | u | 0.03125 | -1020 | A | -500..500 | PUBLISHED_UNVERIFIED | ovms_zoe2 | High voltage battery current | Sign as delivered by the ECU; the source turns it around
+param | hv_temp_avg | battery | 22 | 9012 | 2 | 0:2 | u | 0.0625 | -40 | °C | -39..80 | PUBLISHED_UNVERIFIED | ovms_zoe2 | High voltage battery temperature, average |
+param | max_charge_power | battery | 22 | 9018 | 2 | 0:2 | u | 0.01 | 0 | kW | 0..150 | PUBLISHED_UNVERIFIED | ovms_zoe2 | Highest charging power allowed by the battery |
+param | inverter_temp | inverter | 22 | 700C | 3 | 0:3 | u | 0.001953125 | -40 | °C | -39..150 | PUBLISHED_UNVERIFIED | ovms_zoe2 | Inverter temperature |
+param | stator_temp_1 | inverter | 22 | 700F | 3 | 0:3 | u | 0.001953125 | -40 | °C | -39..200 | PUBLISHED_UNVERIFIED | ovms_zoe2 | Drive motor stator temperature 1 |
+param | stator_temp_2 | inverter | 22 | 7010 | 3 | 0:3 | u | 0.001953125 | -40 | °C | -39..200 | PUBLISHED_UNVERIFIED | ovms_zoe2 | Drive motor stator temperature 2 |
+param | rotor_temp | inverter | 22 | 7088 | 2 | 0:2 | u | 0.0078125 | -40 | °C | -39..200 | PUBLISHED_UNVERIFIED | ovms_zoe2 | Drive motor rotor temperature |
+param | inverter_voltage | inverter | 22 | 2004 | 2 | 0:2 | u | 0.03125 | 0 | V | 100..500 | PUBLISHED_UNVERIFIED | ovms_zoe2 | High voltage at the inverter |
+param | inverter_current | inverter | 22 | 7049 | 2 | 0:2 | u | 0.03125 | -500 | A | -499..500 | PUBLISHED_UNVERIFIED | ovms_zoe2 | High voltage current at the inverter | Sign as delivered by the ECU, not checked
+param | vehicle_speed | vehicle_control | 22 | 2003 | 2 | 0:2 | u | 0.01 | 0 | km/h | 0..200 | PUBLISHED_UNVERIFIED | ovms_zoe2 | Vehicle speed |
+param | aux_voltage | vehicle_control | 22 | 2005 | 2 | 0:2 | u | 0.01 | 0 | V | 5..18 | PUBLISHED_UNVERIFIED | ovms_zoe2 | 12 V battery voltage |
+param | outside_temp | vehicle_control | 22 | 2218 | 2 | 0:2 | u | 0.1 | -273 | °C | -40..60 | PUBLISHED_UNVERIFIED | ovms_zoe2 | Outside temperature |
+param | motor_rpm | vehicle_control | 22 | 3064 | 2 | 0:2 | u | 1 | 0 | rpm | 0..15000 | PUBLISHED_UNVERIFIED | ovms_zoe2 | Drive motor speed | Read without a sign as in the source; if reverse is negative, it is missing
+param | cabin_temp | climate | 22 | 4009 | 2 | 0:2 | u | 0.1 | -40 | °C | -39..80 | PUBLISHED_UNVERIFIED | ovms_zoe2 | Cabin temperature |
+param | tyre_pressure_fl | body | 22 | 6300 | 2 | 0:2 | u | 0.75 | 0 | kPa | 1..500 | PUBLISHED_UNVERIFIED | ovms_zoe2 | Tyre pressure front left |
+param | tyre_temp_fl | body | 22 | 6310 | 1 | 0:1 | u | 1 | -30 | °C | -29..90 | PUBLISHED_UNVERIFIED | ovms_zoe2 | Tyre temperature front left | The source treats raw values from 127 as invalid
+param | tyre_pressure_fr | body | 22 | 6301 | 2 | 0:2 | u | 0.75 | 0 | kPa | 1..500 | PUBLISHED_UNVERIFIED | ovms_zoe2 | Tyre pressure front right |
+param | tyre_temp_fr | body | 22 | 6311 | 1 | 0:1 | u | 1 | -30 | °C | -29..90 | PUBLISHED_UNVERIFIED | ovms_zoe2 | Tyre temperature front right | The source treats raw values from 127 as invalid
+param | tyre_pressure_rl | body | 22 | 6302 | 2 | 0:2 | u | 0.75 | 0 | kPa | 1..500 | PUBLISHED_UNVERIFIED | ovms_zoe2 | Tyre pressure rear left |
+param | tyre_temp_rl | body | 22 | 6312 | 1 | 0:1 | u | 1 | -30 | °C | -29..90 | PUBLISHED_UNVERIFIED | ovms_zoe2 | Tyre temperature rear left | The source treats raw values from 127 as invalid
+param | tyre_pressure_rr | body | 22 | 6303 | 2 | 0:2 | u | 0.75 | 0 | kPa | 1..500 | PUBLISHED_UNVERIFIED | ovms_zoe2 | Tyre pressure rear right |
+param | tyre_temp_rr | body | 22 | 6313 | 1 | 0:1 | u | 1 | -30 | °C | -29..90 | PUBLISHED_UNVERIFIED | ovms_zoe2 | Tyre temperature rear right | The source treats raw values from 127 as invalid

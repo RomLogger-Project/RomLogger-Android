@@ -1,0 +1,38 @@
+# The on-board charger of the 451 (61A / 483) is left out: its ids are outside of the range this project sends to.
+source | ovms_smarteq | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_smarteq | MIT
+source | ovms_smarted | https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3 (85e306a) vehicle_smarted | MIT
+
+set | smart_eq_453 | Smart
+scope | Smart EQ / electric drive 453 (fortwo, forfour; 2017 on)
+ecu | battery | 79B | 7BB | 1 | ids from ovms_smarteq
+ecu | vehicle_control | 7E4 | 7EC | 1 | ids from ovms_smarteq
+param | cell_min | battery | 21 | 07 | 23+ | 0:2 | u | 0.0009765625 | 0 | V | 2..5 | PUBLISHED_UNVERIFIED | ovms_smarteq | Lowest cell voltage |
+param | cell_max | battery | 21 | 07 | 23+ | 2:2 | u | 0.0009765625 | 0 | V | 2..5 | PUBLISHED_UNVERIFIED | ovms_smarteq | Highest cell voltage |
+param | link_voltage | battery | 21 | 07 | 23+ | 4:2 | u | 0.015625 | 0 | V | 0..500 | PUBLISHED_UNVERIFIED | ovms_smarteq | High voltage behind the contactors |
+param | hv_voltage | battery | 21 | 07 | 23+ | 8:2 | u | 0.015625 | 0 | V | 100..500 | PUBLISHED_UNVERIFIED | ovms_smarteq | High voltage battery voltage |
+param | hv_current | battery | 21 | 07 | 23+ | 10:2 | s | 0.03125 | 0 | A | -400..400 | PUBLISHED_UNVERIFIED | ovms_smarteq | High voltage battery current | Sign as delivered by the ECU; the source turns it around
+param | motor_rpm | battery | 21 | 07 | 23+ | 17:2 | u | 0.5 | 0 | rpm | 0..15000 | PUBLISHED_UNVERIFIED | ovms_smarteq | Drive motor speed as known to the battery unit |
+param | hv_soc | battery | 21 | 08 | 15+ | 6:2 | u | 0.0625 | 0 | % | 0..100 | PUBLISHED_UNVERIFIED | ovms_smarteq | High voltage battery state of charge (battery unit) |
+param | soc_min | battery | 21 | 08 | 15+ | 2:2 | u | 0.0625 | 0 | % | 0..100 | PUBLISHED_UNVERIFIED | ovms_smarteq | State of charge of the weakest cell |
+param | soc_max | battery | 21 | 08 | 15+ | 4:2 | u | 0.0625 | 0 | % | 0..100 | PUBLISHED_UNVERIFIED | ovms_smarteq | State of charge of the strongest cell |
+param | hv_soh | battery | 21 | 61 | 16+ | 8:1 | u | 0.5 | 0 | % | 1..110 | PUBLISHED_UNVERIFIED | ovms_smarteq | High voltage battery state of health |
+param | hv_temp_min | battery | 21 | 04 | 6+ | 0:2 | s | 0.015625 | 0 | °C | -40..80 | PUBLISHED_UNVERIFIED | ovms_smarteq | High voltage battery temperature, lowest |
+param | hv_temp_max | battery | 21 | 04 | 6+ | 2:2 | s | 0.015625 | 0 | °C | -40..80 | PUBLISHED_UNVERIFIED | ovms_smarteq | High voltage battery temperature, highest |
+param | hv_temp_avg | battery | 21 | 04 | 6+ | 4:2 | s | 0.015625 | 0 | °C | -40..80 | PUBLISHED_UNVERIFIED | ovms_smarteq | High voltage battery temperature, average |
+param | aux_voltage | vehicle_control | 22 | 2005 | 2 | 0:2 | u | 0.01 | 0 | V | 5..18 | PUBLISHED_UNVERIFIED | ovms_smarteq | 12 V battery voltage |
+param | dcdc_voltage | vehicle_control | 22 | 3024 | 1 | 0:1 | u | 0.1 | 4 | V | 4.1..18 | PUBLISHED_UNVERIFIED | ovms_smarteq | DC/DC converter output voltage |
+param | dcdc_current | vehicle_control | 22 | 3025 | 1 | 0:1 | u | 0.1 | 0 | A | 0..25.5 | PUBLISHED_UNVERIFIED | ovms_smarteq | DC/DC converter current | One byte with 0.1 A steps as in the source, which ends at 25.5 A
+
+set | smart_ed_451 | Smart
+scope | Smart electric drive 451, third generation (2012-2015)
+ecu | battery | 7E7 | 7EF | 1 | ids from ovms_smarted
+ecu | vehicle_control | 7E5 | 7ED | 1 | ids from ovms_smarted
+param | hv_voltage | battery | 22 | 0204 | 10+ | 8:2 | u | 0.015625 | 0 | V | 100..500 | PUBLISHED_UNVERIFIED | ovms_smarted | High voltage battery voltage | The source ignores this value in one state of the contactors, so it may be stale while the car is off
+param | hv_current | battery | 22 | 0203 | 2+ | 0:2 | s | 0.03125 | 0 | A | -400..400 | PREDICTED | ovms_smarted | High voltage battery current | Identifier, bytes and factor published; that the field has a sign is assumed (the source does not treat it)
+param | hv_temp_max | battery | 22 | 0201 | 14+ | 0:2 | s | 0.015625 | 0 | °C | -40..80 | PUBLISHED_UNVERIFIED | ovms_smarted | High voltage battery temperature, highest |
+param | hv_temp_min | battery | 22 | 0201 | 14+ | 2:2 | s | 0.015625 | 0 | °C | -40..80 | PUBLISHED_UNVERIFIED | ovms_smarted | High voltage battery temperature, lowest |
+param | hv_temp_avg | battery | 22 | 0201 | 14+ | 4:2 | s | 0.015625 | 0 | °C | -40..80 | PUBLISHED_UNVERIFIED | ovms_smarted | High voltage battery temperature, average |
+param | hv_coolant_temp | battery | 22 | 0201 | 14+ | 6:2 | s | 0.015625 | 0 | °C | -40..80 | PUBLISHED_UNVERIFIED | ovms_smarted | High voltage battery coolant inlet temperature |
+param | coolant_temp | vehicle_control | 22 | 2047 | 2 | 0:2 | u | 0.125 | 0 | °C | 0.1..120 | PUBLISHED_UNVERIFIED | ovms_smarted | Drive coolant temperature | Read without a sign as in the source, so values below 0 °C are missing
+param | coolant_pump_temp | vehicle_control | 22 | 230A | 1+ | 0:1 | u | 1 | -50 | °C | -49..150 | PUBLISHED_UNVERIFIED | ovms_smarted | Coolant pump temperature |
+param | coolant_pump_voltage | vehicle_control | 22 | 2308 | 1+ | 0:1 | u | 0.1 | 0 | V | 0..18 | PUBLISHED_UNVERIFIED | ovms_smarted | Coolant pump supply voltage |

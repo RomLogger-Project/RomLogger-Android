@@ -68,6 +68,18 @@ class AdapterSectionTest {
 
     private fun click(text: String) = compose.onNodeWithText(text).performScrollTo().performClick()
 
+    /** Subaru over CAN reads the items of the owner's file, so the file can be loaded from the OBD modes too. */
+    @Test fun theDefinitionFileIsOfferedOnlyForTheSetThatUsesIt() {
+        val sets = bluetooth.obd.makerSets + MakerSet("c", "スバル", "SSM", 0, 0, fromDefinitionFile = true)
+        ui.value = bluetooth.copy(obd = bluetooth.obd.copy(makerSets = sets, makerSetId = "a"))
+        compose.setContent { RomLoggerTheme { VehicleSection(ui.value, false, callbacks, Modifier.verticalScroll(rememberScrollState())) } }
+        compose.onNodeWithText("定義XMLを選択").assertDoesNotExist()
+        ui.value = ui.value.copy(obd = ui.value.obd.copy(makerSetId = "c"))
+        compose.onNodeWithText("スバル SSM（定義ファイルの項目）").assertExists()
+        compose.onNodeWithText("定義XMLを選択").assertExists()
+        compose.onNodeWithText("高速読み取り").assertDoesNotExist()
+    }
+
     @Test fun bluetoothChoices() {
         show()
         picture("adapter-bluetooth")

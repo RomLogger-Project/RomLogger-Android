@@ -164,7 +164,8 @@ fun VehicleSection(ui: VehicleUi, logging: Boolean, callbacks: VehicleCallbacks,
 
         AdapterSection(ui, logging, callbacks)
 
-        if (!ui.mode.obd) SsmSettings(ui, idle, callbacks)
+        if (!ui.mode.obd) FastReads(ui, idle, callbacks)
+        if (!ui.mode.obd || ui.obd.makerSets.any { it.id == ui.obd.makerSetId && it.fromDefinitionFile }) DefinitionSettings(ui, idle, callbacks)
         if (ui.busy) Text(tr("処理中…"), color = MeterColors.Caution)
 
         if (ui.startBlockers.isNotEmpty()) {
@@ -188,15 +189,18 @@ fun VehicleSection(ui: VehicleUi, logging: Boolean, callbacks: VehicleCallbacks,
     }
 }
 
-/** Only the K-Line path uses these. */
+/** Only the K-Line path uses this. */
 @Composable
-private fun SsmSettings(ui: VehicleUi, idle: Boolean, callbacks: VehicleCallbacks) {
+private fun FastReads(ui: VehicleUi, idle: Boolean, callbacks: VehicleCallbacks) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(tr("高速読み取り"), color = MeterColors.Text, modifier = Modifier.weight(1f))
         Switch(checked = ui.fastReads, onCheckedChange = callbacks.onSetFastReads, enabled = idle)
     }
     Hint(tr("通常はONのままにしてください。"))
+}
 
+@Composable
+private fun DefinitionSettings(ui: VehicleUi, idle: Boolean, callbacks: VehicleCallbacks) {
     SectionTitle(tr("定義XML"))
     val d = ui.definition
     if (d == null) {

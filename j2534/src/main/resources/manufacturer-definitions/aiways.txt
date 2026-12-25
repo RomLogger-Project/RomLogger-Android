@@ -1,0 +1,11 @@
+source | iternio_u5 | https://github.com/iternio/ev-obd-pids (1cb4f34) aiways/u5 | Apache-2.0
+
+set | aiways_u5 | Aiways
+scope | Aiways U5
+ecu | vehicle | 703 | 70B | 1 | request id from iternio_u5; the answer id is assumed to be request + 8
+param | hv_current | vehicle | 22 | 1005 | 2 | 0:2 | u | 0.1 | -700 | A | -600..600 | PREDICTED | iternio_u5 | High voltage battery current | Identifier and formula published; the answer id is not stated and assumed. Sign convention not stated.
+param | hv_voltage | vehicle | 22 | 1004 | 2 | 0:2 | u | 0.1 | 0 | V | 100..500 | PREDICTED | iternio_u5 | High voltage battery voltage | Identifier and formula published; the answer id is not stated and assumed
+param | hv_temp | vehicle | 22 | 1002 | 1 | 0:1 | u | 1 | -40 | °C | -39..80 | PREDICTED | iternio_u5 | High voltage battery temperature | Identifier and formula published; the answer id is not stated and assumed
+param | hv_soc | vehicle | 22 | 1006 | 1 | 0:1 | u | 1 | 0 | % | 0..100 | PREDICTED | iternio_u5 | High voltage battery state of charge | Identifier and formula published; the answer id is not stated and assumed
+param | hv_soh | vehicle | 22 | 1012 | 1 | 0:1 | u | 1 | 0 | % | 1..110 | PREDICTED | iternio_u5 | High voltage battery state of health | Identifier and formula published; the answer id is not stated and assumed
+param | vehicle_speed | vehicle | 22 | 1202 | 2 | 0:2 | u | 0.01 | 0 | km/h | 0..200 | PREDICTED | iternio_u5 | Vehicle speed | Identifier and formula published; the answer id is not stated and assumed

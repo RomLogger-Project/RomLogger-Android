@@ -10,6 +10,7 @@ import io.github.zawa356.romlogger.core.model.ParameterDef
 import io.github.zawa356.romlogger.core.util.Clock
 import io.github.zawa356.romlogger.core.vehicle.openport.UsbBulkIo
 import io.github.zawa356.romlogger.core.vehicle.openport.VehicleOpenAuthorization
+import io.github.zawa356.romlogger.core.vehicle.product.ProductCatalog
 import io.github.zawa356.romlogger.j2534.measure.DefinitionConfidence
 import io.github.zawa356.romlogger.j2534.product.MakerSet
 import io.github.zawa356.romlogger.j2534.product.ObdCatalog
@@ -91,6 +92,7 @@ class FakeObdBackend(private val session: () -> FakeObdSession = { FakeObdSessio
         require(makerSetId == null || makerSetId == "test")
         return FakeObdCatalog(makerSetId)
     }
+    override fun ssmOverCan(definition: ProductCatalog?): ObdCatalog = throw UnsupportedOperationException()
     @Volatile var authorization: VehicleOpenAuthorization? = null
     @Volatile var opens = 0
     @Volatile var openFailure: () -> Exception? = { null }

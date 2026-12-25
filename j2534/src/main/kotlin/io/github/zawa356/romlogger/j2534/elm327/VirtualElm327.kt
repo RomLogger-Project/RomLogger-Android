@@ -3,6 +3,7 @@ package io.github.zawa356.romlogger.j2534.elm327
 import io.github.zawa356.romlogger.j2534.obd.Obd2KLineFraming
 import io.github.zawa356.romlogger.j2534.obd.Obd2Pids
 import io.github.zawa356.romlogger.j2534.obd.Obd2VehicleProfile
+import io.github.zawa356.romlogger.j2534.obd.ObdOnUds
 import io.github.zawa356.romlogger.j2534.stream.ByteStreamLink
 import java.io.IOException
 import java.util.Collections
@@ -60,6 +61,12 @@ class VirtualElmEcu @JvmOverloads constructor(
     /** Null = the standard id belonging to [address]. */
     val requestId: Int? = null,
     @Volatile var records: Map<Pair<Int, Int>, ByteArray> = emptyMap(),
+    /** Unit address of extended addressing (BMW). */
+    val target: Int? = null,
+    /** Mode 01 values as 0x22 F4xx only (J1979-2). */
+    val obdOnUds: Boolean = false,
+    /** Answers to anything else, e.g. SSM; asked first when the request is addressed to this unit alone. */
+    val other: (ByteArray) -> ByteArray? = { null },
 ) {
     /** Do not answer anything. */
     @Volatile var silent = false
@@ -82,7 +89,7 @@ class VirtualElmEcu @JvmOverloads constructor(
 class VirtualElm327 @JvmOverloads constructor(
     private val busProtocol: Elm327Protocol = Elm327Protocol.CAN_11BIT_500K,
     private val quirks: Elm327Quirks = Elm327Quirks(),
-    private val ecus: List<VirtualElmEcu> = listOf(VirtualElmEcu(defaultAddress(busProtocol))),
+    internal val ecus: List<VirtualElmEcu> = listOf(VirtualElmEcu(defaultAddress(busProtocol))),
 ) : ByteStreamLink {
 
     private class Out(val atNanos: Long, val bytes: ByteArray, val busy: Boolean) {
@@ -93,6 +100,12 @@ class VirtualElm327 @JvmOverloads constructor(
 
     /** Requests that reached the pretend bus. */
     val busRequests: MutableList<ByteArray> = Collections.synchronizedList(mutableListOf())
+
+    /** J1939 broadcasts on the bus: parameter group to data. */
+    @Volatile var broadcasts: Map<Int, ByteArray> = emptyMap()
+
+    /** Address of the unit that sends the next broadcast, and what it changes in the data. */
+    @Volatile var nextSender: (Int, ByteArray) -> Pair<Int, ByteArray> = { _, d -> 0 to d }
 
     /** Ids on which the adapter sent flow control frames. */
     val flowControlIds: MutableList<Int> = Collections.synchronizedList(mutableListOf())
@@ -129,7 +142,8 @@ class VirtualElm327 @JvmOverloads constructor(
     private var requestId: Int? = null
     private var receiveId: Int? = null
     private var flowId: Int? = null
-    private var flowData = false
+    private var flowData: String? = null
+    private var extension: Int? = null
     private var flowMode = 0
     private var protocolChar: Char = '0'
     private var searched = false
@@ -224,7 +238,9 @@ class VirtualElm327 @JvmOverloads constructor(
         executedLines += line
         val body = replyFilter(line, execute(line))
         val shown = body.split('\r').filter { it.isNotEmpty() }.joinToString("") { it + eol }
-        emit(shown + eol + (if (promptAfter(line)) ">" else ""), quirks.latencyMs + extraDelayMs(line), true)
+        // Listening for something nobody sends ends only by an interruption.
+        val forever = line.startsWith("ATMP") && body.isEmpty()
+        emit(shown + eol + (if (promptAfter(line)) ">" else ""), if (forever) 3_600_000 else quirks.latencyMs + extraDelayMs(line), true)
     }
 
     private val eol: String get() = if (linefeeds) "\r\n" else "\r"
@@ -236,7 +252,7 @@ class VirtualElm327 @JvmOverloads constructor(
 
     private fun defaults() {
         echo = true; headers = false; spaces = true; linefeeds = quirks.linefeedsStuckOn || quirks.linefeedsByDefault
-        requestId = null; receiveId = null; flowId = null; flowData = false; flowMode = 0; searched = false; protocolChar = '0'
+        requestId = null; receiveId = null; flowId = null; flowData = null; extension = null; flowMode = 0; searched = false; protocolChar = '0'
         keepAlive = true
     }
 
@@ -258,12 +274,18 @@ class VirtualElm327 @JvmOverloads constructor(
             Regex("SH[0-9A-F]{6}").matches(c) -> requestId = 0x18000000 or c.drop(2).toInt(16)
             Regex("CRA([0-9A-F]{3}|[0-9A-F]{8})").matches(c) -> receiveId = c.drop(3).toInt(16)
             Regex("FCSH([0-9A-F]{3}|[0-9A-F]{8})").matches(c) -> flowId = c.drop(4).toInt(16)
-            Regex("FCSD([0-9A-F]{2}){1,5}").matches(c) -> flowData = true
+            Regex("FCSD([0-9A-F]{2}){1,5}").matches(c) -> flowData = c.drop(4)
+            c == "CEA" -> extension = null
+            Regex("CEA[0-9A-F]{2}").matches(c) -> extension = c.drop(3).toInt(16)
+            Regex("MP[0-9A-F]{4}1").matches(c) -> {
+                val pgn = c.substring(2, 6)
+                return broadcasts[pgn.toInt(16)]?.let { d -> nextSender(pgn.toInt(16), d) }?.let { (from, d) -> "18$pgn%02X".format(from) + hex(d).replace(" ", "") }.orEmpty()
+            }
             c == "FCSM0" -> flowMode = 0
             // Id and data must have been defined before.
-            c == "FCSM1" -> if (flowId != null && flowData) flowMode = 1 else return "?"
+            c == "FCSM1" -> if (flowId != null && flowData != null) flowMode = 1 else return "?"
             c == "SW00" -> keepAlive = false
-            Regex("M[01]|AL|NL|CAF[01]|AT[012]|ST[0-9A-F]{2}|CP18|AR").matches(c) -> Unit
+            Regex("M[01]|AL|NL|CSM1|JHF0|CAF[01]|AT[012]|ST[0-9A-F]{2}|CP18|AR").matches(c) -> Unit
             else -> return "?"
         }
         return "OK"
@@ -278,7 +300,8 @@ class VirtualElm327 @JvmOverloads constructor(
         val prefix = when {
             searched -> ""
             busProtocol.isCan -> if (fixed || !quirks.searching) "" else "SEARCHING...\r"
-            else -> "BUS INIT: ...OK\r"
+            busProtocol.isKLine -> "BUS INIT: ...OK\r"
+            else -> if (fixed || !quirks.searching) "" else "SEARCHING...\r"
         }
         if (ecus.isEmpty() || fixed && protocolChar != busProtocol.number) {
             return when {
@@ -292,9 +315,9 @@ class VirtualElm327 @JvmOverloads constructor(
         val lines = ecus.filter { reaches(it) }.flatMap { ecu ->
             ecu.requests += req
             val p = if (ecu.silent) null else answer(ecu, req)
-            val lines = p?.let { format(ecu.address, it) }.orEmpty()
+            val lines = p?.let { format(ecu, it) }.orEmpty()
             // Without flow control on its own request id the unit stops after the first frame.
-            if (p != null && p.size > 7 && busProtocol.isCan && !flowControlReaches(ecu)) lines.take(if (headers) 1 else 2) else lines
+            if (p != null && p.size > (if (ecu.target == null) 7 else 6) && busProtocol.isCan && !flowControlReaches(ecu)) lines.take(if (headers) 1 else 2) else lines
         }
         return prefix + if (lines.isEmpty()) "NO DATA" else lines.joinToString("\r")
     }
@@ -306,6 +329,7 @@ class VirtualElm327 @JvmOverloads constructor(
 
     private fun reaches(e: VirtualElmEcu): Boolean {
         if (!busProtocol.isCan) return true
+        if (extension != e.target) return false
         if (!functional() && requestId != requestIdOf(e)) return false
         // The default filter passes the OBD-II response ids only.
         return receiveId?.let { it == e.address } ?: Elm327Allowlist.isDiagnosticResponseId(e.address, busProtocol.framing)
@@ -315,10 +339,12 @@ class VirtualElm327 @JvmOverloads constructor(
     private fun flowControlReaches(e: VirtualElmEcu): Boolean {
         val id = if (flowMode == 1) flowId!! else requestIdOf(VirtualElmEcu(e.address, null))
         flowControlIds += id
-        return id == requestIdOf(e)
+        return id == requestIdOf(e) && (e.target == null || flowMode == 1 && flowData!!.startsWith("%02X30".format(e.target)))
     }
 
     private fun answer(e: VirtualElmEcu, req: ByteArray): ByteArray? {
+        if (busProtocol.isCan && !functional()) e.other(req)?.let { return it }
+        if (e.obdOnUds) return if (ObdOnUds.refusal(req) != null) null else answer(VirtualElmEcu(e.address, e.profile), byteArrayOf(1, req[2]))?.let { byteArrayOf(0x62, 0xF4.toByte()) + it.drop(1) }
         val sid = req[0].toInt() and 0xFF
         if (sid == 0x21 || sid == 0x22) return record(e, sid, req)
         val profile = e.profile ?: return null
@@ -361,8 +387,10 @@ class VirtualElm327 @JvmOverloads constructor(
 
     private fun hex(b: ByteArray) = b.joinToString(if (spaces) " " else "") { "%02X".format(it) }
 
-    private fun format(address: Int, p: ByteArray): List<String> {
-        if (!busProtocol.isCan) return kLine(address, p)
+    private fun format(e: VirtualElmEcu, p: ByteArray): List<String> {
+        val address = e.address
+        if (!busProtocol.isCan) return withChecksum(address, p)
+        if (e.target != null) return extendedFrames(address, p)
         if (!headers) {
             if (p.size <= 7) return listOf(hex(p))
             val parts = listOf(p.copyOf(6)) + p.drop(6).chunked(7).map { it.toByteArray().copyOf(7) }
@@ -378,11 +406,20 @@ class VirtualElm327 @JvmOverloads constructor(
         return frames.map { id + (if (spaces) " " else "") + hex(it) }
     }
 
-    private fun kLine(address: Int, p: ByteArray): List<String> {
+    /** The tester address comes first, so one byte less fits. */
+    private fun extendedFrames(address: Int, p: ByteArray): List<String> {
+        val bodies = if (p.size <= 6) listOf(byteArrayOf(p.size.toByte()) + p)
+        else listOf(byteArrayOf((0x10 or (p.size ushr 8)).toByte(), p.size.toByte()) + p.copyOf(5)) +
+            p.drop(5).chunked(6).mapIndexed { i, d -> byteArrayOf((0x20 or ((i + 1) and 0xF)).toByte()) + d.toByteArray() }
+        return bodies.map { "%03X".format(address) + (if (spaces) " " else "") + hex((byteArrayOf(0xF1.toByte()) + it).copyOf(8)) }
+    }
+
+    private fun withChecksum(address: Int, p: ByteArray): List<String> {
         // Long service 09 data travel in numbered four-byte parts, padded in front.
         val parts = if (p.size <= 7) listOf(p) else p.drop(3).let { d -> List((4 - d.size % 4) % 4) { 0.toByte() } + d }
             .chunked(4).mapIndexed { i, d -> byteArrayOf(p[0], p[1], (i + 1).toByte()) + d.toByteArray() }
         return parts.map {
+            if (!busProtocol.isKLine) return@map hex(if (headers) J1850Framing.answerFrame(busProtocol.framing, address, it) else it)
             val head = if (busProtocol.framing == Elm327Framing.ISO9141) byteArrayOf(0x48, 0x6B, address.toByte())
             else byteArrayOf((0x80 or it.size).toByte(), Obd2KLineFraming.TESTER.toByte(), address.toByte())
             hex(if (headers) Obd2KLineFraming.withChecksum(head + it) else it)

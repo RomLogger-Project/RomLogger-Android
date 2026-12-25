@@ -50,12 +50,24 @@ class Elm327Config @JvmOverloads constructor(
      * keep-alive messages, which no policy of ours sees.
      */
     val allowAdapterKeepAlive: Boolean = false,
+    /** When nothing answers `01 00`: ask the same over UDS (J1979-2), on 500 kbit/s CAN. The policy must allow it. */
+    val tryObdOnUds: Boolean = false,
+    /** J1939: no request is ever sent, not even an opening one; [Elm327Session.listen] is all the session can do. */
+    val listenOnly: Boolean = false,
 ) {
     init {
+        require(!listenOnly || protocol == null && !tryObdOnUds) { "a listening session has its own protocol" }
+        require(protocol != Elm327Protocol.J1939) { "J1939 needs listenOnly" }
         require(adapterTimeoutUnits in 1..255) { "adapterTimeoutUnits must be 1..255" }
         require(adaptiveTiming in 0..2) { "adaptiveTiming must be 0..2" }
         require(commandTimeoutMs > 0 && resetTimeoutMs > 0 && requestTimeoutMs > 0 && maxRequestTimeoutMs >= requestTimeoutMs && searchTimeoutMs > 0 && quietMs > 0 && writeTimeoutMs > 0 && resyncAttempts > 0) { "invalid timing" }
     }
+
+    /** The same times and checks for another use of the adapter. */
+    internal fun derived(listen: Boolean) = Elm327Config(
+        if (listen) null else protocol, echoInterlock, adapterTimeoutUnits, adaptiveTiming, commandTimeoutMs, resetTimeoutMs, requestTimeoutMs, maxRequestTimeoutMs,
+        searchTimeoutMs, writeTimeoutMs, quietMs, resyncAttempts, allowAdapterKeepAlive, tryObdOnUds = false, listenOnly = listen,
+    )
 }
 
 /** What the adapter was observed to do. The version string is never used to decide anything. */
@@ -73,6 +85,8 @@ data class Elm327Info(
     val echoInterlock: Boolean,
     /** Optional commands answered with `?`. */
     val refusedCommands: Set<String>,
+    /** The car answers mode 01 values as UDS identifiers only ([io.github.zawa356.romlogger.j2534.obd.ObdOnUds]). */
+    val obdOnUds: Boolean = false,
 )
 
 /** Result of a setting command. */
@@ -143,7 +157,8 @@ class Elm327Session @JvmOverloads constructor(
     private var headerSet: String? = null
     private var filterSet: String? = null
     private var flowIdSet: String? = null
-    private var flowDataSet = false
+    private var flowDataSet: String? = null
+    private var extensionSet: String? = "ATCEA"
     private var flowModeSet: String? = "ATFCSM0"
 
     /** `AT SH`, `AT CRA`, `AT FC`: groups the adapter answered with `?`; not tried again. */
@@ -255,6 +270,7 @@ class Elm327Session @JvmOverloads constructor(
         configured = true
         listOf("ATH1", "ATS0", "ATM0", "ATAL", "ATCAF1", "ATAT${config.adaptiveTiming}", "ATST%02X".format(config.adapterTimeoutUnits)).forEach { setting(it) }
         val keepAliveOff = setting("ATSW00")
+        if (config.listenOnly) return listening(id)
         val fixed = config.protocol
         if (!setting(if (fixed == null) "ATSP0" else "ATTP${fixed.number}")) throw Down(Elm327Error.NOT_UNDERSTOOD, "the adapter refuses the protocol setting")
 
@@ -264,9 +280,12 @@ class Elm327Session @JvmOverloads constructor(
             ?.let { throw Down(Elm327Error.REFUSED, "the policy refuses the opening request: $it") }
         val text = exchange("0100", config.searchTimeoutMs) ?: throw Down(Elm327Error.NO_PROMPT, "no end of the protocol search")
         val lines = Elm327ReplyParser.lines(text, "0100")
-        Elm327ReplyParser.errorIn(lines, identity)?.let { throw Down(it.error, "opening request: ${it.detail}") }
+        Elm327ReplyParser.errorIn(lines, identity)?.let {
+            if (config.tryObdOnUds && fixed == null && (it.error == Elm327Error.UNABLE_TO_CONNECT || it.error == Elm327Error.NO_DATA)) openObdOnUds(id)?.let { i -> return i }
+            throw Down(it.error, "opening request: ${it.detail}")
+        }
         val protocol = describeProtocol(fixed)
-        if (!protocol.isCan && !keepAliveOff && !config.allowAdapterKeepAlive) {
+        if (protocol.isKLine && !keepAliveOff && !config.allowAdapterKeepAlive) {
             throw Down(Elm327Error.REFUSED, "the adapter cannot switch off its own K-Line keep-alive messages")
         }
 
@@ -281,6 +300,30 @@ class Elm327Session @JvmOverloads constructor(
             if (lines.none { "4100" in it } || !lines.all { whole.matches(it) }) throw Down(Elm327Error.UNPARSEABLE, "the answer to the opening request is not understood")
         }
         return Elm327Info(id, protocol, senders, headers, if (headers) senders.size else lines.count { "4100" in it }, linefeeds != null, interlock, refused.toSet())
+    }
+
+    /** The adapter is told to be silent on the bus before it is told which bus it is. */
+    private fun listening(id: String): Elm327Info {
+        // Listening for something nobody sends is normal here and ends with a resynchronisation, which needs this proof.
+        if (linefeeds == null) throw Down(Elm327Error.REFUSED, "the adapter does not support AT L, which listening needs")
+        for (line in listOf("ATCSM1", "ATTPA", "ATJHF0")) if (!setting(line)) throw Down(Elm327Error.REFUSED, "the adapter cannot listen to J1939 without taking part")
+        return Elm327Info(id, Elm327Protocol.J1939, emptyList(), true, 0, linefeeds != null, interlock, refused.toSet())
+    }
+
+    /** The first bus on which `22 F4 00` is answered, or null. */
+    private fun openObdOnUds(id: String): Elm327Info? {
+        val opening = byteArrayOf(0x22, 0xF4.toByte(), 0x00)
+        for (p in listOf(Elm327Protocol.CAN_11BIT_500K, Elm327Protocol.CAN_29BIT_500K)) {
+            if (Elm327Allowlist.checkRequest(opening, Elm327Destination(p, true, null), policy) != null) return null
+            if (!setting("ATTP${p.number}")) return null
+            val text = exchange("22F400", config.requestTimeoutMs) ?: continue
+            val reply = Elm327ReplyParser.parse(Elm327ReplyParser.lines(text, "22F400"), p.framing, headers = true, identity)
+            if (reply is Elm327Reply.Failed && reply.error.resync) resyncOrThrow()
+            val senders = (reply as? Elm327Reply.Messages)?.messages.orEmpty()
+                .filter { m -> m.payload.size == 7 && m.payload[0] == 0x62.toByte() && m.payload[1] == 0xF4.toByte() && m.payload[2] == 0.toByte() }.mapNotNull { it.ecu }.distinct()
+            if (senders.isNotEmpty()) return Elm327Info(id, p, senders, true, senders.size, linefeeds != null, interlock, refused.toSet(), obdOnUds = true)
+        }
+        return null
     }
 
     /**
@@ -345,7 +388,7 @@ class Elm327Session @JvmOverloads constructor(
         // "A6": found automatically. A lone "A" would be J1939.
         val number = l?.takeIf { Regex("A?[0-9A-C]").matches(it) }?.last()
             ?: throw Down(Elm327Error.UNPARSEABLE, "the adapter does not name the protocol; set a fixed one")
-        val p = Elm327Protocol.ofNumber(number) ?: throw Down(Elm327Error.UNABLE_TO_CONNECT, "protocol $number is not supported by this client")
+        val p = Elm327Protocol.ofNumber(number)?.takeIf { it != Elm327Protocol.J1939 } ?: throw Down(Elm327Error.UNABLE_TO_CONNECT, "protocol $number is not supported by this client")
         if (fixed != null && p != fixed) throw Down(Elm327Error.UNPARSEABLE, "the adapter uses another protocol than requested")
         return p
     }
@@ -364,7 +407,7 @@ class Elm327Session @JvmOverloads constructor(
 
     /** Without the echo check a `?` may stand for a character lost on the way, so it takes [again] to believe it. */
     private fun command(line: String, pair: Elm327Address? = null, again: Boolean = !interlock): Elm327SettingResult {
-        if (Elm327Allowlist.checkAt(line, pair) != null) return Elm327SettingResult.REFUSED
+        if (Elm327Allowlist.checkAt(line, pair, config.listenOnly) != null) return Elm327SettingResult.REFUSED
         val text = exchange(line, config.commandTimeoutMs) ?: return Elm327SettingResult.FAILED
         val lines = Elm327ReplyParser.lines(text, line)
         return when (lines.singleOrNull()) {
@@ -396,7 +439,7 @@ class Elm327Session @JvmOverloads constructor(
     /** Why [payload] would be refused at [target] (null = adapter defaults); writes nothing. */
     fun refusal(payload: ByteArray, target: Elm327Address?): String? {
         val p = info?.protocol ?: return "session is not started"
-        val destination = if (p.isCan) Elm327Destination(p, target?.functional ?: true, target?.requestId) else Elm327Destination(p, true, null)
+        val destination = if (p.isCan) Elm327Destination(p, target?.functional ?: true, target?.requestId, target?.target) else Elm327Destination(p, true, null)
         return Elm327Allowlist.checkRequest(payload, destination, policy)
     }
 
@@ -410,12 +453,33 @@ class Elm327Session @JvmOverloads constructor(
             return Elm327Reply.Failed(Elm327Error.NO_PROMPT, "the adapter did not finish in time")
         }
         if (++answersInTime >= 20) requestTimeout = config.requestTimeoutMs
-        val reply = Elm327ReplyParser.parse(Elm327ReplyParser.lines(text, line), i.protocol.framing, i.headersShown, identity, address?.responseId)
+        val reply = Elm327ReplyParser.parse(Elm327ReplyParser.lines(text, line), i.protocol.framing, i.headersShown, identity, address?.responseId, address?.target != null)
         if (reply is Elm327Reply.Failed) {
             if (reply.error == Elm327Error.ADAPTER_RESET) throw restarted()
             if (reply.error.resync) resyncOrThrow()
         }
         return reply
+    }
+
+    /**
+     * Waits until some unit broadcasts parameter group [pgn] and returns its eight data bytes; the
+     * reply's `ecu` is the sender's address. Only in a [Elm327Config.listenOnly] session; sends nothing.
+     */
+    fun listen(pgn: Int, timeoutMs: Int): Elm327Reply {
+        if (state != State.READY) return Elm327Reply.Failed(Elm327Error.SESSION_DOWN, "session is not usable")
+        val line = Elm327Allowlist.monitorCommand(pgn)
+        if (!config.listenOnly || Elm327Allowlist.checkAt(line, listening = true) != null) return Elm327Reply.Failed(Elm327Error.REFUSED, "not a listening session or not a known parameter group")
+        return guarded {
+            // Without such a message the adapter would listen forever; losing patience interrupts it.
+            val text = exchange(line, timeoutMs) ?: return@guarded Elm327Reply.Failed(Elm327Error.NO_DATA, "nobody sends this parameter group")
+            val lines = Elm327ReplyParser.lines(text, line)
+            val reply = Elm327ReplyParser.errorIn(lines, identity) ?: J1939Parameters.parse(lines, pgn)
+            if (reply is Elm327Reply.Failed) {
+                if (reply.error == Elm327Error.ADAPTER_RESET) throw restarted()
+                if (reply.error.resync) resyncOrThrow()
+            }
+            reply
+        }
     }
 
     /**
@@ -436,6 +500,7 @@ class Elm327Session @JvmOverloads constructor(
     }
 
     private fun selectNow(target: Elm327Address): Elm327SettingResult {
+        if (target.target != null && "ATCEA" in refusedGroups) return Elm327SettingResult.NOT_SUPPORTED
         val header = target.headerCommands.last()
         if (headerSet != header) {
             if ("ATSH" in refusedGroups) return Elm327SettingResult.NOT_SUPPORTED
@@ -458,6 +523,15 @@ class Elm327Session @JvmOverloads constructor(
             filterSet = null
         }
         addressed = false
+        if (extensionSet != target.extensionCommand) {
+            val before = extensionSet
+            extensionSet = null
+            part("ATCEA", target.extensionCommand, target)?.let {
+                if (it == Elm327SettingResult.NOT_SUPPORTED) extensionSet = before
+                return it
+            }
+            extensionSet = target.extensionCommand
+        }
         if (!target.standard) {
             if ("ATFC" in refusedGroups || "ATCRA" in refusedGroups) return Elm327SettingResult.NOT_SUPPORTED
             if (flowIdSet != target.flowControlId) {
@@ -465,9 +539,10 @@ class Elm327Session @JvmOverloads constructor(
                 part("ATFC", target.flowControlId, target)?.let { return it }
                 flowIdSet = target.flowControlId
             }
-            if (!flowDataSet) {
-                part("ATFC", Elm327Allowlist.FLOW_CONTROL_DATA, target)?.let { return it }
-                flowDataSet = true
+            if (flowDataSet != target.flowControlData) {
+                flowDataSet = null
+                part("ATFC", target.flowControlData, target)?.let { return it }
+                flowDataSet = target.flowControlData
             }
         }
         val mode = if (target.standard) "ATFCSM0" else "ATFCSM1"
