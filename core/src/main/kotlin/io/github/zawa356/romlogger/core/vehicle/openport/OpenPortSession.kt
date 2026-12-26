@@ -85,6 +85,8 @@ class OpenPortSession(
     fun openSsmTransportForVehicle(authorization: VehicleOpenAuthorization): VehicleTransport = open(authorization)
 
     private fun open(authorization: VehicleOpenAuthorization?): VehicleTransport {
+        // A revoked run does not even talk to the adapter; the backend checks again before the channel opens.
+        if (identity == null && authorization?.isRevoked == true) throw OpenPortException("field authorization revoked")
         identify()
         adapter.vehicle = authorization
         val id = IntArray(1)
@@ -109,7 +111,7 @@ class OpenPortSession(
         return Transport(channel)
     }
 
-    /** Leaves the channel and the adapter, best effort, and closes USB. Idempotent. */
+    /** Leaves the channel and the adapter, best effort, and closes USB (only that if it was never identified). Idempotent. */
     override fun close() {
         if (closed) return
         closed = true
