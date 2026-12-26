@@ -299,16 +299,16 @@ class SsmOverJ2534OpenPortTest {
         val backend = OpenPortKLineBackend(UsbBulkIoFactory { FakeOpenPortIo(clock, ecu).also { it.omitSeq = omitSeq; ios += it } }, clock)
         val c = SsmOverJ2534(PassThruDevice(BackendFactory { backend }, clock), clock)
         assertEquals(S.STATUS_NOERROR, c.open())
-        assertTrue(c.notes.isEmpty(), c.notes.toString()) // P1_MAX/P3_MIN/P4_MIN are what the product transport applied
+        assertTrue(c.notes.isEmpty(), c.notes.toString()) // P1_MAX/P3_MIN/P4_MIN were accepted by the adapter
         assertIs<SsmJ2534Init.Ok>(c.init())
         val p = c.read(listOf(RPM, COOLANT, THROTTLE))
         assertEquals(2000.0, p.of("rpm")!!.value)
         assertEquals(85.0, p.of("coolant")!!.value)
         c.close()
-        assertTrue(backend.lastCloseReport!!.confirmed)
+        assertTrue(backend.closeReport!!.confirmed)
         assertTrue(ios.all { it.closed == 1 })
         assertTrue(ios.flatMap { it.lines }.none { it.startsWith("atv") || it.startsWith("atp") })
-        assertEquals(5, ios.flatMap { it.lines }.count { it.startsWith("ats3 ") }) // the product's own K-line settings only
+        assertEquals(3, ios.flatMap { it.lines }.count { it.startsWith("ats3 ") }) // each setting of the client reached the adapter
     }
 
     @Test fun `ssm read over OpenPort fake fw 1_17`() = run(omitSeq = false)

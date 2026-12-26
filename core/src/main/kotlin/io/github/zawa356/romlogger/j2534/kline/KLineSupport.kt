@@ -115,4 +115,4 @@ class SsmRxFramer {
 /** Diagnostics of a K-line receive path; counters only, never ECU payloads. */
 data class KLineRxDiagnostics(val discardedBytes: Long, val checksumErrors: Int, val bufferedBytes: Int)
 
-internal fun SsmRxFramer.diagnostics() = KLineRxDiagnostics(discardedBytes, checksumErrors, bufferedBytes)
+fun SsmRxFramer.diagnostics() = KLineRxDiagnostics(discardedBytes, checksumErrors, bufferedBytes)

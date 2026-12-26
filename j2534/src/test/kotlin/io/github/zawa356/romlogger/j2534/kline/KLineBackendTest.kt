@@ -14,6 +14,7 @@ import io.github.zawa356.romlogger.j2534.api.SConfig
 import io.github.zawa356.romlogger.j2534.device.BackendFactory
 import io.github.zawa356.romlogger.j2534.device.PassThruDevice
 import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortCloseAck
+import io.github.zawa356.romlogger.core.vehicle.openport.VehicleOpenAuthorization
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -284,7 +285,7 @@ class OpenPortKLineBackendTest {
         h.dev.passThruReadVersion(h.d, v)
         assertTrue(v.firmwareVersion.contains("1."))
         assertEquals(S.STATUS_NOERROR, h.dev.passThruClose(h.d))
-        val report = assertNotNull(backend.lastCloseReport)
+        val report = assertNotNull(backend.closeReport)
         assertTrue(report.confirmed, report.summary())
         assertTrue(ios.all { it.closed == 1 })
         assertTrue(ios.flatMap { it.lines }.all { allowedLine.matches(it) }, ios.flatMap { it.lines }.toString())
@@ -295,7 +296,7 @@ class OpenPortKLineBackendTest {
     @Test fun `fw 1_15 unnumbered replies round trip`() {
         configure = { it.omitSeq = true; it.firmware = "main code version : 1.15.4340" }
         roundTrip()
-        assertFalse(backend.lastDiagnostics!!.adapterNumbersReplies)
+        assertFalse(backend.diagnostics().adapterNumbersReplies)
     }
 
     @Test fun `answer split over several records`() {
@@ -365,8 +366,8 @@ class OpenPortKLineBackendTest {
         val err = h.dev.passThruGetLastError()
         assertTrue(err.contains("12400 mV") && err.contains("open:vbatt_too_high"), err)
         assertTrue(ios.flatMap { it.lines }.none { it.startsWith("ato") })
-        assertEquals(OpenPortCloseAck.ACKED, backend.lastCloseReport!!.all)
         h.dev.passThruClose(h.d)
+        assertEquals(OpenPortCloseAck.ACKED, backend.closeReport!!.all)
         assertTrue(ios.all { it.closed == 1 })
     }
 
@@ -388,56 +389,38 @@ class OpenPortKLineBackendTest {
     private fun setConfig(parameter: Int, value: Int) =
         h.dev.passThruIoctl(h.ch, J2534Ioctl.SET_CONFIG, arrayOf(SConfig(parameter, value)), null)
 
-    @Test fun `timing config succeeds only for the values the product applied`() {
+    @Test fun `each setting is sent once and only with its one value`() {
         assertEquals(S.STATUS_NOERROR, h.openConnect())
-        val lines = ios.flatMap { it.lines }
-        // The backend's table is what the product really wrote (and nothing else was configured).
-        assertEquals(listOf("ats3 7 1", "ats3 10 1", "ats3 12 0", "ats3 32 0", "ats3 22 0"), lines.filter { it.startsWith("ats") })
-        for ((parameter, nameAndValue) in OpenPortKLineBackend.PRODUCT_TIMING) {
-            assertTrue("ats3 $parameter ${nameAndValue.second}" in lines)
-            assertEquals(S.STATUS_NOERROR, setConfig(parameter, nameAndValue.second))
-        }
+        val settings = { ios.flatMap { it.lines }.filter { it.startsWith("ats") } }
+        assertTrue(settings().isEmpty(), "connect alone sets nothing")
         // RomRaider's whole list in one call (LOOPBACK is emulated by the device layer).
         val romRaider = arrayOf(
             SConfig(J2534Config.P1_MAX, 1), SConfig(J2534Config.P3_MIN, 1), SConfig(J2534Config.P4_MIN, 0),
             SConfig(J2534Config.LOOPBACK, 1), SConfig(J2534Config.DATA_BITS, 0), SConfig(J2534Config.PARITY, 0),
         )
-        assertEquals(S.STATUS_NOERROR, h.dev.passThruIoctl(h.ch, J2534Ioctl.SET_CONFIG, romRaider, null))
+        repeat(2) { assertEquals(S.STATUS_NOERROR, h.dev.passThruIoctl(h.ch, J2534Ioctl.SET_CONFIG, romRaider, null)) }
+        assertEquals(listOf("ats3 7 1", "ats3 10 1", "ats3 12 0", "ats3 32 0", "ats3 22 0"), settings())
 
-        // Any other value cannot be applied, and is not stored as if it were.
+        // Any other value is refused without a word to the adapter, and not stored as if it were set.
         assertEquals(S.ERR_INVALID_IOCTL_VALUE, setConfig(J2534Config.P1_MAX, 2))
         assertEquals(S.ERR_INVALID_IOCTL_VALUE, setConfig(J2534Config.P4_MIN, 10))
-        assertTrue(backend.lastFailure!!.contains("P4_MIN=10 cannot be applied"), backend.lastFailure)
         val got = arrayOf(SConfig(J2534Config.P4_MIN))
         assertEquals(S.STATUS_NOERROR, h.dev.passThruIoctl(h.ch, J2534Ioctl.GET_CONFIG, got, null))
         assertEquals(0, got[0].value)
-        // Timing parameters the product does not set stay unsupported.
         assertEquals(S.ERR_NOT_SUPPORTED, setConfig(J2534Config.P3_MAX, 1))
-        // SET_CONFIG never made this backend write to the adapter.
-        assertEquals(lines, ios.flatMap { it.lines })
+        assertEquals(5, settings().size)
     }
 
-    @Test fun `a timing setting the adapter refused is not reported as set`() {
-        configure = { it.refuseSetting[J2534Config.P1_MAX] = S.ERR_NOT_SUPPORTED }
-        assertEquals(S.STATUS_NOERROR, h.openConnect()) // optional setting: the product notes it and goes on
-        assertEquals(S.ERR_FAILED, setConfig(J2534Config.P1_MAX, 1))
-        assertTrue(backend.lastFailure!!.contains("REFUSED"), backend.lastFailure)
-        assertEquals(S.STATUS_NOERROR, setConfig(J2534Config.P4_MIN, 0))
-    }
-
-    @Test fun `without P4_MIN the channel does not open`() {
-        // The product does not read without P4_MIN; neither does this backend.
-        configure = { it.refuseSetting[J2534Config.P4_MIN] = S.ERR_NOT_SUPPORTED }
-        assertTrue(h.openConnect() != S.STATUS_NOERROR)
-        assertTrue(h.dev.passThruGetLastError().contains("open:ats3"), h.dev.passThruGetLastError())
-        assertTrue(ios.flatMap { it.lines }.none { it.startsWith("att") || it.startsWith("atf") })
-
-        ios.clear()
-        val silent = OpenPortKLineBackend(UsbBulkIoFactory { FakeOpenPortIo(clock, ecu).also { it.silentSetting += J2534Config.P4_MIN; ios += it } }, clock)
-        val h2 = Harness(PassThruDevice(BackendFactory { silent }, clock))
-        assertTrue(h2.openConnect() != S.STATUS_NOERROR)
-        assertTrue(ios.flatMap { it.lines }.none { it.startsWith("att") })
-        assertTrue(ecu.requests.isEmpty())
+    @Test fun `a setting the adapter refused or did not answer is not reported as set`() {
+        configure = { it.refuseSetting[J2534Config.P1_MAX] = S.ERR_NOT_SUPPORTED; it.silentSetting += J2534Config.P4_MIN }
+        assertEquals(S.STATUS_NOERROR, h.openConnect())
+        assertEquals(S.ERR_NOT_SUPPORTED, setConfig(J2534Config.P1_MAX, 1))
+        assertTrue(backend.usable)
+        assertEquals(S.ERR_TIMEOUT, setConfig(J2534Config.P4_MIN, 0))
+        assertFalse(backend.usable)
+        assertEquals(S.ERR_TIMEOUT, h.write(readReq))
+        assertTrue(ios.flatMap { it.lines }.none { it.startsWith("att") }, "nothing after an unanswered command")
+        assertEquals("P1_MAX=err1 P4_MIN=noreply", backend.linkFacts().summary().substringBefore(" tx="))
     }
 
     @Test fun `WAIT_P3_MIN_ONLY is refused and nothing is transmitted`() {
@@ -492,7 +475,7 @@ class OpenPortKLineBackendTest {
     @Test fun `identify failure at open is surfaced and USB closed`() {
         configure = { it.unplug() }
         assertEquals(S.ERR_DEVICE_NOT_CONNECTED, h.dev.passThruOpen(null, IntArray(1)))
-        assertTrue(h.dev.passThruGetLastError().contains("identify failed"))
+        assertTrue(h.dev.passThruGetLastError().contains("identify:"))
         assertTrue(ios.all { it.closed == 1 })
         assertFalse(h.dev.isOpen)
     }
@@ -504,7 +487,7 @@ class OpenPortKLineBackendTest {
         assertEquals(S.ERR_DEVICE_NOT_CONNECTED, h.write(readReq))
         assertEquals(S.ERR_DEVICE_NOT_CONNECTED, h.read(100).first)
         assertEquals(S.STATUS_NOERROR, h.dev.passThruClose(h.d))
-        assertEquals(OpenPortCloseAck.NOT_SENT, backend.lastCloseReport!!.all)
+        assertEquals(OpenPortCloseAck.NOT_SENT, backend.closeReport!!.all)
         assertTrue(ios.all { it.closed == 1 })
     }
 
@@ -515,15 +498,43 @@ class OpenPortKLineBackendTest {
         assertTrue(h.dev.passThruGetLastError().contains("refused by adapter"))
     }
 
-    @Test fun `disconnect then reconnect opens a new session`() {
+    @Test fun `disconnect then reconnect opens the channel again`() {
         assertEquals(S.STATUS_NOERROR, h.openConnect())
         assertEquals(S.STATUS_NOERROR, h.dev.passThruDisconnect(h.ch))
-        assertTrue(backend.lastCloseReport!!.confirmed)
+        assertEquals("atc3", ios.single().lines.last().substringBefore(' '))
         val c = IntArray(1)
         assertEquals(S.STATUS_NOERROR, h.dev.passThruConnect(h.d, K, NOCS, 4800, c))
-        assertEquals(2, backend.sessionsOpened)
-        assertEquals(2, ios.size)
+        assertEquals(2, ios.single().lines.count { it.startsWith("ato3") })
+        assertEquals(3, ios.single().lines.count { it.startsWith("atr 16") }, "the voltage is read before every channel open")
         h.dev.passThruClose(h.d)
+        assertTrue(backend.closeReport!!.confirmed)
         assertTrue(ios.all { it.closed == 1 })
+    }
+
+    // ---- byte stream mode, the app's ------------------------------------------------------
+
+    private class Permission(override var isRevoked: Boolean = false) : VehicleOpenAuthorization
+
+    @Test fun `on a vehicle every product read passes, a write never, and after a revocation only stop reads`() {
+        val ios = mutableListOf<FakeOpenPortIo>()
+        val b = OpenPortKLineBackend({ FakeOpenPortIo(clock, ecu).also { it.batteryMillivolts = 12_400; ios += it } }, clock,
+            mode = OpenPortKLineBackend.Mode.BYTE_STREAM)
+        val permission = Permission()
+        b.vehicle = permission
+        val v = Harness(PassThruDevice(BackendFactory { b }, clock))
+        assertEquals(S.STATUS_NOERROR, v.openConnect())
+        v.passAll()
+        assertEquals(S.STATUS_NOERROR, v.write(ssmFrame(0xA0, 0x00, 0x00, 0x01, 0x00, 0x04)))
+        val continuous = SsmRequests.readAddresses(listOf(0x100, 0x101), continuous = true).toBytes()
+        assertEquals(S.STATUS_NOERROR, v.write(continuous))
+        assertEquals(S.ERR_INVALID_MSG, v.write(ssmFrame(0xB8, 0x00, 0x00, 0x60, 0x40)), "clearing is not part of the API")
+        permission.isRevoked = true
+        assertEquals(S.ERR_FAILED, v.write(continuous))
+        val stop = SsmRequests.readAddresses(listOf(0x100)).toBytes()
+        assertEquals(listOf(S.STATUS_NOERROR, S.STATUS_NOERROR, S.STATUS_NOERROR, S.ERR_FAILED), List(4) { v.write(stop) })
+        assertEquals(S.STATUS_NOERROR, v.dev.passThruDisconnect(v.ch))
+        assertEquals(S.ERR_FAILED, v.dev.passThruConnect(v.d, K, NOCS, 4800, IntArray(1)), "revoked: not opened again")
+        assertEquals(1, ios.single().lines.count { it.startsWith("ato3") })
+        v.dev.passThruClose(v.d)
     }
 }

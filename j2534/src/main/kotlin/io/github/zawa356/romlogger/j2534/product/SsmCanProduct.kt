@@ -13,7 +13,6 @@ import io.github.zawa356.romlogger.core.vehicle.product.KLineCapacity
 import io.github.zawa356.romlogger.core.vehicle.product.ProductCatalog
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmInitResponse
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmModule
-import io.github.zawa356.romlogger.j2534.api.J2534Status
 import io.github.zawa356.romlogger.j2534.elm327.Elm327Address
 import io.github.zawa356.romlogger.j2534.elm327.Elm327Config
 import io.github.zawa356.romlogger.j2534.elm327.Elm327Framing
@@ -22,7 +21,6 @@ import io.github.zawa356.romlogger.j2534.elm327.Elm327Policies
 import io.github.zawa356.romlogger.j2534.elm327.Elm327Session
 import io.github.zawa356.romlogger.j2534.maker.ReadOnlyPolicyUnion
 import io.github.zawa356.romlogger.j2534.measure.DefinitionConfidence
-import io.github.zawa356.romlogger.j2534.obd.BackendChannelObd2Transport
 import io.github.zawa356.romlogger.j2534.obd.Obd2CanIds
 import io.github.zawa356.romlogger.j2534.obd.ObdFaultReadPolicy
 import io.github.zawa356.romlogger.j2534.obd.ObdFaultReads
@@ -220,13 +218,12 @@ internal class SsmCanObdSession private constructor(
 
         fun openOpenPort(catalog: SsmCanCatalog, authorization: VehicleOpenAuthorization, clock: Clock, openUsb: () -> UsbBulkIo): SsmCanObdSession {
             val policy = ReadOnlyPolicyUnion(listOf(SsmCanReadOnlyPolicy(), ObdFaultReadPolicy()))
-            return openOpenPortCan(authorization, clock, openUsb, policy, emptySet()) { wire, backend, channel ->
-                fun client(ids: Obd2CanIds) = SsmCanClient(FreshTransport(channel, BackendChannelObd2Transport(channel, ids, policy, writeTimeoutMs = WRITE_MS)), responseTimeoutMs = RESPONSE_MS)
-                val tcuFilter by lazy(LazyThreadSafetyMode.NONE) { BackendChannelObd2Transport.installFilter(channel, 2, TRANSMISSION_IDS) == J2534Status.STATUS_NOERROR }
-                val tcu = catalog.hasTransmission && tcuFilter
-                identify(client(Obd2CanIds()), if (tcu) client(TRANSMISSION_IDS) else null) { clients, identity ->
-                    SsmCanObdSession(catalog, authorization, "OpenPort 2.0 (${displayText(backend.firmwareVersion())}) / SSM over CAN", clients, identity,
-                        openPortFaults(wire, channel, policy, uds = false, RESPONSE_MS) { tcuFilter }, { openPortEnd(wire) }, backend::close)
+            return OpenPortCan.open(authorization, clock, openUsb, policy, emptySet()) { can ->
+                fun client(ids: Obd2CanIds) = SsmCanClient(can.transport(ids, WRITE_MS, fresh = true), responseTimeoutMs = RESPONSE_MS)
+                val tcu = catalog.hasTransmission && can.reaches(OpenPortCan.TRANSMISSION)
+                identify(client(OpenPortCan.ENGINE), if (tcu) client(OpenPortCan.TRANSMISSION) else null) { clients, identity ->
+                    SsmCanObdSession(catalog, authorization, "OpenPort 2.0 (${displayText(can.firmware)}) / SSM over CAN", clients, identity,
+                        can.faults(uds = false, RESPONSE_MS), { can.endReason }, can::close)
                 }
             }
         }

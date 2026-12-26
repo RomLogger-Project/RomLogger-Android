@@ -53,6 +53,12 @@ interface BackendChannel : AutoCloseable {
     fun applyConfig(parameter: Int, value: Int): Int = J2534Status.STATUS_NOERROR
 
     /**
+     * The client starts a pass filter. The device layer does the filtering; an adapter that delivers
+     * nothing without a filter of its own gets its pass-all filter here.
+     */
+    fun startPassFilter() {}
+
+    /**
      * ISO15765 flow-control filter hook (segmentation lives in the backend, as in adapter
      * firmware). Default: not supported.
      */
