@@ -476,8 +476,8 @@ class OpenPortTransportTest {
         // A vehicle is connected now; the old low reading must never be used to open K-line.
         dev.batteryMillivolts = 12_400
         val e = assertFailsWith<OpenPortException> { s.openSsmTransport() }
-        assertEquals(OpenPortLink.OUT_OF_SYNC, e.message)
-        assertEquals(listOf("ati", "atr"), dev.lines.map { it.split(' ').first() }, "nothing sent after the timeout")
+        assertTrue("reconnect required" in e.message!!, e.message)
+        assertEquals(listOf("ati", "atr", "ata"), dev.lines.map { it.split(' ').first() }, "nothing but the cleanup sent after the timeout")
         s.close()
         assertTrue(dev.lines.none { it.startsWith("ato") || it.startsWith("att") })
         val report = s.closeReport!!

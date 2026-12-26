@@ -1,5 +1,7 @@
 # J2534 API 互換性マトリクス（Issue #50、2026-12-21 時点）
 
+> 2026-12-26 改訂: `OpenPortSession` は J2534 の層のクライアントになり、K-Line は `OpenPortKLineBackend` が直接扱う（[経路と対応](../../progress/j2534-unification.md)）。SET_CONFIG は受けたときに `ats3` を送る。以下で「製品 `OpenPortSession` を利用」とある行は研究時点の記述。
+
 状態の語: **未実装** / **試作**（コードはあるが試験が部分的） / **合成PASS**（JVM・ART の模擬試験で合格） / **アダプターPASS**（車両未接続の OpenPort 単体で合格） / **NOT RUN**（未実施、理由つき）。
 実車はすべて **NOT RUN**（本研究では禁止）。「J2534 互換」はここでは **JVM API の呼出し互換**を指し、SAE 規格への準拠、ネイティブ DLL ABI 互換、車両診断対応を意味しない。
 

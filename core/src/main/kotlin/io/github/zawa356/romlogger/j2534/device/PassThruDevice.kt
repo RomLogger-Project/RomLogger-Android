@@ -425,6 +425,7 @@ class PassThruDevice @JvmOverloads constructor(
         if (ch.filters.countPassBlock() >= J2534Limits.MAX_FILTERS) {
             return fail(S.ERR_EXCEEDED_LIMIT, "PassThruStartMsgFilter: ${J2534Limits.MAX_FILTERS} filters already")
         }
+        if (filterType == J2534Filter.PASS_FILTER) ch.backend.startPassFilter()
         val id = allocId()
         ch.filters.add(MsgFilter(id, filterType, mask.data, pattern.data))
         filterId[0] = id

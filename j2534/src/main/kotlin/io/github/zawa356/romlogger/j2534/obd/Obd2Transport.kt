@@ -169,17 +169,22 @@ class PassThruObd2Transport @JvmOverloads constructor(
             val flags = if (ids.extended) io.github.zawa356.romlogger.j2534.api.J2534ConnectFlags.CAN_29BIT_ID else 0
             var st = api.passThruConnect(deviceId, J2534Protocol.ISO15765, flags, baudRate, ch)
             if (st != J2534Status.STATUS_NOERROR) throw Obd2TransportException(st, "PassThruConnect: ${J2534Status.name(st)} ${api.passThruGetLastError()}")
-            val f = if (ids.extended) J2534TxFlags.CAN_29BIT_ID else 0
-            val mask = PassThruMsg(J2534Protocol.ISO15765, 0, f, 0, J2534CanData.build(if (ids.extended) 0x1FFFFFFF else 0x7FF))
-            val pattern = PassThruMsg(J2534Protocol.ISO15765, 0, f, 0, J2534CanData.build(ids.response))
-            val fc = PassThruMsg(J2534Protocol.ISO15765, 0, f or J2534TxFlags.ISO15765_FRAME_PAD, 0, J2534CanData.build(ids.physicalRequest))
-            st = api.passThruStartMsgFilter(ch[0], J2534Filter.FLOW_CONTROL_FILTER, mask, pattern, fc, IntArray(1))
+            st = installFilter(api, ch[0], ids)
             if (st != J2534Status.STATUS_NOERROR) {
                 val err = api.passThruGetLastError()
                 api.passThruDisconnect(ch[0])
                 throw Obd2TransportException(st, "PassThruStartMsgFilter: ${J2534Status.name(st)} $err")
             }
             return PassThruObd2Transport(api, ch[0], ids, policy)
+        }
+
+        /** The standard OBD flow-control filter (mask all, pattern = response, FC = physical request); returns the J2534 status. */
+        @JvmStatic
+        fun installFilter(api: PassThruApi, channelId: Int, ids: Obd2CanIds = Obd2CanIds()): Int {
+            val f = if (ids.extended) J2534TxFlags.CAN_29BIT_ID else 0
+            fun msg(flags: Int, id: Int) = PassThruMsg(J2534Protocol.ISO15765, 0, flags, 0, J2534CanData.build(id))
+            return api.passThruStartMsgFilter(channelId, J2534Filter.FLOW_CONTROL_FILTER, msg(f, if (ids.extended) 0x1FFFFFFF else 0x7FF), msg(f, ids.response),
+                msg(f or J2534TxFlags.ISO15765_FRAME_PAD, ids.physicalRequest), IntArray(1))
         }
     }
 }

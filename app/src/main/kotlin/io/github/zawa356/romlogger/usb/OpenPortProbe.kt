@@ -70,7 +70,7 @@ object OpenPortProbe {
         } catch (e: Exception) {
             err = "identify: ${e.message}"
         }
-        // Snapshot before close(): close sends atc3/ata whose replies are not diagnostic.
+        // Snapshot before close(): atc3/ata replies are not diagnostic (a failed identify already sent its ata).
         val diag = session.diagnostics()
         session.close()
         val report = session.closeReport
