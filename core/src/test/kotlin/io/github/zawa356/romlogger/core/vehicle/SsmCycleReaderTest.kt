@@ -5,6 +5,7 @@ import io.github.zawa356.romlogger.core.acquisition.SourceStatus
 import io.github.zawa356.romlogger.core.model.RawObservation
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmModule
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -249,6 +250,73 @@ class SsmCycleReaderTest {
         runCurrent(); advanceTimeBy(2_000); runCurrent()
         src.stop()
         assertTrue(modes().none { it == "a8:1" })
+    }
+
+    /** One new synthetic ECU per link, as after unplugging the adapter; [block] gets the source and the links so far. */
+    private fun links(items: List<SsmParameterAddress>, setUp: (FakeVehicleTransport) -> Unit = {}, block: suspend TestScope.(SsmEcuSource, List<FakeVehicleTransport>) -> Unit) = runTest {
+        val all = mutableListOf<FakeVehicleTransport>()
+        val src = SsmEcuSource({
+            FakeVehicleTransport(clock).also { e -> repeat(0x40) { e.putMemory(0x100 + it, it); e.putMemory(RAM + it, it) }; setUp(e); all += e }
+        }, items.associateBy { it.parameterId }, backgroundScope, clock, SsmEcuSourceConfig(fastReads = true))
+        src.start(AcquisitionRequest(items.map { it.parameterId }, AcquisitionRequest.FASTEST)) { }
+        runCurrent()
+        block(src, all)
+        src.stop()
+    }
+
+    private fun TestScope.run(ms: Long) { advanceTimeBy(ms); runCurrent() }
+
+    /** rc.9 on the car, 2026-12-26: after the adapter was pulled out and put back, 20 Hz had become 7 Hz for good. */
+    @Test fun afterUnpluggingTheEcuIsReadContinuouslyAgain() = links(fast) { src, all ->
+        repeat(5) { n ->
+            run(300)
+            assertEquals(n + 1, all.size)
+            assertTrue(all.last().sendingContinuously, "link ${n + 1}")
+            assertEquals(SsmEcuSource.CONTINUOUS, src.state.value.detail)
+            all.last().unplugged = true
+            run(10_000)
+        }
+    }
+
+    /** Ignition off: the adapter stays, the ECU says nothing until the next link. */
+    @Test fun afterTheEcuWasSwitchedOffItIsReadContinuouslyAgain() = links(fast) { src, all ->
+        repeat(5) { n ->
+            run(300)
+            assertTrue(all.last().sendingContinuously, "link ${n + 1}")
+            all.last().silentWhen = { true }
+            all.last().continuousFilter = { _, _ -> ByteArray(0) }
+            run(10_000)
+        }
+        assertEquals(SsmEcuSource.CONTINUOUS, src.state.value.detail)
+    }
+
+    @Test fun afterUnpluggingBlocksAreReadAgain() = links(List(48) { p("p$it", 0x200 + 2 * it) } + List(3) { p("f$it", RAM + 4 * it, 4) }) { _, all ->
+        repeat(4) { n ->
+            run(500)
+            assertTrue(all.last().requests.takeLast(4).any { it[4] == 0xA0.toByte() }, "link ${n + 1}")
+            all.last().unplugged = true
+            run(10_000)
+        }
+    }
+
+    @Test fun anEcuThatDiesOfAContinuousRequestIsReadSinglyAfterThreeLinks() = links(fast, { e ->
+        var dead = false
+        e.supportsContinuous = false
+        e.silentWhen = { r -> dead = dead || r[4] == 0xA8.toByte() && r[5].toInt() == 1; dead }
+    }) { src, all ->
+        run(30_000)
+        assertEquals(4, all.size)
+        assertEquals(SourceStatus.RUNNING to SsmEcuSource.CONTINUOUS_GIVEN_UP, src.state.value.let { it.status to it.detail })
+    }
+
+    @Test fun whatTheEcuCannotDoIsNotTriedAgainAfterUnplugging() = links(fast, { it.supportsContinuous = false }) { src, all ->
+        run(2_500)
+        assertEquals(SsmEcuSource.CONTINUOUS_GIVEN_UP, src.state.value.detail)
+        all.last().unplugged = true
+        run(10_000)
+        assertEquals(2, all.size)
+        assertTrue(all.last().requests.none { it[4] == 0xA8.toByte() && it[5].toInt() == 1 })
+        assertEquals(SsmEcuSource.CONTINUOUS_GIVEN_UP, src.state.value.detail)
     }
 
     private companion object {

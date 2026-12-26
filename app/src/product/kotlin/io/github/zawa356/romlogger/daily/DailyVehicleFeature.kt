@@ -439,6 +439,8 @@ class DailyVehicleFeature internal constructor(
                     else -> st.status.name
                 }
                 _ui.update { it.copy(linkLine = line) }
+                // How the ECU is read decides the rate; no values and no identifiers.
+                if (st.status == SourceStatus.RUNNING) st.detail?.let { android.util.Log.i("RomLoggerEcu", "read mode: $it") }
                 if (st.status == SourceStatus.RUNNING && a?.automatic == true) _ui.update { it.copy(message = null) }
                 if (st.status == SourceStatus.ERROR && !waiting && !retried) {
                     // ECU stops; GNSS/IMU keep recording (their own channel). No restart from here.
