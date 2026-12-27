@@ -174,6 +174,54 @@ class SqliteSpoolTest {
         assertEquals(listOf(3L, 4L, 5L, 6L), s.records(run).map { it.sequence })
     }
 
+    /**
+     * The purge of a week of sent records held the spool for more than 10 s, so the recording that had just
+     * started could not save and ended with "writer did not respond" (X10, 2026-12-27).
+     */
+    @Test fun recordingCanSaveBetweenTheStepsOfALargePurge() {
+        val jdbc = JdbcSqlDriver()
+        var largest = 0
+        val deletes = HashMap<String, List<Any?>>()
+        val driver = object : SqlDriver by jdbc {
+            override fun update(sql: String, args: List<Any?>): Int = jdbc.update(sql, args).also {
+                largest = maxOf(largest, it)
+                if (sql.startsWith("DELETE")) deletes[sql] = args
+            }
+            override fun <T> query(sql: String, args: List<Any?>, mapper: (SqlRow) -> T): List<T> =
+                jdbc.query(sql, args, mapper).also { largest = maxOf(largest, it.size) }
+        }
+        val saver = java.util.concurrent.Executors.newSingleThreadExecutor()
+        lateinit var s: SqliteSpool
+        lateinit var run: String
+        var seq = 10_000L
+        var saves = 0
+        s = SqliteSpool(driver, clock) {
+            saver.submit { s.append(listOf(obs(run, seq++))) }.get(5, java.util.concurrent.TimeUnit.SECONDS)
+            saves++
+        }
+        run = s.setupRun()
+        val r = (0L until 6_000L).map { obs(run, it) }
+        s.append(r)
+        r.chunked(500).forEachIndexed { i, sent -> s.markAcked(sent.map { it.recordId }, 1_000L + i) }
+        largest = 0
+        try {
+            assertEquals(1_000, s.purgeAcked(olderThanMs = now - 1_002, maxBytes = null)) // acknowledged at 1000 and 1001
+            val bytes = jdbc.query("SELECT SUM(approx_bytes) AS b FROM records WHERE state = 'ACKED'") { it.long("b") }.single()
+            assertEquals(0, s.purgeAcked(olderThanMs = now, maxBytes = bytes))
+            assertEquals(3_000, s.purgeAcked(olderThanMs = now, maxBytes = bytes * 2 / 5))
+        } finally {
+            saver.shutdownNow()
+        }
+        assertTrue(largest <= 500, "one step handled $largest records")
+        for ((sql, args) in deletes) {
+            val plan = jdbc.query("EXPLAIN QUERY PLAN $sql", args) { it.string("detail") }
+            assertEquals("SEARCH records USING INTEGER PRIMARY KEY (rowid=?)", plan.first(), sql)
+        }
+        assertTrue(saves >= 20, "only $saves chances to save")
+        assertEquals(r.drop(4_000).map { it.recordId }, s.records(run, limit = 2_000).map { it.recordId })
+        assertEquals(saves.toLong(), s.stats().pendingRecords)
+    }
+
     @Test fun assignmentFilterHoldsForeignAndUnassignedRuns() {
         val s = newSpool()
         val mine = s.setupRun()

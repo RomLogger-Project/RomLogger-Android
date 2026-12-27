@@ -646,6 +646,10 @@ class AppGraph(context: Context) {
             loggerVersion = BuildConfig.VERSION_NAME, clock = SystemClock, ids = UuidGenerator)
     }
 
+    private val purges by lazy {
+        Executors.newSingleThreadExecutor { r -> Thread(r, "spool-purge").apply { isDaemon = true } }
+    }
+
     /** Single sync responsibility: telemetry + periodic status + remote command poll + capability snapshot. */
     val sync: SyncRunner by lazy {
         BackgroundCycle(engine, SystemClock,
@@ -664,7 +668,11 @@ class AppGraph(context: Context) {
             remoteResultsPending = { remote.hasPendingResults() },
             purgeAcked = {
                 val st = settings.settings.value
-                spool.purgeAcked(st.ackedRetentionDays * 86_400_000L, st.maxAckedBytes)
+                // Minutes with days of records: sending and remote requests must not wait for it.
+                purges.execute {
+                    runCatching { spool.purgeAcked(st.ackedRetentionDays * 86_400_000L, st.maxAckedBytes) }
+                        .onFailure { android.util.Log.w("RomLogger", "purge failed: ${it.javaClass.simpleName}") }
+                }
             },
             definitionSync = { vehicle?.syncServerDefinition() ?: false },
             capabilitySync = { capabilitySync.runOnce() },
