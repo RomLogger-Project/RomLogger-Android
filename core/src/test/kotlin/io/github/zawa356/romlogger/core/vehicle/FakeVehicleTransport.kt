@@ -62,6 +62,8 @@ class FakeVehicleTransport(
     var acceptsWrites = false
     /** Throw on write. */
     var failWrites = false
+    /** The adapter was pulled out: writes fail and reads report the link as gone. */
+    var unplugged = false
     var closed = false
         private set
 
@@ -86,7 +88,7 @@ class FakeVehicleTransport(
 
     override fun write(bytes: ByteArray, timeoutMs: Int): Int {
         check(!closed) { "closed" }
-        if (failWrites) throw java.io.IOException("simulated write failure")
+        if (failWrites || unplugged) throw java.io.IOException("simulated write failure")
         val copy = bytes.copyOf()
         requests += copy
         if (echo) enqueueRaw(copy)
@@ -152,7 +154,7 @@ class FakeVehicleTransport(
     }
 
     override fun read(buffer: ByteArray, timeoutMs: Int): Int {
-        if (closed) return -1
+        if (closed || unplugged) return -1
         cutAnswer?.let { (at, b) -> if (clock!!.now >= at) { cutAnswer = null; enqueueRaw(b) } }
         val addresses = continuous
         if (rx.isEmpty() && addresses != null) {

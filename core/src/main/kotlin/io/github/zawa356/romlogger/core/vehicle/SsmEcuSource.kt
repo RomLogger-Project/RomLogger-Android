@@ -278,6 +278,7 @@ class SsmEcuSource(
                 lastProblem = "$POLLING_FAILED: ${e.javaClass.simpleName}"
                 _state.value = SourceState(SourceStatus.ERROR, lastProblem)
             } finally {
+                fastReadHealth?.onLinkLost()
                 // The ECU must be quiet before the link goes away (also on stop and before a switch).
                 try { reader.stopContinuous() } catch (_: Exception) {}
                 // Close (adapter cleanup + USB) before backing off, never hold a failed link open.

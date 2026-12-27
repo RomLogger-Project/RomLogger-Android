@@ -37,25 +37,59 @@ internal object SsmBlockReads {
     }
 }
 
-/** What the fast ways of reading did on this ECU; kept across reconnects of one source. */
+/**
+ * What the fast ways of reading did on this ECU; kept across reconnects of one source.
+ *
+ * Failures count against a fast way only once the ECU has answered something again. When it never did and the link was
+ * given up (adapter unplugged, ignition off), they say nothing about the ECU: they count once if the fast way had not
+ * worked on that link, so that an ECU which falls silent because of it is not asked forever, and else not at all.
+ */
 class FastReadHealth {
-    private var continuousFailures = 0
-    private var goodInARow = 0
-    private var blockFailures = 0
+    private class Way {
+        var failures = 0
+        var undecided = 0
+        var goodOnLink = 0
+        val allowed get() = failures < MAX_FAILURES
 
-    val continuousAllowed: Boolean get() = continuousFailures < MAX_FAILURES
-    val blocksAllowed: Boolean get() = blockFailures < MAX_FAILURES
+        fun failed() { failures++; undecided++ }
 
-    fun onContinuous(ok: Boolean) {
-        if (!ok) { continuousFailures++; goodInARow = 0 }
-        else if (++goodInARow >= FORGET_AFTER && continuousAllowed) continuousFailures = 0
+        fun linkLost() {
+            if (undecided > 0) failures += (if (goodOnLink >= WORKED) 0 else 1) - undecided
+            undecided = 0
+            goodOnLink = 0
+        }
     }
 
-    fun onBlocks(ok: Boolean) { blockFailures = if (ok) 0 else blockFailures + 1 }
+    private val continuous = Way()
+    private val blocks = Way()
+    private var goodInARow = 0
+
+    val continuousAllowed: Boolean get() = continuous.allowed
+    val blocksAllowed: Boolean get() = blocks.allowed
+
+    fun onContinuous(ok: Boolean) {
+        if (!ok) { continuous.failed(); goodInARow = 0; return }
+        continuous.goodOnLink++
+        if (++goodInARow >= FORGET_AFTER && continuousAllowed) continuous.failures = 0
+    }
+
+    fun onBlocks(ok: Boolean) {
+        if (!ok) { blocks.failed(); return }
+        blocks.goodOnLink++
+        blocks.failures = 0
+    }
+
+    /** The ECU answered: the failures before were not those of a dead link. */
+    fun onAnswer() { continuous.undecided = 0; blocks.undecided = 0 }
+
+    /** The link was given up; what comes next is a new one. */
+    fun onLinkLost() { continuous.linkLost(); blocks.linkLost() }
 
     private companion object {
         const val MAX_FAILURES = 3
         const val FORGET_AFTER = 1_000
+        /** Answers after which a fast way is known to work on a link: 5 to 10 s of continuous reading. */
+        const val WORKED = 100
     }
 }
 
@@ -116,6 +150,7 @@ class SsmCycleReader(
     fun next(): SsmPollResult {
         val before = givenUp
         val r = read()
+        if (!r.allFailed) health?.onAnswer()
         return if (before.isEmpty()) r else r.copy(missing = r.missing + before)
     }
 
