@@ -23,13 +23,19 @@ import kotlinx.serialization.json.Json
  * SQLite implementation of [Spool] over the platform-neutral [SqlDriver].
  *
  * - Schema is versioned with `PRAGMA user_version` and migrated on construction.
- * - Every public method is `@Synchronized` because [SqlDriver] is not thread-safe.
+ * - Every database access holds this monitor because [SqlDriver] is not thread-safe. The recording waits
+ *   for it, so nothing may hold it for a time that grows with the number of stored records.
  * - Records are immutable: only `state`, `acked_at_ms` and quarantine columns ever change.
  * - Rows are deleted only by [purgeAcked], and only in state ACKED.
  *
  * [clock] is used by [purgeAcked] to turn the retention age into a cutoff.
  */
-class SqliteSpool(private val driver: SqlDriver, private val clock: Clock) : Spool {
+class SqliteSpool(
+    private val driver: SqlDriver,
+    private val clock: Clock,
+    /** Called without the monitor between two steps of [purgeAcked], so that waiting threads get their turn. */
+    private val betweenPurgeSteps: () -> Unit = { Thread.sleep(PURGE_PAUSE_MS) },
+) : Spool {
 
     /** Guarded by this monitor together with [append], so no GNSS observation can slip in as PENDING after OFF. */
     private var gnssUploadEnabled = true
@@ -292,31 +298,69 @@ class SqliteSpool(private val driver: SqlDriver, private val clock: Clock) : Spo
      *    ([olderThanMs] is a retention AGE in milliseconds, e.g. days * 86_400_000).
      * 2. Size: if [maxBytes] is set, oldest-ACKED-first until the remaining ACKED bytes <= maxBytes.
      * PENDING, QUARANTINED and LOCAL_ONLY rows are never touched.
+     *
+     * Works in small steps and releases the monitor after each one: days of sent records are over a million
+     * rows, and handling them at once kept the recording from saving. Takes a while; not for the sync thread.
      */
-    @Synchronized
-    override fun purgeAcked(olderThanMs: Long, maxBytes: Long?): Int = write("purgeAcked") {
-        driver.transaction {
-            val cutoff = clock.nowMs() - olderThanMs
-            var deleted = driver.update("DELETE FROM records WHERE state = 'ACKED' AND acked_at_ms < ?", listOf(cutoff))
-            if (maxBytes != null) {
-                val rows = driver.query(
-                    "SELECT record_id, approx_bytes FROM records WHERE state = 'ACKED' ORDER BY acked_at_ms ASC, rowid ASC",
-                ) { it.string("record_id") to it.long("approx_bytes") }
-                var total = rows.sumOf { it.second }
-                val victims = ArrayList<String>()
-                for ((id, b) in rows) {
-                    if (total <= maxBytes) break
-                    victims += id
-                    total -= b
-                }
-                victims.chunked(IN_CHUNK).forEach { chunk ->
-                    deleted += driver.update(
-                        "DELETE FROM records WHERE state = 'ACKED' AND record_id IN (${marks(chunk.size)})", chunk,
-                    )
-                }
+    override fun purgeAcked(olderThanMs: Long, maxBytes: Long?): Int {
+        val cutoff = clock.nowMs() - olderThanMs
+        var deleted = 0
+        do {
+            val n = purgeStep {
+                driver.update(
+                    "DELETE FROM records WHERE rowid IN (SELECT rowid FROM records WHERE state = 'ACKED' " +
+                        "AND acked_at_ms < ? ORDER BY acked_at_ms LIMIT $PURGE_DELETE_ROWS)", listOf(cutoff),
+                )
             }
-            deleted
+            deleted += n
+        } while (n == PURGE_DELETE_ROWS)
+        if (maxBytes != null) {
+            var total = ackedBytes()
+            while (total > maxBytes) {
+                val victims = purgeStep { deleteOldestAcked(total - maxBytes) }
+                if (victims.isEmpty()) break
+                deleted += victims.size
+                total -= victims.sum()
+            }
         }
+        return deleted
+    }
+
+    private fun <T> purgeStep(step: () -> T): T =
+        synchronized(this) { write("purgeAcked", step) }.also { betweenPurgeSteps() }
+
+    /** Added up page by page along the (state, acked_at_ms) index; records of one instant stay on one page. */
+    private fun ackedBytes(): Long {
+        var total = 0L
+        var after = Long.MIN_VALUE
+        while (true) {
+            val (end, bytes) = purgeStep {
+                val end = driver.query(
+                    "SELECT acked_at_ms FROM records WHERE state = 'ACKED' AND acked_at_ms > ? " +
+                        "ORDER BY acked_at_ms LIMIT 1 OFFSET $PURGE_COUNT_ROWS", listOf(after),
+                ) { it.long("acked_at_ms") }.firstOrNull()
+                end to driver.query(
+                    "SELECT COALESCE(SUM(approx_bytes),0) AS b FROM records WHERE state = 'ACKED' " +
+                        "AND acked_at_ms > ? AND acked_at_ms <= ?", listOf(after, end ?: Long.MAX_VALUE),
+                ) { it.long("b") }.first()
+            }
+            total += bytes
+            after = end ?: return total
+        }
+    }
+
+    /** Deletes the oldest ACKED records until [excess] bytes are gone, at most one step; returns their sizes. */
+    private fun deleteOldestAcked(excess: Long): List<Long> {
+        var left = excess
+        val victims = driver.query(
+            "SELECT rowid AS id, approx_bytes FROM records WHERE state = 'ACKED' ORDER BY acked_at_ms, rowid LIMIT $PURGE_DELETE_ROWS",
+        ) { it.long("id") to it.long("approx_bytes") }
+            .takeWhile { (_, bytes) -> (left > 0).also { left -= bytes } }
+        if (victims.isNotEmpty()) {
+            // "+state": not by the state index, which would visit every ACKED record for each step.
+            driver.update("DELETE FROM records WHERE +state = 'ACKED' AND rowid IN (${marks(victims.size)})", victims.map { it.first })
+        }
+        return victims.map { it.second }
     }
 
     @Synchronized
@@ -397,6 +441,9 @@ class SqliteSpool(private val driver: SqlDriver, private val clock: Clock) : Spo
     internal companion object {
         const val SCHEMA_VERSION = 2L
         const val IN_CHUNK = 400
+        const val PURGE_DELETE_ROWS = 50
+        const val PURGE_COUNT_ROWS = 1_000
+        const val PURGE_PAUSE_MS = 10L
         const val RECORD_OVERHEAD_BYTES = 160
         val JSON = Json { encodeDefaults = true }
         private val VALUES_SER = ListSerializer(ValueJson.serializer())
