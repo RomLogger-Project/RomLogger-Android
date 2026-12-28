@@ -96,9 +96,9 @@ class CapabilitySync(
         if (stored != null) {
             if (stored.content == content) return stored
             // The ECU has not been seen since the start of the process: what it showed earlier with this
-            // definition stays the newest knowledge (its observed_at tells its age).
-            if (stored.ecuConfirmed && !v.ecuConfirmed && stored.definitionFingerprint == v.definitionFingerprint &&
-                stored.loggerVersion == loggerVersion) return stored
+            // definition stays the newest knowledge (its observed_at tells its age). Also after an app
+            // update: the next ECU connection reports the new version.
+            if (stored.ecuConfirmed && !v.ecuConfirmed && stored.definitionFingerprint == v.definitionFingerprint) return stored
         }
         // The Server takes the snapshot with the latest observed_at as current: never step back, even
         // when the head unit's clock was corrected backwards.

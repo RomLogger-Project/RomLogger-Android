@@ -81,6 +81,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Launched anew and not shown yet. */
+    private var opened = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestedOrientation = DeviceForm.orientation(DeviceForm.isPhone(this))
@@ -89,6 +92,7 @@ class MainActivity : ComponentActivity() {
         // Cold start by the attach of an already permitted adapter: the scan made "granted" the
         // baseline, so start explicitly (once). A recreated activity (savedInstanceState) gets
         // the same launch intent again and must not repeat it; a launcher start never gets here.
+        opened = savedInstanceState == null
         if (attachedGranted && savedInstanceState == null) graph.usbAutoStart.onAttachIntent(graph.usbAttach.state.value)
         refreshPermissions()
         startElapsedTick()
@@ -422,7 +426,9 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         // After onCreate has handled an attach intent; a run it started is not started twice.
-        graph.usbAutoStart.onAppShown(graph.usbAttach.state.value)
+        graph.usbAutoStart.onAppShown(graph.usbAttach.state.value, opened)
+        opened = false
+        if (graph.runSequencer.runActive) runCatching { startService(io.github.zawa356.romlogger.service.MeasurementService.shownIntent(this)) }
         waitForRecordingRequests()
     }
 

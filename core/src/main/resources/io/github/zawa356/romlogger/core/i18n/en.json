@@ -181,7 +181,7 @@
 "アプリ設定を開く": "Open app settings",
 "許可しなくても記録できます。": "Recording works without these.",
 "USB接続で記録を自動開始": "Start recording when USB connects",
-"アダプターが外れて{0}秒たつと止まります。停止ボタンで止めた後は、次にエンジンをかけるまで自動では始まりません。": "Stops {0} s after the adapter is removed. After you press Stop, it does not start by itself until the next engine start.",
+"アダプターが外れて{0}秒たつと止まります。停止ボタンで止めた後は、アプリを開き直すか、アダプターをつなぎ直すか、次にエンジンをかけると始まります。": "Stops {0} s after the adapter is removed. After you press Stop, it starts again when you reopen the app, reconnect the adapter or start the engine.",
 "接続なし": "Not connected",
 "位置情報（GNSS）をServerへ送信": "Send location (GNSS) to the Server",
 "OFFの間の位置は端末にだけ残り、後でONに戻しても送信しません。": "Locations recorded while OFF stay on this device and are never sent, even after ON again.",

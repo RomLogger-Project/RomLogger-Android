@@ -116,6 +116,8 @@ class MeasurementService : Service() {
                 stopMeasurement()
             }
             ACTION_WAIT -> if (!graph.runSequencer.runActive) waitOrLeave()
+            // Started in the background (update, restart by the system): only now the location may be used.
+            ACTION_SHOWN -> if (!graph.runSequencer.runActive && !waiting) leaveForegroundAndStop()
             ACTION_END_WAIT -> if (!graph.runSequencer.runActive) leaveForegroundAndStop()
             // Restarted by the system: what it did before, never a recording nobody asked for.
             else -> if (intent == null && graph.runtimePrefs.serviceWaiting) waitOrLeave()
@@ -174,6 +176,7 @@ class MeasurementService : Service() {
                         runCatching { graph.vehicle?.onStartRefused(m) }
                     }
                 }
+                scope.launch(Dispatchers.Main) { graph.usbAutoStart.onStartRefused() }
                 runCatching { graph.recordingReceiver.onStartFailed(if (error is VehicleStartRefused) "vehicle_not_ready" else "start_failed") }
                 runCatching { graph.vehicle?.onRunEnded(attempt.generation) }
                 leaveForegroundLater(attempt.generation)
@@ -183,6 +186,7 @@ class MeasurementService : Service() {
             val m = tr("アダプター確認または定義ファイルの読込中のため開始できませんでした。終わってから開始し直してください")
             notifyStartRefused(m)
             runCatching { graph.vehicle?.onStartRefused(m) }
+            scope.launch(Dispatchers.Main) { graph.usbAutoStart.onStartRefused() }
             runCatching { graph.recordingReceiver.onStartFailed("maintenance_running") }
             runCatching { graph.vehicle?.onRunEnded(attempt.generation) }
             leaveForegroundLater(attempt.generation)
@@ -428,6 +432,7 @@ class MeasurementService : Service() {
         /** Wait for a request to start a recording; ignored during a run. */
         const val ACTION_WAIT = "io.github.zawa356.romlogger.action.WAIT_FOR_REQUEST"
         const val ACTION_END_WAIT = "io.github.zawa356.romlogger.action.END_WAIT"
+        const val ACTION_SHOWN = "io.github.zawa356.romlogger.action.SHOWN"
         /** Pause between two cycles while waiting. */
         const val WAITING_INTERVAL_MS = 10_000L
         const val WAIT_WITHOUT_ADAPTER_MS = 30 * 60_000L
@@ -444,6 +449,9 @@ class MeasurementService : Service() {
         fun startByRequest(): Boolean = live?.takeIf { it.waiting }?.start(requested = true) ?: false
 
         fun waitIntent(context: Context): Intent = Intent(context, MeasurementService::class.java).setAction(ACTION_WAIT)
+
+        /** The app is on the screen during a run. */
+        fun shownIntent(context: Context): Intent = waitIntent(context).setAction(ACTION_SHOWN)
 
         internal fun endWaitIntent(context: Context): Intent = waitIntent(context).setAction(ACTION_END_WAIT)
 
