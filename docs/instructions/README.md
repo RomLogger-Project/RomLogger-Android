@@ -17,6 +17,8 @@
 - [2026-12-22_S8_offline_diagnostics.md](2026-12-22_S8_offline_diagnostics.md) — Sprint 8 端末内の接続診断・記録サマリー・匿名の診断共有（#69）。
 - [2026-12-22_S9_rc_release.md](2026-12-22_S9_rc_release.md) — Sprint 9 正式署名 RC の試験配布・更新（#71）。
 
+- [S11〜S13 AI連携・表示・復旧](2026-12-22_S11-S13_ai_integration.md) — Android A・D・E、合成結合・Draft PR。
+
 - ファイル名: YYYY-MM-DD_<段階>_<作業>.md
 - 各指示書に対象Issue、基準・前提、作業範囲、非対象、受入条件、具体的な終了条件、試験と報告方法を明記する。
 - 原則としてレビュー済みmainから取得し、チャットではリポジトリ名と指示書パスを渡す。旧指示書は削除せず、後継指示書やPRで履歴を残す。
