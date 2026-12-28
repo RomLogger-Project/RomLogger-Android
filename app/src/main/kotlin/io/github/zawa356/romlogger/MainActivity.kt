@@ -24,6 +24,7 @@ import androidx.lifecycle.lifecycleScope
 import io.github.zawa356.romlogger.core.config.AcquisitionMode
 import io.github.zawa356.romlogger.core.config.AcquisitionModePolicy
 import io.github.zawa356.romlogger.core.config.AppSettings
+import io.github.zawa356.romlogger.core.config.RemoteItems
 import io.github.zawa356.romlogger.core.config.SelectedItems
 import io.github.zawa356.romlogger.core.config.display.BuiltInDisplayPresets
 import io.github.zawa356.romlogger.core.config.profile.BuiltInProfiles
@@ -329,7 +330,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun profileName(id: String): String =
-        if (id == SelectedItems.ID) tr(SelectedItems.NAME) else BuiltInProfiles.byId(id)?.name ?: id
+        when {
+            id == SelectedItems.ID -> tr(SelectedItems.NAME)
+            RemoteItems.isRemote(id) -> tr("遠隔計画")
+            else -> BuiltInProfiles.byId(id)?.name ?: id
+        }
 
     /** Daily meter: "<in use>（記録中）" from the session's revision, else "次回 <resolved preset>". Off the main thread. */
     private fun dailyProfileName(): String {
@@ -337,10 +342,10 @@ class MainActivity : ComponentActivity() {
         val revId = snap.profileRevisionId
         if (snap.loggerState == io.github.zawa356.romlogger.core.acquisition.LoggerState.LOGGING && revId != null) {
             val rev = graph.spool.profileRevision(revId)
-            val name = rev?.profileId?.let { id -> if (id.startsWith("remote.")) tr("遠隔計画") else profileName(id) } ?: tr("不明")
+            val name = rev?.profileId?.let(::profileName) ?: tr("不明")
             return tr("{0}（記録中）", name)
         }
-        return tr("次回 {0}", tr(graph.activeProfile().name))
+        return tr("次回 {0}", tr(profileName(graph.activeProfile().profileId)))
     }
 
     /** S5: measurement chips (journal/spool reads) once per second, off the main thread. */

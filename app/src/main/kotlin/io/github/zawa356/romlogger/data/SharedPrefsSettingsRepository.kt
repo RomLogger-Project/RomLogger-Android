@@ -7,6 +7,7 @@ import io.github.zawa356.romlogger.core.config.AcquisitionMode
 import io.github.zawa356.romlogger.core.config.AppSettings
 import io.github.zawa356.romlogger.core.config.SettingsRepository
 import io.github.zawa356.romlogger.core.config.StorageWriteException
+import io.github.zawa356.romlogger.core.config.profile.MeasurementProfileJson
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -47,6 +48,7 @@ class SharedPrefsSettingsRepository internal constructor(
         private const val K_MIN_FREE = "min_free_bytes_warning"
         private const val K_PROFILE = "active_measurement_profile_id"
         private const val K_PRESET = "active_display_preset_id"
+        private const val K_REMOTE_PROFILE = "remote_measurement_profile"
         private const val K_SELECTED_ECU = "selected_ecu_parameters"
         private const val K_SELECTED_DISPLAY = "selected_display_parameters"
         private const val K_SELECTED_STYLES = "selected_display_styles"
@@ -67,6 +69,7 @@ class SharedPrefsSettingsRepository internal constructor(
                 minFreeBytesWarning = p.safeLong(K_MIN_FREE, d.minFreeBytesWarning),
                 activeMeasurementProfileId = p.getString(K_PROFILE, null) ?: d.activeMeasurementProfileId,
                 activeDisplayPresetId = p.getString(K_PRESET, null) ?: defaultDisplayPresetId,
+                remoteProfile = p.getString(K_REMOTE_PROFILE, null)?.let { runCatching { MeasurementProfileJson.decode(it) }.getOrNull() },
                 selectedEcuParameters = p.idList(K_SELECTED_ECU),
                 selectedDisplayParameters = p.idList(K_SELECTED_DISPLAY),
                 selectedDisplayStyles = p.idList(K_SELECTED_STYLES).mapNotNull { line ->
@@ -93,6 +96,7 @@ class SharedPrefsSettingsRepository internal constructor(
                 .putLong(K_MIN_FREE, s.minFreeBytesWarning)
                 .putString(K_PROFILE, s.activeMeasurementProfileId)
                 .putString(K_PRESET, s.activeDisplayPresetId)
+                .putString(K_REMOTE_PROFILE, s.remoteProfile?.let(MeasurementProfileJson::encode))
                 .putString(K_SELECTED_ECU, s.selectedEcuParameters.joinToString("\n"))
                 .putString(K_SELECTED_DISPLAY, s.selectedDisplayParameters.joinToString("\n"))
                 .putString(K_SELECTED_STYLES, s.selectedDisplayStyles.entries.joinToString("\n") { "${it.key}\t${it.value}" })

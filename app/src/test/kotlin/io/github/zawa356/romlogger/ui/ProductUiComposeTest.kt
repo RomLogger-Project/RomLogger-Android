@@ -13,6 +13,7 @@ import io.github.zawa356.romlogger.core.acquisition.SourceBinding
 import io.github.zawa356.romlogger.core.acquisition.SourceState
 import io.github.zawa356.romlogger.core.acquisition.SourceStatus
 import io.github.zawa356.romlogger.core.config.AppSettings
+import io.github.zawa356.romlogger.core.config.profile.MeasurementProfile
 import io.github.zawa356.romlogger.core.config.display.BuiltInDisplayPresets
 import io.github.zawa356.romlogger.core.definitions.ParameterCatalog
 import io.github.zawa356.romlogger.core.model.ChannelKind
@@ -121,10 +122,10 @@ class ProductUiComposeTest {
     private val saved = mutableListOf<AppSettings>()
     private fun open(page: SettingsPage) = compose.onNodeWithText(page.label).performScrollTo().performClick()
 
-    private fun settings(vehicle: VehicleUi?, callbacks: VehicleCallbacks = VehicleCallbacks(), logger: LoggerState = LoggerState.STOPPED) =
+    private fun settings(vehicle: VehicleUi?, callbacks: VehicleCallbacks = VehicleCallbacks(), logger: LoggerState = LoggerState.STOPPED, stored: AppSettings = AppSettings()) =
         compose.setContent {
             RomLoggerTheme {
-                SettingsScreen(AppSettings(), false, BuiltInDisplayPresets.all.map { it.presetId to it }, listOf("standard", "engine"), logger,
+                SettingsScreen(stored, false, BuiltInDisplayPresets.all.map { it.presetId to it }, listOf("standard", "engine"), logger,
                     onSaveSettings = { saved += it }, onSaveToken = {}, onBack = {},
                     vehicle = vehicle, vehicleCallbacks = callbacks, sync = meterState().sync)
             }
@@ -149,6 +150,15 @@ class ProductUiComposeTest {
         open(SettingsPage.ADVANCED)
         compose.onNodeWithText("Server URL（手動）").assertExists()
         compose.onNodeWithText("USB: 接続なし").assertExists()
+    }
+
+    @Test fun theItemsOfTheLastRemotePlanCanBeChosenAgain() {
+        val plan = MeasurementProfile(profileId = "remote.a", version = 1, name = "Remote plan a", ecuParameters = listOf("ecu.P3", "ecu.E44"),
+            ecuTargetHz = 0.0, gnssEnabled = true, gnssHz = 1.0, imuEnabled = true, imuHz = 20.0)
+        settings(syntheticVehicle, stored = AppSettings(remoteProfile = plan, activeMeasurementProfileId = "engine"))
+        open(SettingsPage.ITEMS)
+        compose.onNodeWithText("2項目", substring = true).performScrollTo().performClick()
+        assertEquals("remote.a", saved.single().activeMeasurementProfileId)
     }
 
     @Test fun meterHidesVehicleChipsWithoutTheFeature() {

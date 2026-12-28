@@ -1,6 +1,7 @@
 package io.github.zawa356.romlogger.core.remote
 
 import io.github.zawa356.romlogger.core.acquisition.AcquisitionRequest
+import io.github.zawa356.romlogger.core.config.RemoteItems
 import io.github.zawa356.romlogger.core.config.profile.MeasurementProfile
 import io.github.zawa356.romlogger.core.config.profile.MeasurementProfileValidator
 import io.github.zawa356.romlogger.core.config.profile.ProfileLimits
@@ -91,7 +92,7 @@ class MeasurementPlanTranslator(
 
         val d = defaults()
         val profile = MeasurementProfile(
-            profileId = "remote.${plan.planRevisionId.lowercase()}",
+            profileId = RemoteItems.profileId(plan.planRevisionId),
             version = 1,
             name = "Remote plan ${plan.planRevisionId.take(8)}",
             ecuParameters = ecu,

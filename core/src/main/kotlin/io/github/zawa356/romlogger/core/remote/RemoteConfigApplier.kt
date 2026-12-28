@@ -134,8 +134,8 @@ class ApplyMeasurementPlanHandler(
     /** S5: extra device precondition right before acceptance and application; a reject reason or null. */
     private val environmentCheck: () -> String? = { null },
     /**
-     * S5: current run. When set, "already applied" is tracked per run: a new run starts on the
-     * device's own profile, so the same plan can be applied again by a NEW approved command
+     * S5: current run. When set, "already applied" is tracked per run: a new run may start with
+     * another profile, so the same plan can be applied again by a NEW approved command
      * (still never twice in one run, never the same command twice). null = global (S4-A3).
      */
     private val currentRunId: () -> String? = { null },
@@ -155,6 +155,8 @@ class ApplyMeasurementPlanHandler(
     private val recovery: SwitchRecovery? = null,
     /** S13: records the outcome of a failed switch in the run (run ID, event data). */
     private val recordFallback: (String, JsonObject) -> Unit = { _, _ -> },
+    /** Told the profile of every plan that was verified, so that the next runs can use it as well. */
+    private val onVerified: (MeasurementProfile) -> Unit = { },
 ) : CommandHandler {
     private val flagEnabled = flags.applyMeasurementPlan
     override val enabled: Boolean get() = flagEnabled || sessionEnabled()
@@ -241,6 +243,7 @@ class ApplyMeasurementPlanHandler(
         }
         journal.setMeta(appliedKey(lease.planRevisionId), target)
         journal.appliedPlanRevisionId = lease.planRevisionId
+        switched?.let { onVerified(it.profile) }
         return HandlerResult.Ok
     }
 

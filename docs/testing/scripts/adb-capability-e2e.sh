@@ -177,6 +177,9 @@ r = json.load(sys.stdin); q = r["request"]; print(q["outcome"], q["data_received
   record ai_start PASS "started after a user stop, ECU values received $((SECONDS - T0)) s after the request"
   wait_for exact "記録停止" 15 >/dev/null || abort ai_start_ui "the screen does not show a recording"
   check second_run 2 "$(sql "SELECT count(DISTINCT run_id) FROM v1_records WHERE device_id='$DEVICE'")" "a new run"
+  # The first run has the requested items as well, so ask for the latest one.
+  # shellcheck disable=SC2086
+  check items_kept 3 "$(sql "SELECT count(DISTINCT p->>'parameter_id') FROM v1_profile_revisions r, jsonb_array_elements(r.payload->'parameters') p WHERE r.profile_revision_id=(SELECT profile_revision_id FROM v1_records WHERE device_id='$DEVICE' AND sensor_kind='ecu' AND kind='observation' ORDER BY captured_at DESC LIMIT 1) AND p->>'parameter_id' IN ($(printf "'%s'," $wanted | sed 's/,$//'))")" "the new run goes on with the requested items"
   screenshot ai-started
 fi
 

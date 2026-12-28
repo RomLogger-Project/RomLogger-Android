@@ -7,6 +7,7 @@ import io.github.zawa356.romlogger.core.acquisition.MockGnssSource
 import io.github.zawa356.romlogger.core.acquisition.SessionManager
 import io.github.zawa356.romlogger.core.acquisition.SourceBinding
 import io.github.zawa356.romlogger.core.config.AppSettings
+import io.github.zawa356.romlogger.core.config.RemoteItems
 import io.github.zawa356.romlogger.core.config.profile.BuiltInProfiles
 import io.github.zawa356.romlogger.core.config.profile.MeasurementProfile
 import io.github.zawa356.romlogger.core.config.profile.ProfileRevisionFactory
@@ -70,11 +71,11 @@ class RemotePlanRuntimeTest {
 
     private fun runtime(flags: RemoteConfigFlags = RemoteConfigFlags.PRODUCTION, buildAllowed: Boolean = true,
                         features: RemoteContractFeatures = RemoteContractFeatures.LEGACY, permission: () -> Boolean = { false },
-                        readiness: ((MeasurementProfile) -> String?)? = null, onApply: () -> Unit = {}, beforeVerify: (() -> Unit)? = null): Pair<RemotePlanRuntime, RemoteCommandProcessor> {
+                        readiness: ((MeasurementProfile) -> String?)? = null, onVerified: (MeasurementProfile) -> Unit = {}, onApply: () -> Unit = {}, beforeVerify: (() -> Unit)? = null): Pair<RemotePlanRuntime, RemoteCommandProcessor> {
         val ts = RemoteTestSession(buildAllowed, { clock.now }, { session.snapshot.value.runId.takeIf { session.snapshot.value.loggerState == io.github.zawa356.romlogger.core.acquisition.LoggerState.LOGGING } })
         val rt = RemotePlanRuntime(flags, ts, journal, session, spool, MeasurementPlanTranslator(StandardParameterCatalog),
             factory, { fp }, { pr, r -> onApply(); bindings(pr, r) }, { settings.deviceId to settings.vehicleId }, { measured }, features,
-            switchReadiness = readiness, ownerPermission = permission)
+            switchReadiness = readiness, ownerPermission = permission, onVerified = onVerified)
         val p = RemoteCommandProcessor(server, journal, { settings }, clock, UuidGenerator,
             mapOf(RemoteActions.SUSPEND_AI_CHANGES to SuspendAiChangesHandler(RemoteFlags(journal)),
                 RemoteActions.APPLY_MEASUREMENT_PLAN to (if (beforeVerify == null) rt.handler else object : CommandHandler by rt.handler {
@@ -566,6 +567,37 @@ class RemotePlanRuntimeTest {
         assertNull(rt.handler.currentAppliedPlan(), "never reported to the Server as applied")
         session.stop(); startLogging()
         assertEquals("計測: 端末設定", chipTexts(rt).first(), "a new run starts on the device settings")
+    }
+
+    /** The engine was turned off: the display stayed, the items were back to the preset (X10, 2026-12-28). */
+    @Test fun theNextRunGoesOnWithTheItemsOfTheLastVerifiedPlan() {
+        var s = AppSettings(activeMeasurementProfileId = "engine", selectedEcuParameters = listOf("ecu.boost"))
+        var broken = false
+        val (rt, p) = runtime(readiness = { if (broken) "ecu_not_ready:ecu_init_failed" else null }, onVerified = { s = RemoteItems.remember(s, it) })
+        val known = { id: String -> StandardParameterCatalog.find(id) != null }
+        startLogging(); rt.testSession.enableByOwner()
+        val good = lease()
+        server.queue += good
+        assertEquals(CommandState.VERIFIED, assertIs<PollOutcome.Processed>(p.pollOnce()).state)
+        val measured = spool.profileRevision(session.snapshot.value.profileRevisionId!!)!!.parameters
+        session.stop()
+
+        val kept = RemoteItems.profile(s, known)!!
+        assertEquals(listOf("ecu.boost"), s.selectedEcuParameters, "the owner's own items stay")
+        val rev = factory.create(kept, fp)
+        assertEquals(measured, rev.parameters)
+        session.start(rev, bindings(kept, rev)); tick(1_000)
+        assertEquals(listOf("計測: 遠隔計画 ${good.planRevisionId.take(8)}"), chipTexts(rt).take(1))
+        assertTrue(chipTexts(rt).none { "使用していません" in it }, chipTexts(rt).toString())
+
+        broken = true
+        rt.testSession.enableByOwner()
+        server.queue += lease()
+        assertEquals(CommandState.FAILED, assertIs<PollOutcome.Processed>(p.pollOnce()).state)
+        assertEquals(kept, RemoteItems.profile(s, known), "a plan that did not work is not kept")
+
+        assertNull(RemoteItems.profile(s, { it != kept.ecuParameters.first() }), "not in this definition")
+        assertNull(RemoteItems.profile(s.copy(activeMeasurementProfileId = "engine"), known), "the owner chose another one")
     }
 
     /** VERIFIED in an earlier run is history, not the configuration in effect. */

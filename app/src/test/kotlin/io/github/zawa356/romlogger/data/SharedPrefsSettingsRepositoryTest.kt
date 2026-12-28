@@ -32,6 +32,9 @@ class SharedPrefsSettingsRepositoryTest {
                 minFreeBytesWarning = 99L,
                 activeMeasurementProfileId = "engine",
                 activeDisplayPresetId = "driving",
+                remoteProfile = io.github.zawa356.romlogger.core.config.profile.MeasurementProfile(profileId = "remote.a", version = 1,
+                    name = "Remote plan a", ecuParameters = listOf("ecu.P3", "ecu.E44"), ecuTargetHz = 0.0,
+                    gnssEnabled = true, gnssHz = 1.0, imuEnabled = true, imuHz = 20.0),
                 selectedEcuParameters = listOf("ecu.E12", "ecu.boost", "ecu.P104"),
                 selectedDisplayParameters = listOf("ecu.boost"),
                 selectedDisplayStyles = mapOf("ecu.boost" to "ANALOG", "ecu.E12" to "BAR"),
@@ -51,10 +54,11 @@ class SharedPrefsSettingsRepositoryTest {
     @Test fun corruptValuesFallBackToDefaults() {
         ctx.getSharedPreferences("t_corrupt", Context.MODE_PRIVATE).edit()
             .putString("acked_retention_days", "x").putString("acquisition_mode", "NOPE")
-            .putString("gnss_hz", "NaN").commit()
+            .putString("gnss_hz", "NaN").putString("remote_measurement_profile", "{").commit()
         val s = SharedPrefsSettingsRepository(ctx, "t_corrupt").settings.value
         assertEquals(AppSettings().ackedRetentionDays, s.ackedRetentionDays)
         assertEquals(AcquisitionMode.MOCK, s.acquisitionMode)
         assertEquals(1.0, s.gnssHz, 0.0)
+        assertEquals(null, s.remoteProfile)
     }
 }

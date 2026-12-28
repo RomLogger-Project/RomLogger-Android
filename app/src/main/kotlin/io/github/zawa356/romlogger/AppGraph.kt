@@ -16,6 +16,7 @@ import io.github.zawa356.romlogger.core.config.AcquisitionMode
 import io.github.zawa356.romlogger.core.config.AcquisitionModePolicy
 import io.github.zawa356.romlogger.core.config.SettingsRepository
 import io.github.zawa356.romlogger.core.config.TokenStore
+import io.github.zawa356.romlogger.core.config.RemoteItems
 import io.github.zawa356.romlogger.core.config.SelectedItems
 import io.github.zawa356.romlogger.core.config.profile.BuiltInProfiles
 import io.github.zawa356.romlogger.core.config.profile.ProfileRevisionFactory
@@ -463,6 +464,11 @@ class AppGraph(context: Context) {
             // S10: stored owner permission (product builds, default OFF).
             ownerPermission = { VariantPolicy.REMOTE_PERSISTENT_PERMISSION_ALLOWED && runtimePrefs.remoteChangesAllowed.value },
             recovery = vehicle?.let(::dailySwitchRecovery),
+            // The next recordings go on with these items, like the display chosen with them.
+            onVerified = { p ->
+                if (vehicle != null) runCatching { settings.update { RemoteItems.remember(it, p) } }
+                    .onFailure { android.util.Log.w("RomLogger", "remote items not kept: ${it.javaClass.simpleName}") }
+            },
         )
     }
 
@@ -754,13 +760,14 @@ class AppGraph(context: Context) {
     fun ecuTargetHz(): Double = activeProfile(settings.settings.value).ecuTargetHz
 
     /**
-     * Profile of the next run. S6 daily: only the product presets (BuiltInProfiles.PRODUCT) are
-     * and the user's own items ([SelectedItems]) are offered; a stored ID outside them (e.g. the
-     * AppSettings default "standard") starts vehicle_monitor. Other builds: unchanged.
+     * Profile of the next run. S6 daily: only the product presets (BuiltInProfiles.PRODUCT), the
+     * user's own items ([SelectedItems]) and those of the last remote plan ([RemoteItems]) are offered; a
+     * stored ID outside them (e.g. the AppSettings default "standard") starts vehicle_monitor. Other builds: unchanged.
      */
     fun activeProfile(s: AppSettings = settings.settings.value): MeasurementProfile =
         if (vehicle != null) {
             SelectedItems.profile(s)?.takeIf { it.profileId == s.activeMeasurementProfileId }
+                ?: RemoteItems.profile(s) { productVocabulary.find(it) != null }
                 ?: BuiltInProfiles.PRODUCT.firstOrNull { it.profileId == s.activeMeasurementProfileId }
                 ?: BuiltInProfiles.byId(BuiltInProfiles.VEHICLE_MONITOR)!!
         } else {

@@ -6,6 +6,8 @@ import androidx.work.testing.WorkManagerTestInitHelper
 import io.github.zawa356.romlogger.AppGraph
 import io.github.zawa356.romlogger.bluetooth.BtDevice
 import io.github.zawa356.romlogger.bluetooth.BtRadio
+import io.github.zawa356.romlogger.core.config.RemoteItems
+import io.github.zawa356.romlogger.core.config.profile.BuiltInProfiles
 import io.github.zawa356.romlogger.vehicle.VehicleSourceMode
 import io.github.zawa356.romlogger.vehicle.VehicleUi
 import io.github.zawa356.romlogger.vehicle.obd.FakeObdBackend
@@ -82,6 +84,30 @@ class SeveralVehiclesTest {
         v.use(b); graph.vehicles.remove("1"); v.onVehicleRemoved("1")
         assertFalse(graph.vehicles.directory("definitions", "1").exists())
         feature().ui.value.let { assertTrue(it.safetyAcknowledged && it.debugMode) }
+    }
+
+    /** Another process, the same car: the items of the last remote plan stay, and stay with that car. */
+    @Test fun theItemsOfTheLastRemotePlanAreUsedByTheNextRecordings() {
+        fun AppGraph.ready() = (vehicle as DailyVehicleFeature).also { v -> v.untilUi("definition") { it.definition != null && !it.busy } }
+        (graph.vehicle as DailyVehicleFeature).run { setSafetyAcknowledged(true); setDebugMode(true); loadSyntheticDefinition() }
+        graph.ready()
+        val plan = BuiltInProfiles.byId(BuiltInProfiles.VEHICLE_MONITOR)!!.let {
+            it.copy(profileId = "remote.a", name = "Remote plan a", ecuParameters = it.ecuParameters.take(3))
+        }
+        assertEquals(BuiltInProfiles.VEHICLE_MONITOR, graph.activeProfile().profileId)
+        graph.settings.update { RemoteItems.remember(it, plan) }
+        assertEquals(plan, AppGraph(app).also { it.ready() }.activeProfile())
+        assertEquals(plan.ecuParameters.toSet(), graph.activeProfileRevision().parameters.map { it.parameterId }.filter { it.startsWith("ecu.") }.toSet())
+
+        val unknown = plan.copy(ecuParameters = plan.ecuParameters + "ecu.NOT_IN_THE_DEFINITION")
+        graph.settings.update { RemoteItems.remember(it, unknown) }
+        assertEquals("a recording is not refused for it", BuiltInProfiles.VEHICLE_MONITOR, graph.activeProfile().profileId)
+
+        graph.settings.update { RemoteItems.remember(it, plan) }
+        assertNull(graph.addVehicle("B"))
+        assertEquals(BuiltInProfiles.VEHICLE_MONITOR, graph.activeProfile().profileId)
+        assertNull(graph.selectVehicle("1")); graph.ready()
+        assertEquals(plan, graph.activeProfile())
     }
 
     @Test fun theVehicleIsNotChangedWhileSomethingIsRunning() {

@@ -242,10 +242,12 @@ private fun ColumnScope.ItemsPage(
     }
 
     SectionTitle(tr("記録する項目"))
-    val offered = measurementProfileIds.filter { it != SelectedItems.ID || settings.selectedEcuParameters.isNotEmpty() }
+    val remote = settings.remoteProfile?.takeIf { vehicle != null }
+    val offered = listOfNotNull(remote?.profileId) + measurementProfileIds.filter { it != SelectedItems.ID || settings.selectedEcuParameters.isNotEmpty() }
     ChoiceCards(offered.map { id ->
         Choice(id, profileLabel(id), listOfNotNull(
             if (id == SelectedItems.ID) tr("{0}項目", settings.selectedEcuParameters.size) else null,
+            if (id == remote?.profileId) tr("{0}項目", remote.ecuParameters.size) else null,
             vehicle?.expectedHz?.get(id)?.let { String.format(Locale.ROOT, tr("毎秒 約%.0f回"), it) },
         ).joinToString(tr("、")).ifEmpty { null })
     }, settings.activeMeasurementProfileId, columns, !enrolling) { onSaveSettings(settings.copy(activeMeasurementProfileId = it)) }
