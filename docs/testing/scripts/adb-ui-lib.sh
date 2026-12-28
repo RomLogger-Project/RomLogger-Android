@@ -129,7 +129,8 @@ wait_meter() {
   local end=$((SECONDS + $1)) pos
   while [ $SECONDS -lt $end ]; do
     if dump_ui; then
-      find_node exact "設定" >/dev/null && return 0
+      # The home screen has a "設定" of its own (the system settings) until the app is in front.
+      grep -q "package=\"$PKG\"" "$OUT/ui-last.xml" && find_node exact "設定" >/dev/null && return 0
       if pos=$(find_node regex "^Don.t allow$"); then
         adb shell input tap $pos
       elif grep -q 'package="com[.a-z]*android.permissioncontroller"' "$OUT/ui-last.xml"; then
