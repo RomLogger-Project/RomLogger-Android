@@ -45,15 +45,14 @@ class UsbAutoStartControllerTest {
         persisted: Boolean = false,
         initialUsb: UsbAttachState = UsbAttachState.NONE,
         initialLogger: LoggerState = LoggerState.NOT_STARTED,
-        /** A user stop of an earlier process, at this much sleep. */
-        stoppedAtSlept: Long? = null,
-        slept: Long = 0L,
+        /** A user stop of an earlier process. */
+        stopped: Boolean = false,
     ) {
         var starts = 0
         var stops = 0
         var enabledFlag = enabled
-        var userStopped = stoppedAtSlept != null
-        var slept = slept
+        var userStopped = stopped
+        var slept = 0L
         val persistedValues = mutableListOf<Boolean>()
         val t = FakeTimer()
         val usb = MutableStateFlow(initialUsb)
@@ -70,8 +69,7 @@ class UsbAutoStartControllerTest {
             persistedStartedByUsb = persisted,
             persist = { persistedValues += it },
             clearUserStop = { userStopped = false },
-            sleptMs = { this.slept },
-            userStoppedAtSleptMs = stoppedAtSlept,
+            sleptMs = { slept },
         )
         init { c.bind(usb, logger) }
     }
@@ -98,26 +96,42 @@ class UsbAutoStartControllerTest {
         assertEquals(listOf(true, false), h.persistedValues)
     }
 
-    @Test fun aStopOfAnEarlierProcessHoldsWhenTheAppIsOpenedButNotForANewDrive() = runTest {
-        val opened = Harness(this, initialUsb = UsbAttachState.ATTACHED_UNSUPPORTED, stoppedAtSlept = 1_000, slept = 2_000)
-        runCurrent()
-        opened.c.onAppShown(opened.usb.value)
-        assertEquals(0, opened.starts)
+    /** The owner's rule (2026-12-29): plugged in = recorded; a stop does not outlive the app it was made in. */
+    @Test fun aStopOfAnEarlierProcessEndsWhenTheAppIsOpenedAttachedOrUpdated() = runTest {
+        val occasions = listOf<(Harness) -> Unit>(
+            { it.c.onAppShown(it.usb.value) }, { it.c.onAttachIntent(it.usb.value) }, { it.c.onAppUpdated(it.usb.value) })
+        for (occasion in occasions) {
+            val h = Harness(this, initialUsb = UsbAttachState.ATTACHED_UNSUPPORTED, stopped = true)
+            runCurrent()
+            occasion(h)
+            assertEquals(1, h.starts)
+            assertFalse(h.userStopped)
+        }
+        for (h in listOf(Harness(this), Harness(this, enabled = false, initialUsb = UsbAttachState.ATTACHED_UNSUPPORTED))) {
+            h.c.onAppUpdated(h.usb.value)
+            assertEquals("no adapter, or switched off", 0, h.starts)
+        }
+    }
 
-        val slept = Harness(this, initialUsb = UsbAttachState.ATTACHED_UNSUPPORTED, stoppedAtSlept = 1_000, slept = 1_000 + grace)
-        runCurrent()
-        slept.c.onAppShown(slept.usb.value)
-        assertEquals(1, slept.starts)
+    @Test fun afterAStopOnlyOpeningTheAppAnewStartsAgain() = runTest {
+        val h = Harness(this, initialUsb = UsbAttachState.ATTACHED_UNSUPPORTED)
+        h.c.onAppShown(h.usb.value, opened = true)
+        h.logger.value = LoggerState.LOGGING; runCurrent()
+        h.userStopped = true
+        h.logger.value = LoggerState.STOPPED; runCurrent()
+        h.c.onAppShown(h.usb.value)
+        assertEquals("back from another screen", 1, h.starts)
+        h.c.onAppShown(h.usb.value, opened = true)
+        assertEquals(2, h.starts)
+    }
 
-        val startedByAttach = Harness(this, initialUsb = UsbAttachState.ATTACHED_UNSUPPORTED, stoppedAtSlept = 1_000, slept = 2_000)
-        runCurrent()
-        startedByAttach.c.onAttachIntent(startedByAttach.usb.value)
-        assertEquals(1, startedByAttach.starts)
-
-        val attachedLater = Harness(this, stoppedAtSlept = 1_000, slept = 2_000)
-        runCurrent()
-        attachedLater.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
-        assertEquals(1, attachedLater.starts)
+    @Test fun aRefusedStartIsTriedAgainAtTheNextOccasion() = runTest {
+        val h = Harness(this, initialUsb = UsbAttachState.ATTACHED_UNSUPPORTED)
+        h.c.onAppShown(h.usb.value)
+        h.c.onStartRefused()
+        assertEquals(UsbAutoStartStatus.Idle, h.c.status.value)
+        h.c.onAppShown(h.usb.value)
+        assertEquals(2, h.starts)
     }
 
     @Test fun aRunAskedForRemotelyEndsWithTheAdapter() = runTest {
@@ -191,22 +205,19 @@ class UsbAutoStartControllerTest {
         assertNull(h.t.at) // no adapter, but the run is manual: not stopped
     }
 
-    @Test fun noAutoStartAfterUserStopEvenOnReconnectGlitch() = runTest {
+    /** Cranking the engine looks like a short glitch of the adapter. */
+    @Test fun aReconnectEndsAUserStop() = runTest {
         val h = Harness(this)
         h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
         h.logger.value = LoggerState.LOGGING; runCurrent()
         h.userStopped = true
         h.logger.value = LoggerState.STOPPED; runCurrent() // user pressed stop
         h.usb.value = UsbAttachState.NONE; runCurrent()
-        h.t.advance(grace - 1)
-        assertEquals(0, h.stops) // the run already ended
+        h.t.advance(1_000)
         h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
         h.c.onAttachIntent(h.usb.value); runCurrent()
-        assertEquals(1, h.starts) // glitch / re-plug does not restart after a user stop
-        h.userStopped = false // manual start clears the flag
-        h.usb.value = UsbAttachState.NONE; runCurrent()
-        h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
         assertEquals(2, h.starts)
+        assertEquals(0, h.stops)
     }
 
     /** S10: the process often outlives the drive; yesterday's stop must not disable today's auto-start. */
@@ -222,25 +233,6 @@ class UsbAutoStartControllerTest {
         h.c.onAttachIntent(h.usb.value); runCurrent()
         assertEquals(2, h.starts)
         assertFalse("the new drive's run is not a stopped run for the remote gate", h.userStopped)
-        // Stopped again in the new drive: the same connection does not restart it.
-        h.logger.value = LoggerState.LOGGING; runCurrent()
-        h.userStopped = true
-        h.logger.value = LoggerState.STOPPED; runCurrent()
-        h.c.onAttachIntent(h.usb.value); runCurrent()
-        assertEquals(2, h.starts)
-    }
-
-    /** S10: a permission given late does not turn a short glitch into a new drive. */
-    @Test fun latePermissionAfterAGlitchDoesNotRestartAUserStoppedRun() = runTest {
-        val h = Harness(this)
-        h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
-        h.userStopped = true
-        h.usb.value = UsbAttachState.NONE; runCurrent()
-        h.t.advance(5_000)
-        h.usb.value = UsbAttachState.PERMISSION_PENDING; runCurrent()
-        h.t.advance(grace * 2)
-        h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
-        assertEquals(1, h.starts)
     }
 
     /** S10: head unit slept past the grace deadline: the next drive never joins the old run. */
@@ -302,9 +294,10 @@ class UsbAutoStartControllerTest {
         assertEquals(listOf(true), h.persistedValues) // an automatic run: stands by for the ECU
         h.logger.value = LoggerState.LOGGING; runCurrent()
         h.c.onAppShown(h.usb.value)
-        h.logger.value = LoggerState.ERROR; runCurrent()
-        h.c.onAppShown(h.usb.value) // back from another screen
         assertEquals(1, h.starts)
+        h.logger.value = LoggerState.ERROR; runCurrent()
+        h.c.onAppShown(h.usb.value) // ended by an error, not by the user
+        assertEquals(2, h.starts)
     }
 
     @Test fun showingTheAppStartsNothingWhenOffUnpluggedNotPermittedOrAlreadyStarted() = runTest {
@@ -325,29 +318,23 @@ class UsbAutoStartControllerTest {
         assertEquals(0, manual.starts)
     }
 
-    /** Ignition off: the head unit sleeps, and the USB detach may arrive only after waking up, or never. */
+    /** Ignition off: the head unit sleeps, the adapter may keep its power. */
     @Test fun aLongSleepEndsAUserStopAndAShortOneDoesNot() = runTest {
-        for (detachSeen in listOf(true, false)) {
-            val h = Harness(this)
-            h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
+        val h = Harness(this)
+        h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
+        h.c.onAppShown(h.usb.value)
+        h.logger.value = LoggerState.LOGGING; runCurrent()
+        h.userStopped = true
+        h.logger.value = LoggerState.STOPPED; runCurrent()
+        fun wake(ms: Long) {
+            h.slept += ms; h.t.advance(ms)
             h.c.onAppShown(h.usb.value)
-            h.logger.value = LoggerState.LOGGING; runCurrent()
-            h.userStopped = true
-            h.logger.value = LoggerState.STOPPED; runCurrent()
-            fun wake(ms: Long) {
-                h.slept += ms; h.t.advance(ms)
-                if (detachSeen) {
-                    h.usb.value = UsbAttachState.NONE; runCurrent()
-                    h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
-                }
-                h.c.onAppShown(h.usb.value)
-            }
-            wake(grace / 2)
-            assertEquals("$detachSeen", 1, h.starts)
-            wake(grace)
-            assertEquals("$detachSeen", 2, h.starts)
-            assertFalse(h.userStopped)
         }
+        wake(grace / 2)
+        assertEquals(1, h.starts)
+        wake(grace)
+        assertEquals(2, h.starts)
+        assertFalse(h.userStopped)
     }
 
     // --- PR #21 review P1: cold start by the attach intent of an already permitted adapter ---
@@ -413,7 +400,7 @@ class UsbAutoStartControllerTest {
         assertEquals(0, h.starts)
     }
 
-    @Test fun attachIntentDoesNotTouchManualRunOrUserStop() = runTest {
+    @Test fun attachIntentDoesNotTouchAManualRun() = runTest {
         // Manual run active: the attach intent neither restarts nor takes ownership of it.
         val m = Harness(this, initialUsb = UsbAttachState.ATTACHED_UNSUPPORTED, initialLogger = LoggerState.LOGGING)
         runCurrent()
@@ -422,12 +409,6 @@ class UsbAutoStartControllerTest {
         m.usb.value = UsbAttachState.NONE; runCurrent()
         m.t.advance(grace * 2)
         assertEquals(0, m.stops)
-        // After a user stop no attach intent starts a run; a manual start clears that.
-        val u = Harness(this, initialUsb = UsbAttachState.ATTACHED_UNSUPPORTED)
-        u.userStopped = true
-        runCurrent()
-        u.c.onAttachIntent(u.usb.value); runCurrent()
-        assertEquals(0, u.starts)
         // Disabled auto-start also ignores the intent.
         val d = Harness(this, enabled = false, initialUsb = UsbAttachState.ATTACHED_UNSUPPORTED)
         runCurrent()

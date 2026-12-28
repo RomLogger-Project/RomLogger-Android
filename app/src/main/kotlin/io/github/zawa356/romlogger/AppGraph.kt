@@ -238,8 +238,7 @@ class AppGraph(context: Context) {
             appScope,
             // S4-B: never in the field test candidate (vehicle reads start only by hand).
             enabled = ::usbStartsRuns,
-            // Never auto-start after a user stop; the flag is also the remote safety gate's input. A
-            // manual start (MainActivity) or the auto-start of a new drive (S10) clears it.
+            // The flag is also the remote safety gate's input. Every start clears it.
             userStopped = { loggingStoppedByUser },
             clearUserStop = { loggingStoppedByUser = false },
             start = { loggerControl.requestStart() },
@@ -249,7 +248,6 @@ class AppGraph(context: Context) {
             persistedStartedByUsb = runtimePrefs.usbStartedRun,
             persist = { runtimePrefs.usbStartedRun = it },
             sleptMs = ::sleptMs,
-            userStoppedAtSleptMs = userStop.sleptMs,
         ).also { c ->
             usbAttach.scanAttached() // adopt an already attached + permitted adapter first
             c.bind(usbAttach.state, session.snapshot.map { it.loggerState }.stateIn(appScope, SharingStarted.Eagerly, session.snapshot.value.loggerState))

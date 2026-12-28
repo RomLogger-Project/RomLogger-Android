@@ -112,7 +112,7 @@ fun UsbAutoStartSection(ui: RuntimeUi, callbacks: RuntimeCallbacks, showStatus: 
             Text(tr("USB接続で記録を自動開始"), color = MeterColors.Text, modifier = Modifier.weight(1f))
             Switch(checked = ui.usbAutoStart, onCheckedChange = callbacks.onSetUsbAutoStart)
         }
-        Hint(tr("アダプターが外れて{0}秒たつと止まります。停止ボタンで止めた後は、次にエンジンをかけるまで自動では始まりません。", UsbAutoStartController.DEFAULT_DETACH_GRACE_MS / 1000))
+        Hint(tr("アダプターが外れて{0}秒たつと止まります。停止ボタンで止めた後は、アプリを開き直すか、アダプターをつなぎ直すか、次にエンジンをかけると始まります。", UsbAutoStartController.DEFAULT_DETACH_GRACE_MS / 1000))
         if (showStatus) UsbStatusLine(ui)
     }
 }
