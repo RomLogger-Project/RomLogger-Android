@@ -98,6 +98,17 @@ class CapabilitySyncTest {
         assertEquals(CapabilitySyncResult.SENT, sync().runOnce())
     }
 
+    /** After the update to rc.11 the Server offered 12 items only, until the ECU was connected again (2026-12-29). */
+    @Test fun anAppUpdateKeepsWhatTheEcuShowedUntilItIsConnectedAgain() {
+        view = view(ecu = "a", availability = CapabilityAvailability.VERIFIED_READABLE)
+        sync("0.1.0-old").runOnce()
+        view = view()
+        assertEquals(CapabilitySyncResult.UP_TO_DATE, sync("0.1.0-new").runOnce())
+        view = view(ecu = "a")
+        assertEquals(CapabilitySyncResult.SENT, sync("0.1.0-new").runOnce())
+        assertEquals("0.1.0-new", sent().last().str("logger_version"))
+    }
+
     @Test fun offlineIsRetriedWithTheSameSnapshotAcrossARestart() {
         server.faults += FakeAgentServer.Fault.CommitThenDisconnect // stored, but the answer is lost
         val s = sync()
