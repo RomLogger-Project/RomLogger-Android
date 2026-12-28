@@ -3,6 +3,7 @@ package io.github.zawa356.romlogger.core.remote
 import io.github.zawa356.romlogger.core.acquisition.LoggerState
 import io.github.zawa356.romlogger.core.acquisition.MeasurementSession
 import io.github.zawa356.romlogger.core.acquisition.SourceBinding
+import io.github.zawa356.romlogger.core.config.RemoteItems
 import io.github.zawa356.romlogger.core.config.profile.MeasurementProfile
 import io.github.zawa356.romlogger.core.config.profile.ProfileRevisionFactory
 import io.github.zawa356.romlogger.core.model.ChannelKind
@@ -64,6 +65,8 @@ class RemotePlanRuntime(
     private val ownerPermission: () -> Boolean = { false },
     /** S13: going back once after a failed switch (see [SwitchRecovery]); null = never. */
     recovery: SwitchRecovery? = null,
+    /** See [ApplyMeasurementPlanHandler]. */
+    onVerified: (MeasurementProfile) -> Unit = { },
 ) {
     private val flagEnabled = flags.applyMeasurementPlan
 
@@ -84,6 +87,7 @@ class RemotePlanRuntime(
         switchReadiness = switchReadiness,
         recovery = recovery,
         recordFallback = ::recordFallback,
+        onVerified = onVerified,
     )
 
     /** The fallback event, plus a gap record for the time without ECU values (open end when it did not come back). */
@@ -133,6 +137,11 @@ class RemotePlanRuntime(
         val last = journal.lastCommandId?.let { journal.get(it) }?.let {
             LastRemoteCommand(it.commandId, it.action, it.planRevisionId, it.state, it.resultReason, it.updatedAtMs)
         }
-        return RemotePlanSummary(handler.enabled, applied, active != null, last, handler.currentUnverifiedPlan())
+        val unverified = handler.currentUnverifiedPlan()
+        // Display only: a later run that started with the items of the plan.
+        val continued = active == null && unverified == null && applied != null &&
+            session.snapshot.value.loggerState == LoggerState.LOGGING &&
+            switcher.activeRevision()?.profileId == RemoteItems.profileId(applied)
+        return RemotePlanSummary(handler.enabled, applied, active != null || continued, last, unverified)
     }
 }

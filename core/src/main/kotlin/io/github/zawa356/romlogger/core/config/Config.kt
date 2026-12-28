@@ -1,6 +1,7 @@
 package io.github.zawa356.romlogger.core.config
 
 import io.github.zawa356.romlogger.core.config.display.PressureUnit
+import io.github.zawa356.romlogger.core.config.profile.MeasurementProfile
 
 /** Mutable app settings. Token is NOT part of this object (kept in protected storage). */
 data class AppSettings(
@@ -16,6 +17,8 @@ data class AppSettings(
     val minFreeBytesWarning: Long = 200L * 1024 * 1024,
     val activeMeasurementProfileId: String = "standard",
     val activeDisplayPresetId: String = "standard",
+    /** The last remote plan that worked; used by the next runs while its ID is [activeMeasurementProfileId]. See [RemoteItems]. */
+    val remoteProfile: MeasurementProfile? = null,
     /** ECU items of measurement profile "selected" and, of those, the ones display preset "selected" shows. */
     val selectedEcuParameters: List<String> = emptyList(),
     val selectedDisplayParameters: List<String> = emptyList(),
