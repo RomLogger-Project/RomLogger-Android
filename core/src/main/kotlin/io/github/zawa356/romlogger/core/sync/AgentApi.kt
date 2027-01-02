@@ -34,8 +34,10 @@ interface AgentApi {
     fun downloadDefinition(sha256: String, sizeBytes: Long, aborted: () -> Boolean): ApiResult<ByteArray> =
         ApiResult.NotConfigured("definition_delivery_not_supported")
 
-    // Learned values v1: the ranges the owner registered on the Server.
+    // Learned values v1: the ranges the owner registered on the Server, and what was read.
     fun checkLearningRanges(req: WireLearningRangesCheckRequest): ApiResult<WireLearningRangesCheckResponse> =
+        ApiResult.NotConfigured("learning_values_not_supported")
+    fun putLearningReading(readingId: String, req: WireLearningReading): ApiResult<WireStatusResult> =
         ApiResult.NotConfigured("learning_values_not_supported")
 }
 

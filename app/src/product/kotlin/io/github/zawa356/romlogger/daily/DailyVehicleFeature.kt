@@ -258,7 +258,11 @@ class DailyVehicleFeature internal constructor(
     private val learning = LearningPath(_ui, scope, graph.runSequencer, object : LearningHost {
         override fun catalog() = storedCatalog()
         override fun ecuKey(init: SsmInitResponse): String { onEcuIdentified(init.romIdHex()); return ecuKey.orEmpty() }
-        override fun files() = DirectoryDefinitionFiles(graph.vehicles.directory(LEARNING))
+        override fun vehicle() = graph.vehicles.garage.value.active
+        override fun files(vehicleId: String) = DirectoryDefinitionFiles(graph.vehicles.directory(LEARNING, vehicleId))
+        override fun connectionOf(vehicleId: String) = graph.scopeOf(vehicleId)
+        override val apiFactory get() = graph.apiFactory
+        override fun requestSync() = graph.requestSync()
         override fun connection() = graph.connectionScope()
         override fun runId() = graph.session.snapshot.value.runId
         override fun onKLine(catalog: ProductCatalog, synthetic: Boolean, use: (VehicleTransport) -> String?) = faults.onKLine(catalog, synthetic) { t, _ -> use(t) }
@@ -654,6 +658,7 @@ class DailyVehicleFeature internal constructor(
 
     override fun readFaults() = faults.read()
     override fun clearFaults(confirmed: Set<String>) = faults.clear(confirmed)
+    override fun sendLearning(vehicleId: String) = learning.send(vehicleId)
     override fun readLearning() = learning.read()
     override fun saveLearningCsv(id: String, uri: Uri) = learning.saveCsv(id) { ctx.contentResolver.openOutputStream(uri, "wt") }
     override fun setRiskyAllowed(allowed: Boolean) = faults.setRiskyAllowed(allowed)
@@ -754,6 +759,7 @@ class DailyVehicleFeature internal constructor(
         graph.vehicles.prefs(PREFS, id).let { p ->
             p.edit().apply { (p.all.keys - DEVICE_KEYS).forEach(::remove) }.apply()
         }
+        learning.onVehicleRemoved(id)
         for (base in listOf(DEFINITIONS, FAULTS, LEARNING)) graph.vehicles.directory(base, id).deleteRecursively()
     }
 

@@ -5,7 +5,7 @@ import io.github.zawa356.romlogger.core.sync.SyncRunner
 import io.github.zawa356.romlogger.core.util.Clock
 
 /**
- * Sends what was recorded with the vehicles that are not in use now. Telemetry only: status, remote changes
+ * Sends what was recorded with the vehicles that are not in use now. Telemetry and learned values only: status, remote changes
  * and definitions concern the vehicle in use. Runs inside the cycle of the vehicle in use, never beside it.
  */
 class OtherVehiclesSync(
@@ -39,5 +39,15 @@ class OtherVehiclesSync(
 
     companion object {
         const val RECHECK_MS = 60_000L
+    }
+}
+
+/** The telemetry of a vehicle and, without a backlog of it, [then] (true = more to do later). */
+class TelemetryThen(private val telemetry: SyncRunner, private val then: () -> Boolean) : SyncRunner by telemetry {
+    override fun runOnce(): SyncCycleResult {
+        val result = telemetry.runOnce()
+        if (result == SyncCycleResult.PROGRESS && telemetry.lastBatchFull) return result
+        val waiting = runCatching(then).getOrDefault(true)
+        return if (waiting && result != SyncCycleResult.PROGRESS) SyncCycleResult.BACKING_OFF else result
     }
 }

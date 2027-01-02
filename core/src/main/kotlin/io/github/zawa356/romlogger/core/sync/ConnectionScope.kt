@@ -104,6 +104,7 @@ class LiveScopedAgentApi(
     override fun claimDisplay(req: WireDisplayClaimRequest) = call(req.deviceId, req.vehicleId) { it.claimDisplay(req) }
     override fun reportDisplay(req: WireDisplayReportRequest) = call(req.deviceId, req.vehicleId) { it.reportDisplay(req) }
     override fun checkLearningRanges(req: WireLearningRangesCheckRequest) = call(req.deviceId, req.vehicleId) { it.checkLearningRanges(req) }
+    override fun putLearningReading(readingId: String, req: WireLearningReading) = call(req.deviceId, req.vehicleId) { it.putLearningReading(readingId, req) }
     override fun claimRecording(req: WireRecordingClaimRequest) = call(req.deviceId, req.vehicleId) { it.claimRecording(req) }
     override fun reportRecording(req: WireRecordingReportRequest) = call(req.deviceId, req.vehicleId) { it.reportRecording(req) }
 }

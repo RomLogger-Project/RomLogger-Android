@@ -74,6 +74,7 @@ import io.github.zawa356.romlogger.sensors.AndroidImuSource
 import io.github.zawa356.romlogger.service.ServiceLoggerControl
 import io.github.zawa356.romlogger.sync.BackgroundCycle
 import io.github.zawa356.romlogger.sync.OtherVehiclesSync
+import io.github.zawa356.romlogger.sync.TelemetryThen
 import io.github.zawa356.romlogger.sync.RemoteCommandPolicy
 import io.github.zawa356.romlogger.service.RuntimePrefs
 import io.github.zawa356.romlogger.usb.UsbAttachHandler
@@ -141,6 +142,8 @@ class AppGraph(context: Context) {
     fun connectionScope(): ConnectionScope? =
         // S4-B: the field test candidate never talks to a Server (local recording only).
         if (VariantPolicy.SERVER_SYNC_ALLOWED) credentials.current() else null
+
+    fun scopeOf(vehicleId: String): ConnectionScope? = if (VariantPolicy.SERVER_SYNC_ALLOWED) vehicles.scopeOf(vehicleId) else null
 
     /** Held by a registration (which writes to the vehicle in use) and by every change of the vehicles. */
     private val vehicleChange = java.util.concurrent.locks.ReentrantLock()
@@ -316,8 +319,9 @@ class AppGraph(context: Context) {
     /** Records of the other vehicles, each sent with its own registration only. */
     private val otherVehicles by lazy {
         OtherVehiclesSync({ vehicles.garage.value.let { g -> g.active to g.vehicles.map { it.id } } }, SystemClock) { id ->
-            SyncEngine(spool, apiFactory, { if (VariantPolicy.SERVER_SYNC_ALLOWED) vehicles.scopeOf(id) else null }, SystemClock, UuidGenerator,
-                gnssGate = gnssUploadGate)
+            TelemetryThen(SyncEngine(spool, apiFactory, { scopeOf(id) }, SystemClock, UuidGenerator, gnssGate = gnssUploadGate)) {
+                vehicle?.sendLearning(id) ?: false
+            }
         }
     }
 
@@ -681,6 +685,7 @@ class AppGraph(context: Context) {
             definitionSync = { vehicle?.syncServerDefinition() ?: false },
             capabilitySync = { capabilitySync.runOnce() },
             otherVehicles = { otherVehicles.runOnce() },
+            learningUpload = { vehicle?.sendLearning(vehicles.garage.value.active) ?: false },
             onTelemetry = { batches, result ->
                 UploadBacklogLog.line(batches, result, spool.stats(), SystemClock.nowMs())?.let { android.util.Log.i(SYNC_LOG, it) }
             })

@@ -842,6 +842,8 @@
 "学習値としてありえない値だったため、表示しません": "Not shown: impossible as learned values",
 "ノック学習の最小: {0}": "Lowest learned knock: {0}",
 "ノック学習なし": "No learned knock table",
+"Server へ未送信": "Not sent to the Server yet",
+"Server が受け付けませんでした": "The Server did not accept it",
 "ノック学習: {0}": "Learned knock correction: {0}",
 "空燃比学習: {0}": "A/F learning: {0}"
 }

@@ -95,6 +95,9 @@ interface VehicleFeature {
     /** Writes the reading [id] as CSV to [uri], which the owner picked. */
     fun saveLearningCsv(id: String, uri: Uri) {}
 
+    /** Sends unsent learned values of [vehicleId] under its own registration; blocks on the network. True = more to do later. */
+    fun sendLearning(vehicleId: String): Boolean = false
+
     /** An adapter is attached, or its USB permission changed. */
     fun onUsbAttached() {}
 

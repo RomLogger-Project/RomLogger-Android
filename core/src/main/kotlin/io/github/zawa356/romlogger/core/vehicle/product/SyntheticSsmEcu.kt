@@ -46,7 +46,7 @@ object SyntheticProductDefinition {
     fun isBundled(bytes: ByteArray): Boolean = LoggerDefinitionParser.sha256Hex(bytes).let { it == fingerprint() || it == WITHOUT_FAULTS || it == WITHOUT_LEARNING }
 
     /** What an owner would register for [SyntheticSsmEcu]. */
-    val LEARNING_RANGES = LearningRanges(addonId = VehicleAddons.LEGACY_4.id, romId = ROM_ID_HEX, airflow = listOf(5.6, 10.0, 40.0), load = listOf(1.0, 1.5, 2.0, 2.5),
+    val LEARNING_RANGES = LearningRanges(revision = "5e".repeat(32), addonId = VehicleAddons.LEGACY_4.id, romId = ROM_ID_HEX, airflow = listOf(5.6, 10.0, 40.0), load = listOf(1.0, 1.5, 2.0, 2.5),
         rpm = listOf(1200.0, 1800.0, 2400.0, 3000.0, 3600.0, 4200.0, 4800.0))
 
     fun bytes(): ByteArray = cached.copyOf()

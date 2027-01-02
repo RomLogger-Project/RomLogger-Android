@@ -2,7 +2,7 @@
 
 - 依頼: 2027-01-02。ECU の空燃比学習値とノック学習（FLKC）の表を読み、端末で見て CSV に保存する。4代目レガシィ向けのアドオンとして作り、後から車種を増やせる構造にする。Server の車両に登録すると使える。
 - 契約の正本: RomLogger-Server `docs/interfaces/learning_values_v1.md` 1.0。
-- この文書の範囲は A-1（区切り値の受け取り、読み取り、画面、CSV）。結果を Server に送る A-2 は別の PR。
+- A-1: 区切り値の受け取り、読み取り、画面、CSV。A-2: 結果を Server に送る。
 
 ## 動作
 
@@ -12,6 +12,13 @@
 - 表がないときは理由を出す。0 では埋めない。表は1マスでも読めない、または ±40 度を外れると全体を捨てる。
 - ノック学習の番地が計算による推定のときは「番地は未確認」と出す。所有者が Web で照合済みにすると消える。
 - 車両ごとに最新100件を端末に持つ。CSV は RomRaider の「Learning Table Values」と同じ並び。
+
+## 送信（A-2）
+
+- 計測データに未送信の山がないときに、古い順に1回の同期で5件まで送る。記録中も送る。使っていない車両の分も、その車両の登録で送る。
+- 読み取りの開始時の登録（接続先、端末、車両）を結果に持たせ、今の登録と同じときだけ送る。登録のない車両の結果と、再登録の前の結果は端末に残すだけにする。
+- 404 と 422 `UNKNOWN_ADDON`（Server がまだ対応していない）と 401 では、結果を残して止め、再起動か接続先の変更後に再び試す。その他の 422・409・413・426・403 `DEVICE_SCOPE` は再送しない。429・5xx・通信断は 15 秒から 30 分まで間隔を延ばす。
+- Server が必ず拒否する内容は送る前に調べる。画面に「Server へ未送信」「Server が受け付けませんでした」と出す。
 
 ## 安全
 
@@ -30,8 +37,9 @@
 
 ## 確認
 
-- 自動試験（合成データ）: `LearningReaderTest`、`LearningRangesSyncTest`、`LearningPathTest`、`LearningSectionTest`、画面の画像 `Learning*PictureTest`。
-- NOT RUN: 実車、X10、実際の Server。記録開始が遅れる時間は計算で約1.7秒（故障コードと合わせて約3.2秒）、実測はない。
+- 自動試験（合成データ）: `LearningReaderTest`、`LearningRangesSyncTest`、`LearningPathTest`、`LearningSectionTest`、`LearningUploadTest`、`BackgroundCycleTest`、画面の画像 `Learning*PictureTest`。
+- 本物の Server（RomLogger-Server `2910abe` と `ed053e5`、使い捨ての環境、合成データ）との結合 `LiveLearningValuesE2ETest`: PASS（2027-01-02）。登録、受け取り、読み取り、送信、重複、ID の衝突、知らない車種、照合済み、ROM ID の不一致、削除後の送信、別車両。
+- NOT RUN: 実車、X10、本番の Server。記録開始が遅れる時間は計算で約1.7秒（故障コードと合わせて約3.2秒）、実測はない。
 
 ## 残ること
 
