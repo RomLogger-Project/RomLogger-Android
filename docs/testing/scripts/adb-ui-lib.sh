@@ -110,7 +110,7 @@ scroll_find() {
 }
 scroll_top() { # quick flings in one adb call; landing exactly does not matter at the top
   local wh w h; wh=$(screen_box); w=${wh% *}; h=${wh#* }
-  adb shell "for i in 1 2 3 4 5 6 7 8 9 10; do input swipe $((w / 2)) $((h / 4)) $((w / 2)) $((h * 4 / 5)) 100; sleep 0.3; done"
+  adb shell "for i in 1 2 3 4 5 6; do input swipe $((w / 2)) $((h / 4)) $((w / 2)) $((h * 4 / 5)) 100; sleep 0.3; done"
   sleep 1
 }
 
@@ -184,7 +184,12 @@ step_find() { # step_find <mode> <text> [max_steps]: from here down, small steps
   done
   return 1
 }
-slow_find() { scroll_top; step_find "$1" "$2"; } # slow_find <mode> <text>: the same from the top
+# slow_find <mode> <text>: on the screen as it is, else the same from the top.
+slow_find() {
+  local pos
+  if dump_ui && pos=$(find_node "$1" "$2"); then echo "$pos"; return 0; fi
+  scroll_top; step_find "$1" "$2"
+}
 tap_slow() { local pos; pos=$(slow_find "$1" "$2") || return 1; adb shell input tap $pos; sleep 1; }
 
 # set_debug_mode true|false: the switch on the developer page of the open settings (demo input is offered only when ON).

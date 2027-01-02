@@ -24,17 +24,52 @@ on:
 
 permissions:
   contents: read
+  actions: read  # wait-for-build.sh, find-tested-tree.sh
 
 concurrency:
   group: android-${{ github.ref }}
   # A run on main is never cut off by the next merge: release.yml needs its result for that commit.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
-# unit-tests and build start together. The emulator jobs wait only for the APKs of
-# `build`; a failure in any job still fails the run.
+# All jobs start together. The emulator jobs install and boot their emulator while `build` makes the APKs,
+# then wait for that job (wait-for-build.sh); a failure in any job still fails the run.
+# On main, `reuse` looks for a pull request run that passed with exactly the same files. Then the other jobs are
+# skipped and the run is a success, which is what release.yml asks for. To test main every time: delete `reuse`,
+# `tested`, and the `needs: reuse` + `if: ${{ !cancelled() ...` lines of the other jobs.
 jobs:
+  reuse:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tested: ${{ steps.find.outputs.tested }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tested=$(docs/testing/scripts/find-tested-tree.sh 2> found.txt) || tested=false
+          cat found.txt | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "tested=$tested" >> "$GITHUB_OUTPUT"
+
   unit-tests:
+    name: unit-tests (${{ matrix.part }})
+    needs: reuse
+    if: ${{ !cancelled() && needs.reuse.outputs.tested != 'true' }}
     # Synthetic inputs only. No vehicle, home network, secrets or signing keys.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: core  # pure JVM
+            tasks: ":core:test"
+          - part: j2534  # J2534 and OBD, pure JVM
+            tasks: ":j2534:test"
+          - part: app  # Robolectric; src/product is only in the release variant
+            tasks: ":app:testDebugUnitTest :app:testReleaseUnitTest --tests 'io.github.zawa356.romlogger.daily.*'"
+          - part: lint
+            tasks: ":app:lintDebug :app:lintRelease"
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -44,29 +79,21 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
-      - name: Core unit tests (pure JVM)
-        run: ./gradlew :core:test
-      - name: J2534 and OBD unit tests (pure JVM)
-        run: ./gradlew :j2534:test
-      - name: App unit tests (Robolectric)
-        run: ./gradlew :app:testDebugUnitTest
-      - name: Product vehicle path tests (Robolectric, src/product is only in the release variant)
-        run: ./gradlew :app:testReleaseUnitTest --tests 'io.github.zawa356.romlogger.daily.*'
+      - name: Run
+        run: ./gradlew ${{ matrix.tasks }}
       - name: Upload meter pictures (invented values, 1280x800)
-        if: always()
+        if: always() && matrix.part == 'app'
         uses: actions/upload-artifact@v4
         with:
           name: meter-pictures-${{ github.sha }}
           path: app/build/meter-pictures/
           if-no-files-found: warn
           retention-days: 14
-      - name: Lint (debug and release)
-        run: ./gradlew :app:lintDebug :app:lintRelease
       - name: Upload reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: reports-${{ github.sha }}
+          name: reports-${{ matrix.part }}-${{ github.sha }}
           path: |
             core/build/reports/
             app/build/reports/
@@ -74,9 +101,12 @@ jobs:
             core/build/test-results/
             j2534/build/reports/
             j2534/build/test-results/
+          if-no-files-found: ignore
           retention-days: 14
 
   build:
+    needs: reuse
+    if: ${{ !cancelled() && needs.reuse.outputs.tested != 'true' }}
     # Synthetic inputs only. No vehicle, home network, secrets or signing keys.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -228,11 +258,12 @@ jobs:
           retention-days: 14
 
   emulator-smoke:
+    needs: reuse
+    if: ${{ !cancelled() && needs.reuse.outputs.tested != 'true' }}
     # API 33 emulator smoke test of the exact debug APK uploaded by `build`.
     # Synthetic MOCK data only: no vehicle, ECU, server, home network, secrets or signing keys.
     # Missing KVM or an emulator that does not boot in time is reported as NOT RUN
     # (job stays green with a warning); a failed smoke step fails the job.
-    needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -242,17 +273,6 @@ jobs:
       ANDROID_AVD_HOME: ${{ github.workspace }}/.avd
     steps:
       - uses: actions/checkout@v4
-      - name: Download debug APK from build
-        uses: actions/download-artifact@v4
-        with:
-          name: romlogger-debug-apk-${{ github.sha }}
-          path: apk
-      - name: Download baseline APK from build
-        continue-on-error: true
-        uses: actions/download-artifact@v4
-        with:
-          name: romlogger-baseline-apk-${{ github.sha }}
-          path: baseline-apk
       - name: Check KVM
         id: kvm
         run: |
@@ -324,6 +344,24 @@ jobs:
             echo "::warning::emulator did not boot within ${BOOT_TIMEOUT_S}s: smoke NOT RUN"
             echo "- emulator boot: timeout after ${BOOT_S}s -> smoke **NOT RUN**" >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Wait for the APKs of build
+        if: steps.boot.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: docs/testing/scripts/wait-for-build.sh
+      - name: Download debug APK from build
+        if: steps.boot.outputs.ok == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: romlogger-debug-apk-${{ github.sha }}
+          path: apk
+      - name: Download baseline APK from build
+        if: steps.boot.outputs.ok == 'true'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: romlogger-baseline-apk-${{ github.sha }}
+          path: baseline-apk
       - name: ADB smoke (MOCK start -> meter -> rotate -> background -> permissions -> stop)
         if: steps.boot.outputs.ok == 'true'
         run: |
@@ -368,17 +406,18 @@ jobs:
           retention-days: 14
 
   product-emulator-smoke:
+    needs: reuse
+    if: ${{ !cancelled() && needs.reuse.outputs.tested != 'true' }}
     # S6/S7: the release variant (throwaway-signed by `build`) on the API 33 X10-like emulator.
     # Synthetic SSM through the app's debug mode only (no OpenPort attached).
     # Synthetic MOCK data only: no vehicle, ECU, server, home network, secrets or signing keys.
     # Missing KVM or an emulator that does not boot in time is reported as NOT RUN
     # (job stays green with a warning); a failed smoke step fails the job.
     # Each test installs the app from scratch, so each runs on its own emulator at the same time.
-    needs: build
     strategy:
       fail-fast: false
       matrix:
-        test: [smoke, update, capability]
+        test: [smoke, update, display, capability]
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -388,11 +427,6 @@ jobs:
       ANDROID_AVD_HOME: ${{ github.workspace }}/.avd
     steps:
       - uses: actions/checkout@v4
-      - name: Download release update-test APKs from build
-        uses: actions/download-artifact@v4
-        with:
-          name: romlogger-release-testsigned-${{ github.sha }}
-          path: release-apk
       - name: Check KVM
         id: kvm
         run: |
@@ -464,6 +498,17 @@ jobs:
             echo "::warning::emulator did not boot within ${BOOT_TIMEOUT_S}s: smoke NOT RUN"
             echo "- emulator boot: timeout after ${BOOT_S}s -> smoke **NOT RUN**" >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Wait for the APKs of build
+        if: steps.boot.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: docs/testing/scripts/wait-for-build.sh
+      - name: Download release update-test APKs from build
+        if: steps.boot.outputs.ok == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: romlogger-release-testsigned-${{ github.sha }}
+          path: release-apk
       # S7-D: the product UI of the release variant (non-debuggable, final applicationId), and the
       # in-place update with un-ACKed data.
       - name: Release smoke (refusal without a vehicle, no demo input by default, debug mode run, debug mode OFF)
@@ -485,6 +530,14 @@ jobs:
             release-apk/romlogger-release-v2-otherkey-TESTSIGNED.apk \
             release-update-out || rc=$?
           cat release-update-out/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+          exit $rc
+      - name: Display delivery (S12, registered release app, synthetic server)
+        if: matrix.test == 'display' && steps.boot.outputs.ok == 'true'
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          rc=0
+          bash docs/testing/scripts/adb-release-display.sh release-apk/romlogger-release-v1-TESTSIGNED.apk release-display-out || rc=$?
+          cat release-display-out/summary.md >> "$GITHUB_STEP_SUMMARY" || true
           exit $rc
       # S11-A: the ordinary app route against a real, disposable Server on this runner (public repo, pinned
       # commit; throwaway DB, CA and pairing code). No capability snapshot is registered by the test.
@@ -514,10 +567,39 @@ jobs:
           path: |
             release-smoke-out/
             release-update-out/
+            release-display-out/
             capability-e2e-out/
             emulator.log
           if-no-files-found: ignore
           retention-days: 14
+
+  tested:
+    # Remembers the files that passed, for `reuse` on main. Not when an emulator test was NOT RUN.
+    needs: [unit-tests, build, emulator-smoke, product-emulator-smoke]
+    if: >-
+      ${{ !cancelled() && github.event_name == 'pull_request'
+      && needs.unit-tests.result == 'success' && needs.build.result == 'success'
+      && needs.emulator-smoke.result == 'success' && needs.product-emulator-smoke.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - id: tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EMULATOR_JOBS: "5" # emulator-smoke and the four of product-emulator-smoke
+        run: |
+          ran=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" --jq \
+            '[.jobs[] | select(any(.steps[]?; .name == "Wait for the APKs of build" and .conclusion == "success"))] | length')
+          [ "$ran" = "$EMULATOR_JOBS" ] || { echo "::warning::$ran of $EMULATOR_JOBS emulator jobs ran: main will be tested again"; exit 0; }
+          git rev-parse 'HEAD^{tree}' | tee tree.txt
+          echo "tree=$(cat tree.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: steps.tree.outputs.tree != ''
+        with:
+          name: tested-tree-${{ steps.tree.outputs.tree }}
+          path: tree.txt
+          retention-days: 7
 
   # ---------------------------------------------------------------------------------------------
   # S4-B field vehicle test candidate (build type fieldTest, applicationId ...romlogger.fieldtest).
@@ -525,7 +607,7 @@ jobs:
   # OpenPort, ECU, server, home network, secrets or signing keys. The APK is signed with this
   # run's throwaway debug key. Docs: docs/progress/S4B-B2-ci.md.
   # Runs only when this workflow is started by hand (to run it every time again: remove the two
-  # `if: github.event_name == 'workflow_dispatch'` lines). `build` still checks the field gate.
+  # `github.event_name == 'workflow_dispatch'` conditions). `build` still checks the field gate.
   field-apk:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
@@ -665,7 +747,9 @@ jobs:
           retention-days: 14
 
   field-emulator-smoke:
-    if: github.event_name == 'workflow_dispatch'
+    if: >-
+      ${{ !cancelled() && github.event_name == 'workflow_dispatch'
+      && needs.build.result == 'success' && needs.field-apk.result == 'success' }}
     # API 33 emulator: field APK next to the standard debug APK of `build`. Synthetic only.
     # Missing KVM / no boot = NOT RUN (warning); a failed smoke step fails the job.
     needs: [build, field-apk]
