@@ -62,5 +62,8 @@ class SyncCoordinator(
     companion object {
         /** The one instance shared by service and WorkManager inside this process. */
         val shared: SyncCoordinator by lazy { SyncCoordinator() }
+
+        /** The same for the backlog stream, which runs beside [shared]. */
+        val backlog: SyncCoordinator by lazy { SyncCoordinator() }
     }
 }

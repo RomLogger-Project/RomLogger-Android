@@ -62,6 +62,8 @@ import io.github.zawa356.romlogger.core.sync.OkHttpAgentApi
 import io.github.zawa356.romlogger.core.sync.RequestTimingLog
 import io.github.zawa356.romlogger.core.sync.UploadBacklogLog
 import io.github.zawa356.romlogger.core.sync.StatusReporter
+import io.github.zawa356.romlogger.core.sync.BacklogLane
+import io.github.zawa356.romlogger.core.sync.SendOrder
 import io.github.zawa356.romlogger.core.sync.SyncEngine
 import io.github.zawa356.romlogger.core.sync.SyncRunner
 import io.github.zawa356.romlogger.core.util.SystemClock
@@ -313,7 +315,13 @@ class AppGraph(context: Context) {
     private val engine: SyncEngine by lazy {
         SyncEngine(spool, apiFactory, ::connectionScope, SystemClock, UuidGenerator, gnssGate = gnssUploadGate,
             // S13: a remote result is accepted only with its profile registered.
-            requiredProfiles = { remote.profilesAwaitedByResults(it) })
+            requiredProfiles = { remote.profilesAwaitedByResults(it) }, order = SendOrder.NEWEST)
+    }
+
+    /** Unsent records from earlier, in a stream of their own beside [sync] (run it through SyncCoordinator.backlog). */
+    val backlogSync: SyncRunner by lazy {
+        BacklogLane(SyncEngine(spool, apiFactory, ::connectionScope, SystemClock, UuidGenerator, gnssGate = gnssUploadGate,
+            order = SendOrder.BACKLOG), engine.status)
     }
 
     /** Records of the other vehicles, each sent with its own registration only. */

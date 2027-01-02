@@ -26,6 +26,7 @@ import io.github.zawa356.romlogger.core.i18n.tr
 import io.github.zawa356.romlogger.core.vehicle.daily.RunStartTrigger
 import io.github.zawa356.romlogger.vehicle.VehicleStartRefused
 import io.github.zawa356.romlogger.sync.SyncCoordinator
+import io.github.zawa356.romlogger.core.sync.BacklogLane
 import io.github.zawa356.romlogger.core.sync.SyncPacing
 import io.github.zawa356.romlogger.sync.SyncScheduler
 import io.github.zawa356.romlogger.usb.UsbAttachState
@@ -255,6 +256,7 @@ class MeasurementService : Service() {
     private fun startSyncLoop() {
         syncJob?.cancel()
         syncJob = scope.launch {
+            launch { backlogLoop() }
             while (isActive) {
                 if (waiting && !keepWaiting()) {
                     scope.launch(Dispatchers.Main) { if (waiting) leaveForegroundAndStop() }
@@ -276,6 +278,23 @@ class MeasurementService : Service() {
                 if (waiting && pause == SyncPacing.INTERVAL_MS && !graph.recordingReceiver.working) pause = WAITING_INTERVAL_MS
                 delay(pause)
             }
+        }
+    }
+
+    /** What piled up earlier goes out beside the new records, never before them. */
+    private suspend fun backlogLoop() {
+        while (true) {
+            val startedNanos = System.nanoTime()
+            var pause = BacklogLane.IDLE_MS
+            try {
+                val result = SyncCoordinator.backlog.runCycleIfIdle { graph.backlogSync }
+                pause = BacklogLane.pauseMs(result, graph.backlogSync.lastBatchFull, (System.nanoTime() - startedNanos) / 1_000_000)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "backlog cycle failed: ${e.javaClass.simpleName}")
+            }
+            delay(pause)
         }
     }
 

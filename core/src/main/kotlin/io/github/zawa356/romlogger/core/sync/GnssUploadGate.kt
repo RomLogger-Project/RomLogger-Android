@@ -4,8 +4,9 @@ import io.github.zawa356.romlogger.core.spool.Spool
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.locks.ReentrantLock
-import kotlin.concurrent.withLock
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 
 /**
  * S3-D(1) device-local "send GNSS to the Server" switch (default ON, never changed by the Server).
@@ -38,7 +39,8 @@ class GnssUploadGate(
     }
 
     private val spool: Spool by lazy(spoolProvider)
-    private val lock = ReentrantLock(true)
+    /** Sends share it (new records and the backlog go out side by side); a change of the switch waits for all of them. */
+    private val lock = ReentrantReadWriteLock(true)
     private val _enabled = MutableStateFlow(initial)
     /** Value the user chose last (shown in the UI, used by the send check). */
     val enabled: StateFlow<Boolean> = _enabled
@@ -57,7 +59,7 @@ class GnssUploadGate(
 
     /** Blocking. Applies [enabled] even if persisting fails (fail closed for OFF). */
     fun commit(enabled: Boolean): CommitResult = try {
-        lock.withLock {
+        lock.write {
             val persisted = try { persist(enabled) } catch (e: Exception) { false }
             _failed.value = true
             CommitResult(persisted, spool.setGnssUploadEnabled(enabled)).also { _failed.value = !persisted }
@@ -69,7 +71,7 @@ class GnssUploadGate(
     /** GNSS observations may be sent now (requested and applied ON). */
     fun allowsGnss(): Boolean = _enabled.value && spool.isGnssUploadEnabled()
 
-    fun <T> withSendPermit(block: (gnssAllowed: Boolean) -> T): T = lock.withLock { block(allowsGnss()) }
+    fun <T> withSendPermit(block: (gnssAllowed: Boolean) -> T): T = lock.read { block(allowsGnss()) }
 
     /**
      * Issue #31(2): an OFF was tapped but its [commit] has not reached the spool yet, so pending
@@ -78,8 +80,8 @@ class GnssUploadGate(
      * commit makes (idempotent; persisting stays with [commit]); does nothing once ON is requested.
      * Returns true when the spool changed (the sender then rebuilds its batch).
      */
-    fun applyRequestedOff(): Boolean = lock.withLock {
-        if (_enabled.value || !spool.isGnssUploadEnabled()) return@withLock false
+    fun applyRequestedOff(): Boolean = lock.write {
+        if (_enabled.value || !spool.isGnssUploadEnabled()) return@write false
         try { spool.setGnssUploadEnabled(false); true } catch (e: Exception) { false }
     }
 

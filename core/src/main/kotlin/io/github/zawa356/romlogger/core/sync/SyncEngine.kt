@@ -17,6 +17,16 @@ import kotlinx.serialization.json.contentOrNull
 import java.security.MessageDigest
 import kotlin.random.Random
 
+/** Which unsent records a [SyncEngine] sends. */
+enum class SendOrder {
+    /** Newest and oldest in turn: the only sender of its records. */
+    BOTH_ENDS,
+    /** Always the newest: keeps the Server current while [BACKLOG] runs beside it. */
+    NEWEST,
+    /** Only what has waited for a while, oldest first. Runs beside [NEWEST], which may take the last of them too: the Server ignores repeats. */
+    BACKLOG,
+}
+
 data class SyncConfig(
     /** wire v1 §7 initial value; the server accepts at most 128. */
     val maxRecords: Int = 128,
@@ -32,6 +42,8 @@ data class SyncConfig(
     val unknownProfileRetries: Int = 3,
     /** Once the newest records fit a batch, they are taken first again after this time; until then the oldest are. */
     val newestIntervalMs: Long = SyncPacing.INTERVAL_MS,
+    /** [SendOrder.BACKLOG] leaves younger records to [SendOrder.NEWEST]. */
+    val backlogAgeMs: Long = 30_000,
 )
 
 /**
@@ -58,6 +70,7 @@ class SyncEngine(
     private val gnssGate: GnssUploadGate = GnssUploadGate(true, spool),
     /** S13: profiles to register without waiting for observations (named by unsent results); input = registration key. */
     private val requiredProfiles: (String) -> List<String> = { emptyList() },
+    private val order: SendOrder = SendOrder.BOTH_ENDS,
 ) : SyncRunner {
 
     /** Test/compat constructor: a fixed [api] and an unbound token. App wiring uses the primary one. */
@@ -245,13 +258,19 @@ class SyncEngine(
 
     private fun sendOneBatch(ctx: Ctx): Step {
         val fromBisect = bisectQueue.isNotEmpty()
-        // A handful of new records every other time would halve what is sent of a backlog.
-        val newest = !fromBisect && preferNewest && newestCaughtUpAtMs?.let { clock.nowMs() - it in 0 until config.newestIntervalMs } != true
+        val newest = !fromBisect && when (order) {
+            SendOrder.NEWEST -> true
+            SendOrder.BACKLOG -> false
+            // A handful of new records every other time would halve what is sent of a backlog.
+            SendOrder.BOTH_ENDS -> preferNewest && newestCaughtUpAtMs?.let { clock.nowMs() - it in 0 until config.newestIntervalMs } != true
+        }
         val candidates: List<StoredRecord> = if (fromBisect) {
             bisectQueue.removeFirst()
         } else {
             preferNewest = !newest
-            spool.nextBatchCandidates(batchLimit, newest, ctx.deviceId, ctx.vehicleId, ctx.registrationKey).also {
+            spool.nextBatchCandidates(batchLimit, newest, ctx.deviceId, ctx.vehicleId, ctx.registrationKey).let { found ->
+                if (order != SendOrder.BACKLOG) found else (clock.nowMs() - config.backlogAgeMs).let { until -> found.filter { it.capturedAtMs <= until } }
+            }.also {
                 val full = it.size >= batchLimit
                 if (newest) newestCaughtUpAtMs = if (full) null else clock.nowMs() else olderRunWaiting = if (full) it.first().runId else null
             }
