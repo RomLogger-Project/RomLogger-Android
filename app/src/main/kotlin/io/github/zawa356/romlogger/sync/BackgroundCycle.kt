@@ -54,6 +54,8 @@ class BackgroundCycle(
     private val recordingScheduler: RemotePollScheduler = RemotePollScheduler(slowMs = RECORDING_POLL_MS),
     /** Telemetry of the vehicles not in use: a batch per cycle, only while the one in use has no backlog. */
     private val otherVehicles: () -> SyncCycleResult = { SyncCycleResult.NOTHING_TO_DO },
+    /** Learned values of the vehicle in use, after its telemetry. True = more to do later. */
+    private val learningUpload: () -> Boolean = { false },
     /** Told after the telemetry part of every cycle: how many batches were tried and how it ended. */
     private val onTelemetry: (Int, SyncCycleResult) -> Unit = { _, _ -> },
 ) : SyncRunner {
@@ -93,8 +95,9 @@ class BackgroundCycle(
         // Before the capability snapshot, which then already names the new definition.
         val definitionRetry = runCatching(definitionSync).getOrDefault(false)
         val capability = runCatching(capabilitySync).getOrDefault(CapabilitySyncResult.NOTHING)
-        val retry = capability == CapabilitySyncResult.RETRY_LATER || definitionRetry || resultsPending()
         val backlog = result == SyncCycleResult.PROGRESS && telemetry.lastBatchFull
+        val learningRetry = !backlog && runCatching(learningUpload).getOrDefault(true)
+        val retry = capability == CapabilitySyncResult.RETRY_LATER || definitionRetry || learningRetry || resultsPending()
         val others = if (backlog) SyncCycleResult.NOTHING_TO_DO else runCatching(otherVehicles).getOrDefault(SyncCycleResult.BACKING_OFF)
         return when {
             result == SyncCycleResult.PROGRESS || others == SyncCycleResult.PROGRESS -> SyncCycleResult.PROGRESS

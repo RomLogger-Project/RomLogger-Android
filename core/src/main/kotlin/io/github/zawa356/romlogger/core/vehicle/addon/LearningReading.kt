@@ -1,5 +1,6 @@
 package io.github.zawa356.romlogger.core.vehicle.addon
 
+import io.github.zawa356.romlogger.core.sync.ConnectionScope
 import io.github.zawa356.romlogger.core.vehicle.product.DefinitionFiles
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -63,6 +64,10 @@ data class LearningValues(
     val empty: Boolean get() = airFuel == null && knock == null
 }
 
+/** How the Server answered; a reading without an answer is sent again. */
+@Serializable
+enum class LearningSent { @SerialName("sent") SENT, @SerialName("refused") REFUSED }
+
 /** [id] names the reading for the Server. [ecu]: salted hash, never the ECU's identity itself. */
 @Serializable
 data class LearningReading(
@@ -74,7 +79,12 @@ data class LearningReading(
     @SerialName("run_id") val runId: String?,
     val ecu: String,
     val values: LearningValues,
+    /** [ConnectionScope.registrationKey] at the time of the reading; null = the vehicle was not registered: never sent. */
+    val registration: String? = null,
+    val sent: LearningSent? = null,
 ) {
+    val pending: Boolean get() = registration != null && sent == null
+
     /** The table may come from a wrong address: say so wherever it is shown. */
     fun addressUnconfirmed(ranges: LearningRanges?): Boolean = values.knock?.addressSource == AddressSource.ESTIMATED &&
         !(ranges != null && ranges.addressConfirmed && ranges.revision != null && ranges.revision == values.rangesRevision)
@@ -90,6 +100,7 @@ data class LearningReading(
 /** Readings of one vehicle on this device, newest last. A file that cannot be read is kept under another name. */
 class LearningHistory(private val files: DefinitionFiles) {
     private var readings: List<LearningReading>? = null
+    private var closed = false
 
     @Synchronized
     fun all(): List<LearningReading> = readings ?: load().also { readings = it }
@@ -104,11 +115,22 @@ class LearningHistory(private val files: DefinitionFiles) {
 
     /** False when it could not be stored; the history is then unchanged. */
     @Synchronized
-    fun add(reading: LearningReading): Boolean = try {
-        val kept = (all() + reading).takeLast(MAX_READINGS)
-        files.writeAtomically(FILE, JSON.encodeToString(kept).toByteArray())
-        readings = kept
-        true
+    fun add(reading: LearningReading): Boolean = store((all() + reading).takeLast(MAX_READINGS))
+
+    /** True also when the reading is no longer there. */
+    @Synchronized
+    fun mark(id: String, sent: LearningSent): Boolean = store(all().map { if (it.id == id) it.copy(sent = sent) else it })
+
+    /** The vehicle was removed: a late end of something still running writes nothing anymore. */
+    @Synchronized
+    fun close() { closed = true }
+
+    private fun store(kept: List<LearningReading>): Boolean = try {
+        if (closed) false else {
+            files.writeAtomically(FILE, JSON.encodeToString(kept).toByteArray())
+            readings = kept
+            true
+        }
     } catch (_: Exception) {
         false
     }

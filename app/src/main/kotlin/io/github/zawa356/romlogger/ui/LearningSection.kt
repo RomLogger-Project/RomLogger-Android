@@ -35,6 +35,7 @@ import io.github.zawa356.romlogger.core.i18n.tr
 import io.github.zawa356.romlogger.core.vehicle.addon.LearningMissing
 import io.github.zawa356.romlogger.core.vehicle.addon.LearningRangesState
 import io.github.zawa356.romlogger.core.vehicle.addon.LearningReading
+import io.github.zawa356.romlogger.core.vehicle.addon.LearningSent
 import io.github.zawa356.romlogger.core.vehicle.addon.RangeText
 import io.github.zawa356.romlogger.vehicle.VehicleUi
 import io.github.zawa356.romlogger.vehicle.learningMissingText
@@ -75,6 +76,10 @@ fun LearningSection(ui: VehicleUi, logging: Boolean, callbacks: VehicleCallbacks
 @Composable
 private fun Reading(r: LearningReading, changed: Set<Pair<Int, Int>>, unconfirmed: Boolean) {
     Text(tr("読み取り: {0}", time(r.atMs)) + if (r.synthetic) tr("（合成）") else "", color = MeterColors.GaugeText, fontSize = 15.sp)
+    when {
+        r.pending -> Text(tr("Server へ未送信"), color = MeterColors.GaugeText, fontSize = 15.sp)
+        r.sent == LearningSent.REFUSED -> Text(tr("Server が受け付けませんでした"), color = MeterColors.Caution)
+    }
 
     SectionTitle(tr("ノック学習（FLKC、度）"))
     val t = r.values.knock

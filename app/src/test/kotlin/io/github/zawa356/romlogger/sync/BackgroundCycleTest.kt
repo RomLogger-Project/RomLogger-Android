@@ -74,6 +74,26 @@ class BackgroundCycleTest {
         assertEquals(3, asked)
     }
 
+    @Test fun learnedValuesComeAfterTheTelemetryAndTheWorkerTriesThemAgain() {
+        var own = SyncCycleResult.PROGRESS; var full = true; var asked = 0; var waiting = true
+        val tel = object : SyncRunner {
+            override val status: StateFlow<SyncStatus> = MutableStateFlow(SyncStatus(SyncPhase.IDLE))
+            override val lastBatchFull get() = full
+            override fun runOnce() = own
+        }
+        val inUse = BackgroundCycle(tel, clock, statusReport = {}, remoteReconcile = {}, remotePoll = {}, learningUpload = { asked++; waiting })
+        for (c in listOf(inUse, TelemetryThen(tel) { asked++; waiting })) {
+            asked = 0; waiting = true; own = SyncCycleResult.PROGRESS; full = true
+            assertEquals(SyncCycleResult.PROGRESS, c.runOnce())
+            assertEquals("a backlog goes first", 0, asked)
+            own = SyncCycleResult.NOTHING_TO_DO; full = false
+            assertEquals(SyncCycleResult.BACKING_OFF, c.runOnce())
+            waiting = false
+            assertEquals(SyncCycleResult.NOTHING_TO_DO, c.runOnce())
+            assertEquals(2, asked)
+        }
+    }
+
     @Test fun aBacklogIsReportedAndDoesNotPollTheServerMoreOften() {
         var poll = 0; var display = 0
         val tel = object : SyncRunner {

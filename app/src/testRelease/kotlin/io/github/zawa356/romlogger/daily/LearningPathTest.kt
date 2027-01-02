@@ -17,6 +17,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import io.github.zawa356.romlogger.core.definitions.LoggerDefinitionParser
+import io.github.zawa356.romlogger.core.sync.AgentApi
+import io.github.zawa356.romlogger.core.sync.AgentApiFactory
+import io.github.zawa356.romlogger.core.sync.ApiResult
+import io.github.zawa356.romlogger.core.sync.ConnectionScope
+import io.github.zawa356.romlogger.core.sync.LiveScopedAgentApi
+import io.github.zawa356.romlogger.core.sync.WireLearningReading
+import io.github.zawa356.romlogger.core.sync.WireStatusResult
 import io.github.zawa356.romlogger.core.util.SystemClock
 import io.github.zawa356.romlogger.core.vehicle.VehicleTransport
 import io.github.zawa356.romlogger.core.vehicle.addon.LearningHistory
@@ -129,6 +136,36 @@ class LearningPathTest {
         assertFalse(graph.vehicles.directory("learning", b).exists())
     }
 
+    /** Two registered vehicles; the first one's reading is sent while the second one is in use. */
+    @Test fun aReadingIsSentAsTheVehicleItWasMadeWith() {
+        val seen = CopyOnWriteArrayList<Triple<String, String, String>>()
+        fun scope(v: String) = ConnectionScope("https://s.example", "token-$v", "device-$v", "vehicle-$v", "https://s.example")
+        var active = "1"
+        val files = HashMap<String, InMemoryDefinitionFiles>()
+        val catalog = DefinitionProductCatalog.build(LoggerDefinitionParser().parse(SyntheticProductDefinition.bytes().inputStream()), "synthetic.xml", 0, synthetic = true)
+        val path = LearningPath(MutableStateFlow(VehicleUi(mode = VehicleSourceMode.SYNTHETIC_SSM)), CoroutineScope(Dispatchers.Unconfined), RunSequencer(), object : LearningHost {
+            override fun catalog() = catalog
+            override fun ecuKey(init: SsmInitResponse) = "e"
+            override fun vehicle() = active
+            override fun files(vehicleId: String) = files.getOrPut(vehicleId) { InMemoryDefinitionFiles() }
+            override fun connectionOf(vehicleId: String) = if (vehicleId == "3") null else scope(vehicleId)
+            override val apiFactory = AgentApiFactory { sc ->
+                object : AgentApi by LiveScopedAgentApi({ null }, { error("unused") }) {
+                    override fun putLearningReading(readingId: String, req: WireLearningReading) =
+                        ApiResult.Ok(201, WireStatusResult("recorded")).also { seen += Triple(sc.token, req.deviceId, req.vehicleId) }
+                }
+            }
+            override fun requestSync() {}
+            override fun connection() = connectionOf(active)
+            override fun runId(): String? = null
+            override fun onKLine(catalog: ProductCatalog, synthetic: Boolean, use: (VehicleTransport) -> String?) = DailyCatalogBridge.syntheticFaultTransport(SystemClock).use(use)
+        })
+        for (v in listOf("1", "2", "3")) { active = v; path.onVehicleChanged(); path.read() }
+        for (v in listOf("1", "2", "3", "1")) assertFalse(path.send(v))
+        assertEquals(listOf("1", "2").map { Triple("token-$it", "device-$it", "vehicle-$it") }, seen)
+        assertEquals("kept, but never sent: it had no registration", false, LearningHistory(files["3"]!!).all().single().pending)
+    }
+
     /** A definition of another ECU, as if it were a real one. */
     private fun catalogFor(romId: String): DefinitionProductCatalog {
         fun item(id: String, at: String, expr: String) = """<ecuparam id="$id" name="$id"><ecu id="$romId"><address length="4">0x$at</address></ecu>
@@ -147,7 +184,11 @@ class LearningPathTest {
         val path = LearningPath(ui, CoroutineScope(Dispatchers.Unconfined), RunSequencer(), object : LearningHost {
             override fun catalog() = catalog
             override fun ecuKey(init: SsmInitResponse) = "e"
-            override fun files() = files
+            override fun vehicle() = "1"
+            override fun files(vehicleId: String) = files
+            override fun connectionOf(vehicleId: String) = null
+            override val apiFactory = AgentApiFactory { error("not registered") }
+            override fun requestSync() {}
             override fun connection() = null
             override fun runId(): String? = null
             override fun onKLine(catalog: ProductCatalog, synthetic: Boolean, use: (VehicleTransport) -> String?): String? {

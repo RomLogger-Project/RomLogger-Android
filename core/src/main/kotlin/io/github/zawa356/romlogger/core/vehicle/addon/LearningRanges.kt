@@ -12,7 +12,6 @@ import kotlinx.serialization.json.Json
  */
 @Serializable
 data class LearningRanges(
-    /** Null only for the synthetic ECU. */
     val revision: String? = null,
     /** [VehicleAddon.id]. */
     @SerialName("addon_id") val addonId: String? = null,
