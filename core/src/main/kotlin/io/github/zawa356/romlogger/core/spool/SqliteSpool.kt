@@ -42,6 +42,45 @@ class SqliteSpool(
     /** An OFF was applied but its withhold UPDATE has not succeeded yet. */
     private var gnssWithholdPending = false
 
+    /**
+     * PENDING records and their bytes by run, kept up to date by every write; null = to be counted again.
+     * Counting them for every batch and every look of the screen read the whole backlog each time: with
+     * 200,000 unsent records a batch took about 15 s (X10, 2027-01-02).
+     */
+    private var pendingByRun: HashMap<String, PendingCount>? = null
+
+    private data class PendingCount(val records: Long, val bytes: Long)
+
+    private fun pending(): HashMap<String, PendingCount> = pendingByRun ?: driver.query(
+        "SELECT run_id, COUNT(*) AS n, SUM(approx_bytes) AS b FROM records WHERE state = 'PENDING' GROUP BY run_id", mapper = ::runCount,
+    ).toMap(HashMap()).also { pendingByRun = it }
+
+    private fun runCount(r: SqlRow) = r.string("run_id") to PendingCount(r.long("n"), r.long("b"))
+
+    private fun addPending(changes: List<Pair<String, PendingCount>>, sign: Int) {
+        val all = pendingByRun ?: return // counted when asked for
+        for ((run, c) in changes) {
+            val old = all[run] ?: PendingCount(0, 0)
+            val new = PendingCount(old.records + sign * c.records, old.bytes + sign * c.bytes)
+            if (new.records == 0L) all.remove(run) else all[run] = new
+        }
+    }
+
+    /** Takes [recordIds] out of PENDING: [set] names the new state, [args] are its values. */
+    private fun leavePending(recordIds: Collection<String>, set: String, args: List<Any?>) {
+        val left = ArrayList<Pair<String, PendingCount>>()
+        driver.transaction {
+            recordIds.distinct().chunked(IN_CHUNK).forEach { chunk ->
+                left += driver.query(
+                    "SELECT run_id, COUNT(*) AS n, SUM(approx_bytes) AS b FROM records WHERE ${pendingAmong(chunk.size)} GROUP BY run_id",
+                    chunk, ::runCount,
+                )
+                driver.update("UPDATE records SET $set WHERE ${pendingAmong(chunk.size)}", args + chunk)
+            }
+        }
+        addPending(left, -1)
+    }
+
     init {
         synchronized(this) { migrate() }
     }
@@ -141,6 +180,7 @@ class SqliteSpool(
     override fun append(records: List<StoredRecord>) {
         if (records.isEmpty()) return
         write("append") {
+            val added = ArrayList<Pair<String, PendingCount>>()
             driver.transaction {
                 for (rec in records) {
                     val valuesJson = if (rec.values.isEmpty()) null else encodeValues(rec.values)
@@ -158,8 +198,10 @@ class SqliteSpool(
                             rec.dataJson, rec.eligibility.name, state.name, bytes.toLong(),
                         ),
                     )
+                    if (state == SyncState.PENDING) added += rec.runId to PendingCount(1, bytes.toLong())
                 }
             }
+            addPending(added, +1)
         }
     }
 
@@ -200,7 +242,7 @@ class SqliteSpool(
 
     private fun withholdPendingGnss(): Int = driver.update(
         "UPDATE records SET state = 'LOCAL_ONLY' WHERE state = 'PENDING' AND kind = 'OBSERVATION' AND channel = 'GNSS'",
-    )
+    ).also { pendingByRun = null }
 
     @Synchronized
     override fun isGnssUploadEnabled(): Boolean = gnssUploadEnabled
@@ -210,7 +252,7 @@ class SqliteSpool(
         val out = HashSet<String>()
         recordIds.distinct().chunked(IN_CHUNK).forEach { chunk ->
             out += driver.query(
-                "SELECT record_id FROM records WHERE state = 'PENDING' AND record_id IN (${marks(chunk.size)})", chunk,
+                "SELECT record_id FROM records WHERE ${pendingAmong(chunk.size)}", chunk,
             ) { it.string("record_id") }
         }
         return out
@@ -218,27 +260,12 @@ class SqliteSpool(
 
     @Synchronized
     override fun markAcked(recordIds: Collection<String>, ackedAtMs: Long) = write("markAcked") {
-        driver.transaction {
-            recordIds.distinct().chunked(IN_CHUNK).forEach { chunk ->
-                driver.update(
-                    "UPDATE records SET state = 'ACKED', acked_at_ms = ? WHERE state = 'PENDING' AND record_id IN (${marks(chunk.size)})",
-                    listOf<Any?>(ackedAtMs) + chunk,
-                )
-            }
-        }
+        leavePending(recordIds, "state = 'ACKED', acked_at_ms = ?", listOf(ackedAtMs))
     }
 
     @Synchronized
     override fun quarantine(recordIds: Collection<String>, reason: String, atMs: Long) = write("quarantine") {
-        driver.transaction {
-            recordIds.distinct().chunked(IN_CHUNK).forEach { chunk ->
-                driver.update(
-                    "UPDATE records SET state = 'QUARANTINED', quarantine_reason = ?, quarantined_at_ms = ? " +
-                        "WHERE state = 'PENDING' AND record_id IN (${marks(chunk.size)})",
-                    listOf<Any?>(reason, atMs) + chunk,
-                )
-            }
-        }
+        leavePending(recordIds, "state = 'QUARANTINED', quarantine_reason = ?, quarantined_at_ms = ?", listOf(reason, atMs))
     }
 
     @Synchronized
@@ -274,19 +301,22 @@ class SqliteSpool(
 
     @Synchronized
     override fun stats(): SpoolStats {
-        val quarantined = count(SyncState.QUARANTINED)
-        return driver.query(
-            "SELECT COUNT(*) AS n, COALESCE(SUM(approx_bytes),0) AS b, MIN(captured_at_ms) AS m FROM records WHERE state = 'PENDING'",
-        ) { SpoolStats(it.long("n"), it.long("b"), quarantined, it.longOrNull("m")) }.first()
+        val runs = pending().values
+        val oldest = driver.query(
+            "SELECT captured_at_ms FROM records WHERE state = 'PENDING' ORDER BY captured_at_ms LIMIT 1",
+        ) { it.long("captured_at_ms") }.firstOrNull()
+        return SpoolStats(runs.sumOf { it.records }, runs.sumOf { it.bytes }, count(SyncState.QUARANTINED), oldest)
     }
 
     @Synchronized
-    override fun pendingByAssignment(): Map<Pair<String, String>, Long> =
-        driver.query(
-            "SELECT u.device_id AS d, u.vehicle_id AS v, COUNT(*) AS n FROM records r JOIN runs u ON u.run_id = r.run_id " +
-                "WHERE r.state = 'PENDING' AND r.eligibility = 'SENDABLE' AND u.device_id IS NOT NULL AND u.vehicle_id IS NOT NULL " +
-                "GROUP BY u.device_id, u.vehicle_id",
-        ) { (it.string("d") to it.string("v")) to it.long("n") }.toMap()
+    override fun pendingByAssignment(): Map<Pair<String, String>, Long> {
+        val out = HashMap<Pair<String, String>, Long>()
+        for ((runId, c) in pending()) {
+            val run = run(runId) ?: continue
+            out.merge((run.deviceId ?: continue) to (run.vehicleId ?: continue), c.records, Long::plus)
+        }
+        return out
+    }
 
     @Synchronized
     override fun count(state: SyncState): Long =
@@ -448,6 +478,9 @@ class SqliteSpool(
         val JSON = Json { encodeDefaults = true }
         private val VALUES_SER = ListSerializer(ValueJson.serializer())
         private val PARAMS_SER = ListSerializer(ParamJson.serializer())
+
+        /** "+state": found by record ID, not by the state index, which would visit the whole backlog for each batch. */
+        fun pendingAmong(n: Int) = "+state = 'PENDING' AND record_id IN (${marks(n)})"
 
         fun marks(n: Int) = List(n) { "?" }.joinToString(",")
 

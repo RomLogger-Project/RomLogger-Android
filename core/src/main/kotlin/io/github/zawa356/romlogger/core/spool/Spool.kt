@@ -77,7 +77,7 @@ interface Spool {
      */
     fun unregisteredProfileRevisionsWithPending(deviceId: String, vehicleId: String, registrationScope: String): List<ProfileRevision>
 
-    /** Read every few seconds while recording: its cost must not grow with the records already sent. */
+    /** Read every few seconds while recording: its cost must not grow with the records stored, sent or not. */
     fun stats(): SpoolStats
 
     /** Records still to be sent, by the (device, vehicle) they were recorded under. */

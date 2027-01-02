@@ -35,6 +35,24 @@ class SyncPacingTest {
         assertFalse(e.lastBatchFull)
     }
 
+    /** An earlier drive out of coverage waits while the next one is recorded: a few new records are no reason to pause. */
+    @Test fun theBacklogOfAnEarlierRunIsSentWithoutPausesDuringARecording() {
+        val old = f.newRun(startAt = f.clock.now - 3_600_000)
+        f.addEcu(old, 12_800)
+        val live = f.newRun()
+        val e = f.engine()
+        var t = 0L
+        while (t < 120_000) {
+            val r = e.runOnce()
+            val step = 600 + SyncPacing.pauseMs(r, e.lastBatchFull, 600) // one request of 0.6 s per cycle
+            t += step
+            f.clock.advance(step)
+            f.addEcu(live, (30 * step / 1_000).toInt())
+        }
+        val left = f.spool.stats().pendingRecords
+        assertTrue(left < 128, "left $left") // 100 batches of backlog, 28 of new records, in 200 requests
+    }
+
     /** rc.1 on the X10: about 41 records/s were stored but only one batch was sent per cycle + 2 s. */
     @Test fun slowServerKeepsUpWithTheRecordingRate() {
         for (cycleMs in listOf(2_000L, 3_000L)) {
