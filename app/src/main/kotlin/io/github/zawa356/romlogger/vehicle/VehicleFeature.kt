@@ -4,6 +4,7 @@ import android.net.Uri
 import io.github.zawa356.romlogger.core.acquisition.SourceBinding
 import io.github.zawa356.romlogger.core.definitions.ParameterCatalog
 import io.github.zawa356.romlogger.core.i18n.tr
+import io.github.zawa356.romlogger.core.vehicle.addon.LearningMissing
 import io.github.zawa356.romlogger.core.vehicle.addon.LearningRangesState
 import io.github.zawa356.romlogger.core.vehicle.addon.LearningReading
 import io.github.zawa356.romlogger.core.vehicle.faults.FaultEvent
@@ -278,6 +279,14 @@ data class FaultUi(
     val message: String? = null,
     val riskyAllowed: Boolean = false,
 )
+
+/** Why a part of a reading is not there. */
+fun learningMissingText(reason: LearningMissing): String = when (reason) {
+    LearningMissing.ROM_MISMATCH -> tr("登録された ROM ID が、つないだ ECU と違います。Web の登録を確かめてください")
+    LearningMissing.NOT_IN_DEFINITION -> tr("この定義XMLには、この ECU の番地がありません")
+    LearningMissing.NO_ANSWER -> tr("ECU から応答がありませんでした")
+    LearningMissing.IMPLAUSIBLE -> tr("学習値としてありえない値だったため、表示しません")
+}
 
 /** Learned values of the ECU, only for a vehicle with an add-on for them. */
 data class LearningUi(

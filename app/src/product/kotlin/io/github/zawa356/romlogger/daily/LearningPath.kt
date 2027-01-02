@@ -8,6 +8,7 @@ import io.github.zawa356.romlogger.core.vehicle.SsmReader
 import io.github.zawa356.romlogger.core.vehicle.VehicleTransport
 import io.github.zawa356.romlogger.core.vehicle.addon.LearningCsv
 import io.github.zawa356.romlogger.core.vehicle.addon.LearningHistory
+import io.github.zawa356.romlogger.core.vehicle.addon.LearningMissing
 import io.github.zawa356.romlogger.core.vehicle.addon.LearningRanges
 import io.github.zawa356.romlogger.core.vehicle.addon.LearningRangesHost
 import io.github.zawa356.romlogger.core.vehicle.addon.LearningRangesState
@@ -25,6 +26,7 @@ import io.github.zawa356.romlogger.core.vehicle.ssm.SsmOutcome
 import io.github.zawa356.romlogger.vehicle.LearningUi
 import io.github.zawa356.romlogger.vehicle.VehicleSourceMode
 import io.github.zawa356.romlogger.vehicle.VehicleUi
+import io.github.zawa356.romlogger.vehicle.learningMissingText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -109,10 +111,19 @@ internal class LearningPath(
 
     /** Returns what to tell the owner, or null. */
     private fun keep(v: LearningValues, ready: Ready, history: LearningHistory, init: SsmInitResponse?, synthetic: Boolean, trigger: LearningTrigger): String? {
-        if (v.empty || init == null) return tr("学習値を読み取れませんでした。イグニッションがONか確認してください")
+        if (v.empty || init == null) return nothingRead(v)
         val saved = history.add(LearningReading(UUID.randomUUID().toString(), SystemClock.nowMs(), ready.addonId, synthetic, trigger,
             if (trigger == LearningTrigger.RUN_START) host.runId() else null, host.ecuKey(init), v))
         return if (saved) null else tr("読み取りましたが、端末に保存できませんでした")
+    }
+
+    /** Nothing is stored then, so this is the only place that tells why. */
+    private fun nothingRead(v: LearningValues): String {
+        val knock = v.knockMissing ?: LearningMissing.NO_ANSWER
+        val airFuel = v.airFuelMissing ?: LearningMissing.NO_ANSWER
+        if (knock == LearningMissing.NO_ANSWER && airFuel == knock) return tr("学習値を読み取れませんでした。イグニッションがONか確認してください")
+        return if (knock == airFuel) learningMissingText(knock)
+        else tr("ノック学習: {0}", learningMissingText(knock)) + "\n" + tr("空燃比学習: {0}", learningMissingText(airFuel))
     }
 
     @Synchronized

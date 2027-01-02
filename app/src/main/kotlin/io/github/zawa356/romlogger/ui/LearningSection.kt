@@ -37,6 +37,7 @@ import io.github.zawa356.romlogger.core.vehicle.addon.LearningRangesState
 import io.github.zawa356.romlogger.core.vehicle.addon.LearningReading
 import io.github.zawa356.romlogger.core.vehicle.addon.RangeText
 import io.github.zawa356.romlogger.vehicle.VehicleUi
+import io.github.zawa356.romlogger.vehicle.learningMissingText
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -102,12 +103,7 @@ private fun Reading(r: LearningReading, changed: Set<Pair<Int, Int>>, unconfirme
 }
 
 @Composable
-private fun Missing(reason: LearningMissing?) = Text(when (reason) {
-    LearningMissing.ROM_MISMATCH -> tr("登録された ROM ID が、つないだ ECU と違います。Web の登録を確かめてください")
-    LearningMissing.NOT_IN_DEFINITION -> tr("この定義XMLには、この ECU の番地がありません")
-    LearningMissing.NO_ANSWER, null -> tr("ECU から応答がありませんでした")
-    LearningMissing.IMPLAUSIBLE -> tr("学習値としてありえない値だったため、表示しません")
-}, color = MeterColors.Caution)
+private fun Missing(reason: LearningMissing?) = Text(learningMissingText(reason ?: LearningMissing.NO_ANSWER), color = MeterColors.Caution)
 
 /** As wide as the screen; columns that do not fit scroll sideways beside the names of the rows. */
 @Composable

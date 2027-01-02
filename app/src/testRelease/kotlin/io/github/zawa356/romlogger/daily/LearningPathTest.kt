@@ -13,6 +13,17 @@ import io.github.zawa356.romlogger.core.vehicle.daily.RunStartTrigger
 import io.github.zawa356.romlogger.core.vehicle.product.SyntheticProductDefinition
 import io.github.zawa356.romlogger.vehicle.VehicleSourceMode
 import io.github.zawa356.romlogger.vehicle.VehicleUi
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import io.github.zawa356.romlogger.core.definitions.LoggerDefinitionParser
+import io.github.zawa356.romlogger.core.util.SystemClock
+import io.github.zawa356.romlogger.core.vehicle.VehicleTransport
+import io.github.zawa356.romlogger.core.vehicle.addon.LearningHistory
+import io.github.zawa356.romlogger.core.vehicle.product.DefinitionProductCatalog
+import io.github.zawa356.romlogger.core.vehicle.product.InMemoryDefinitionFiles
+import io.github.zawa356.romlogger.core.vehicle.product.ProductCatalog
+import io.github.zawa356.romlogger.core.vehicle.ssm.SsmInitResponse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -116,5 +127,45 @@ class LearningPathTest {
         v.untilUi("the first one's") { it.learning.readings.size == 1 }
         graph.vehicles.remove(b); v.onVehicleRemoved(b)
         assertFalse(graph.vehicles.directory("learning", b).exists())
+    }
+
+    /** A definition of another ECU, as if it were a real one. */
+    private fun catalogFor(romId: String): DefinitionProductCatalog {
+        fun item(id: String, at: String, expr: String) = """<ecuparam id="$id" name="$id"><ecu id="$romId"><address length="4">0x$at</address></ecu>
+            <conversions><conversion units="u" expr="$expr" storagetype="float"/></conversions></ecuparam>"""
+        val xml = """<?xml version="1.0"?><logger version="t"><protocols><protocol id="SSM"><parameters>
+            <parameter id="P2" name="Coolant"><address>0x000008</address><conversions><conversion units="C" expr="x-40"/></conversions></parameter>
+            </parameters><ecuparams>${item("E44", "FF7000", "x")}${item("E31", "FF7100", "x")}${item("E41", "FF7200", "x")}</ecuparams></protocol></protocols></logger>"""
+        return DefinitionProductCatalog.build(LoggerDefinitionParser().parse(xml.toByteArray().inputStream()), "test.xml", 0, synthetic = false)
+    }
+
+    private fun messageAfterRead(catalogRomId: String, registeredRomId: String, silent: Boolean = false): String? {
+        val files = InMemoryDefinitionFiles()
+        LearningRangesStore(files).save(SyntheticProductDefinition.LEARNING_RANGES.copy(revision = "a".repeat(64), romId = registeredRomId))
+        val catalog = catalogFor(catalogRomId)
+        val ui = MutableStateFlow(VehicleUi(mode = VehicleSourceMode.OPENPORT))
+        val path = LearningPath(ui, CoroutineScope(Dispatchers.Unconfined), RunSequencer(), object : LearningHost {
+            override fun catalog() = catalog
+            override fun ecuKey(init: SsmInitResponse) = "e"
+            override fun files() = files
+            override fun connection() = null
+            override fun runId(): String? = null
+            override fun onKLine(catalog: ProductCatalog, synthetic: Boolean, use: (VehicleTransport) -> String?): String? {
+                val ecu = DailyCatalogBridge.syntheticFaultTransport(SystemClock)
+                return (if (!silent) ecu else object : VehicleTransport by ecu { override fun read(buffer: ByteArray, timeoutMs: Int) = 0 }).use(use)
+            }
+        })
+        path.read()
+        assertTrue(LearningHistory(files).all().isEmpty())
+        return ui.value.learning.message
+    }
+
+    @Test fun whenNothingWasReadTheReasonOfEachPartIsShown() {
+        val rom = SyntheticProductDefinition.ROM_ID_HEX
+        val other = "0123456789"
+        assertEquals("ノック学習: 登録された ROM ID が、つないだ ECU と違います。Web の登録を確かめてください\n空燃比学習: この定義XMLには、この ECU の番地がありません",
+            messageAfterRead(other, other))
+        assertEquals("この定義XMLには、この ECU の番地がありません", messageAfterRead(other, rom))
+        assertEquals("学習値を読み取れませんでした。イグニッションがONか確認してください", messageAfterRead(rom, rom, silent = true))
     }
 }

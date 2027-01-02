@@ -841,5 +841,7 @@
 "ECU から応答がありませんでした": "The ECU did not answer",
 "学習値としてありえない値だったため、表示しません": "Not shown: impossible as learned values",
 "ノック学習の最小: {0}": "Lowest learned knock: {0}",
-"ノック学習なし": "No learned knock table"
+"ノック学習なし": "No learned knock table",
+"ノック学習: {0}": "Learned knock correction: {0}",
+"空燃比学習: {0}": "A/F learning: {0}"
 }
