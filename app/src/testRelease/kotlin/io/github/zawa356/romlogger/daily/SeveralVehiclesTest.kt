@@ -88,7 +88,11 @@ class SeveralVehiclesTest {
 
     /** Another process, the same car: the items of the last remote plan stay, and stay with that car. */
     @Test fun theItemsOfTheLastRemotePlanAreUsedByTheNextRecordings() {
-        fun AppGraph.ready() = (vehicle as DailyVehicleFeature).also { v -> v.untilUi("definition") { it.definition != null && !it.busy } }
+        fun AppGraph.ready() = (vehicle as DailyVehicleFeature).also { v ->
+            v.untilUi("definition") { it.definition != null && !it.busy }
+            // The import gives the lock back shortly after the screen shows its end; a change of the vehicle needs it.
+            v.untilUi("import over") { runSequencer.tryBeginExclusiveMaintenance().also { free -> if (free) runSequencer.endMaintenance() } }
+        }
         (graph.vehicle as DailyVehicleFeature).run { setSafetyAcknowledged(true); setDebugMode(true); loadSyntheticDefinition() }
         graph.ready()
         val plan = BuiltInProfiles.byId(BuiltInProfiles.VEHICLE_MONITOR)!!.let {
