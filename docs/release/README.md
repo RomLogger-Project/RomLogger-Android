@@ -78,6 +78,7 @@
 初回だけ、先に [signing-key.md](signing-key.md) のバックアップと下の「初回設定」を済ませる。
 
 1. 対象の変更が main に統合され、main の `android` workflow が成功していることを確認する。`product-emulator-smoke` の Summary で「Release in-place update」が NOT RUN でなく、FAIL 0 件であることも見る（エミュレーターが起動しないと、試験なしでも緑になる）。
+   main の内容が合格済みの PR と完全に同じなら、main では試験を省いて成功になる（`reuse` ジョブの Summary に、合格した PR の実行へのリンクが出る）。そのときは PR の実行の Summary を見る。エミュレーター試験が NOT RUN だった PR は対象にならない。
 2. §4 のとおり版と `docs/release/notes/vX.Y.Z.md` が main にあることを確認する。
 3. main のそのコミットにタグを付ける: `git tag vX.Y.Z <sha> && git push origin vX.Y.Z`。
 4. Actions > **release** > Run workflow（branch: main、tag: `vX.Y.Z`）。

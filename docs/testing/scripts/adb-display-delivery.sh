@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# S12-D: display delivery v1 on the emulator (sourced by adb-release-update.sh, which has the
+# S12-D: display delivery v1 on the emulator (sourced by adb-release-display.sh, which has the
 # registered release build, the synthetic HTTPS server and the UI helpers). Synthetic values only.
 # A layout is shown as soon as it arrives, whatever is known about the vehicle speed.
 
