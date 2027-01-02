@@ -57,6 +57,9 @@ import io.github.zawa356.romlogger.core.vehicle.daily.SwitchRestoreRule
 import io.github.zawa356.romlogger.core.vehicle.daily.SwitchTicket
 import io.github.zawa356.romlogger.core.vehicle.daily.adapterStartBlocker
 import io.github.zawa356.romlogger.core.vehicle.EcuLinkFailure
+import io.github.zawa356.romlogger.core.vehicle.SsmReader
+import io.github.zawa356.romlogger.core.vehicle.VehicleTransport
+import io.github.zawa356.romlogger.core.vehicle.addon.LearningRangesSync
 import io.github.zawa356.romlogger.core.vehicle.faults.FaultHistory
 import io.github.zawa356.romlogger.core.vehicle.openport.OpenPortSession
 import io.github.zawa356.romlogger.core.vehicle.openport.UsbBulkIo
@@ -252,6 +255,28 @@ class DailyVehicleFeature internal constructor(
             override val obd get() = this@DailyVehicleFeature.obd
         })
 
+    private val learning = LearningPath(_ui, scope, graph.runSequencer, object : LearningHost {
+        override fun catalog() = storedCatalog()
+        override fun ecuKey(init: SsmInitResponse): String { onEcuIdentified(init.romIdHex()); return ecuKey.orEmpty() }
+        override fun files() = DirectoryDefinitionFiles(graph.vehicles.directory(LEARNING))
+        override fun connection() = graph.connectionScope()
+        override fun runId() = graph.session.snapshot.value.runId
+        override fun onKLine(catalog: ProductCatalog, synthetic: Boolean, use: (VehicleTransport) -> String?) = faults.onKLine(catalog, synthetic) { t, _ -> use(t) }
+    })
+
+    private val learningRanges by lazy { LearningRangesSync(graph::connectionScope, graph.apiFactory, learning, SystemClock) }
+
+    /** Trouble codes first, then the learned values of an add-on; null when there is nothing to read. */
+    private fun atRunStart(cat: ProductCatalog, synthetic: Boolean): ((SsmReader, () -> Boolean) -> Unit)? {
+        val codes = faults.atRunStart(cat, synthetic)
+        val learned = learning.atRunStart(cat, synthetic)
+        if (codes == null && learned == null) return null
+        return { reader, active ->
+            codes?.invoke(reader)
+            if (active()) learned?.invoke(reader, active)
+        }
+    }
+
     private val obdMode: Boolean get() = _ui.value.mode.obd
 
     init {
@@ -401,8 +426,8 @@ class DailyVehicleFeature internal constructor(
                 }
                 b.addresses
             },
-            // Not on a remote switch: the recording goes on and the codes were read when it started.
-            beforeFirstCycle = if (remoteSwitch) null else faults.atRunStart(cat, provenance == Provenance.SYNTHETIC),
+            // Not on a remote switch: the recording goes on and they were read when it started.
+            beforeFirstCycle = if (remoteSwitch) null else atRunStart(cat, provenance == Provenance.SYNTHETIC),
             reconnectDelay = openPortFactory?.takeIf { auth?.automatic == true }?.let { f -> f::nextReconnectDelayMs })
         // Without a fixed rate a switch is judged against single reads, which is what a link that cannot do better falls back to.
         val expectedHz = DailyCatalogBridge.expectedHz(pre, ids, targetHz)
@@ -483,7 +508,10 @@ class DailyVehicleFeature internal constructor(
         scope.launch { runCatching { serverDefinition.runOnce(force = true) } }
     }
 
-    override fun syncServerDefinition(): Boolean = serverDefinition.runOnce()
+    override fun syncServerDefinition(): Boolean {
+        val definition = serverDefinition.runOnce()
+        return learningRanges.runOnce() || definition
+    }
 
     private fun importFromServer(label: String, bytes: ByteArray, wanted: () -> Boolean): ImportResult? {
         if (!graph.runSequencer.tryBeginMaintenance()) return null
@@ -626,6 +654,8 @@ class DailyVehicleFeature internal constructor(
 
     override fun readFaults() = faults.read()
     override fun clearFaults(confirmed: Set<String>) = faults.clear(confirmed)
+    override fun readLearning() = learning.read()
+    override fun saveLearningCsv(id: String, uri: Uri) = learning.saveCsv(id) { ctx.contentResolver.openOutputStream(uri, "wt") }
     override fun setRiskyAllowed(allowed: Boolean) = faults.setRiskyAllowed(allowed)
 
     override fun setFastReads(enabled: Boolean) {
@@ -715,6 +745,7 @@ class DailyVehicleFeature internal constructor(
             adapterOk = sameUsb && now.adapterOk)
         obd.onVehicleChanged()
         faults.onVehicleChanged()
+        learning.onVehicleChanged()
         serverDefinition.registrationChanged()
         scope.launch { refreshUi() }
     }
@@ -723,7 +754,7 @@ class DailyVehicleFeature internal constructor(
         graph.vehicles.prefs(PREFS, id).let { p ->
             p.edit().apply { (p.all.keys - DEVICE_KEYS).forEach(::remove) }.apply()
         }
-        for (base in listOf(DEFINITIONS, FAULTS)) graph.vehicles.directory(base, id).deleteRecursively()
+        for (base in listOf(DEFINITIONS, FAULTS, LEARNING)) graph.vehicles.directory(base, id).deleteRecursively()
     }
 
     override fun onRunEnded() = endRunState(null)
@@ -1030,6 +1061,7 @@ class DailyVehicleFeature internal constructor(
         if (obdMode) { refreshObdUi(); return }
         val cat = activeCatalog()
         faults.refresh(cat)
+        learning.refresh(cat)
         val verified = verifiedKey()?.let { prefs.getStringSet(it, emptySet()).orEmpty() }.orEmpty()
         val mode = _ui.value.mode
         val acked = access.acknowledgement.isAcknowledged
@@ -1109,6 +1141,7 @@ class DailyVehicleFeature internal constructor(
         val adapters = obd.adapterUi()
         val blockers = obd.startBlockers()
         faults.refresh(null)
+        learning.refresh(null)
         _ui.update {
             if (!it.mode.obd) it
             else it.copy(safetyAcknowledged = access.acknowledgement.isAcknowledged, definition = definition, params = params,
@@ -1153,6 +1186,7 @@ class DailyVehicleFeature internal constructor(
         const val PREFS = "daily_vehicle"
         const val DEFINITIONS = "definitions"
         const val FAULTS = "faults"
+        const val LEARNING = "learning"
         val ADAPTER_DETACHED: String get() = tr("アダプターが外されました")
         val ADAPTER_ATTACHED: String get() = tr("接続されています（記録開始時に確認します）")
         const val KEY_MODE = "source_mode"

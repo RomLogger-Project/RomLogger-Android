@@ -140,6 +140,11 @@ class OkHttpAgentApi(
             WireJson.keepNulls.encodeToString(WireDefinitionCheckRequest.serializer(), req),
             WireDefinitionCheckResponse.serializer())
 
+    override fun checkLearningRanges(req: WireLearningRangesCheckRequest): ApiResult<WireLearningRangesCheckResponse> =
+        call("POST", listOf("learning-ranges", "check"),
+            WireJson.keepNulls.encodeToString(WireLearningRangesCheckRequest.serializer(), req),
+            WireLearningRangesCheckResponse.serializer())
+
     /** gzip is negotiated and undone by OkHttp; [sizeBytes] is the size after that. */
     override fun downloadDefinition(sha256: String, sizeBytes: Long, aborted: () -> Boolean): ApiResult<ByteArray> =
         exchange("GET", listOf("logger-definition", sha256, "content"), null, "application/xml",

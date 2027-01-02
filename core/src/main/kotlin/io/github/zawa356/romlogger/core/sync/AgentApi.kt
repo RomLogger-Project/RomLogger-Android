@@ -33,6 +33,10 @@ interface AgentApi {
     /** Raw bytes of version [sha256]; more than [sizeBytes] or [aborted] ends the transfer as a NetworkError. */
     fun downloadDefinition(sha256: String, sizeBytes: Long, aborted: () -> Boolean): ApiResult<ByteArray> =
         ApiResult.NotConfigured("definition_delivery_not_supported")
+
+    // Learned values v1: the ranges the owner registered on the Server.
+    fun checkLearningRanges(req: WireLearningRangesCheckRequest): ApiResult<WireLearningRangesCheckResponse> =
+        ApiResult.NotConfigured("learning_values_not_supported")
 }
 
 sealed class ApiResult<out T> {

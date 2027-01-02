@@ -1,0 +1,73 @@
+{
+  "protocol_version": 1,
+  "device_id": "278065da-9a67-4cd4-9e4a-b01597da56b7",
+  "vehicle_id": "6f58c2f3-b65d-40a1-8e54-f5eff9b02c23",
+  "addon_id": "subaru_legacy_bl_bp",
+  "captured_at": "2027-01-02T12:00:00+00:00",
+  "source_kind": "synthetic",
+  "trigger": "manual",
+  "run_id": null,
+  "ranges_revision": "aadd33cf8585ca75b96351217539f1d5b8c705ff0e791e8e3d445b1f856e2801",
+  "info": [
+    {
+      "id": "E31",
+      "name": "IAM",
+      "unit": "multiplier",
+      "value": 0.9375
+    },
+    {
+      "id": "P2",
+      "name": "Coolant Temperature",
+      "unit": "C",
+      "value": 88.0
+    },
+    {
+      "id": "P11",
+      "name": "Intake Air Temperature",
+      "unit": "C",
+      "value": 21.0
+    },
+    {
+      "id": "P17",
+      "name": "Battery Voltage",
+      "unit": "V",
+      "value": 14.08
+    },
+    {
+      "id": "P24",
+      "name": "Atmospheric Pressure",
+      "unit": "kPa",
+      "value": 101.0
+    }
+  ],
+  "af_learning": {
+    "unit": "%",
+    "airflow": [5.6, 10.0, 40.0],
+    "banks": [
+      {
+        "bank": 1,
+        "values": [5.4, -1.9, 0.2, 1.7]
+      }
+    ]
+  },
+  "flkc": {
+    "unit": "degrees",
+    "address_source": "estimated",
+    "rpm": [1200, 1800, 2400, 3000, 3600, 4200, 4800],
+    "load": [1.0, 1.5, 2.0, 2.5],
+    "values": [
+      [0.0, 0.0, 0.0, 0.0, 0.0],
+      [0.0, 0.0, 0.0, 0.0, 0.0],
+      [0.0, 0.0, 0.0, -1.40625, 0.0],
+      [0.0, 0.0, 0.0, -2.8125, -1.40625],
+      [0.0, 0.0, 0.0, 0.0, 0.0],
+      [0.0, 0.0, 0.0, 0.0, 0.0],
+      [0.0, 0.0, 0.0, 0.0, 0.0],
+      [0.0, 0.0, 0.0, 0.0, 0.0]
+    ]
+  },
+  "missing": {
+    "af_learning": null,
+    "flkc": null
+  }
+}

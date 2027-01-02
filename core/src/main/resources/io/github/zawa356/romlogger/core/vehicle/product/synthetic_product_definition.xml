@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- SYNTHETIC logger definition for RomLogger tests and the daily build's synthetic mode.
-     Self-made for this project: IDs (S*, X*), addresses (0x0E1xxx), conversions, trouble codes, ECU ID
+     Self-made for this project: IDs (S*, X*), addresses (0x0E1xxx, 0xFF1xxx), conversions, trouble codes, ECU ID
      5E5E5E5E5E and capability bits are invented. Not derived from RomRaider definition
-     files and not valid for any vehicle. Data read through it is SYNTHETIC. -->
+     files (the E* IDs are only the names the add-on for learned values looks for) and not valid for any vehicle. Data read through it is SYNTHETIC. -->
 <logger version="synthetic-s6-1">
   <protocols>
     <protocol id="SSM">
@@ -34,6 +34,12 @@
       </parameters>
       <ecuparams>
         <ecuparam id="SE1" name="Feedback Knock Correction*" desc="synthetic ECU-specific"><ecu id="5E5E5E5E5E"><address>0x0E1100</address></ecu><conversions><conversion units="degrees" expr="(x-128)/4" format="0.00"/></conversions></ecuparam>
+        <ecuparam id="E44" name="Synthetic A/F Learning A*" desc="synthetic ECU-specific"><ecu id="5E5E5E5E5E"><address length="4">0xFF1000</address></ecu><conversions><conversion units="%" expr="x*100" format="0.00" storagetype="float"/></conversions></ecuparam>
+        <ecuparam id="E45" name="Synthetic A/F Learning B*" desc="synthetic ECU-specific"><ecu id="5E5E5E5E5E"><address length="4">0xFF1008</address></ecu><conversions><conversion units="%" expr="x*100" format="0.00" storagetype="float"/></conversions></ecuparam>
+        <ecuparam id="E46" name="Synthetic A/F Learning C*" desc="synthetic ECU-specific"><ecu id="5E5E5E5E5E"><address length="4">0xFF1010</address></ecu><conversions><conversion units="%" expr="x*100" format="0.00" storagetype="float"/></conversions></ecuparam>
+        <ecuparam id="E47" name="Synthetic A/F Learning D*" desc="synthetic ECU-specific"><ecu id="5E5E5E5E5E"><address length="4">0xFF1018</address></ecu><conversions><conversion units="%" expr="x*100" format="0.00" storagetype="float"/></conversions></ecuparam>
+        <ecuparam id="E31" name="Synthetic IAM*" desc="synthetic ECU-specific"><ecu id="5E5E5E5E5E"><address length="4">0xFF1100</address></ecu><conversions><conversion units="multiplier" expr="x" format="0.0000" storagetype="float"/></conversions></ecuparam>
+        <ecuparam id="E41" name="Synthetic Learned Knock*" desc="synthetic ECU-specific"><ecu id="5E5E5E5E5E"><address length="4">0xFF1300</address></ecu><conversions><conversion units="degrees" expr="x" format="0.00" storagetype="float"/></conversions></ecuparam>
       </ecuparams>
       <dtcodes>
         <dtcode id="SD1" name="P0101 SYNTHETIC MAF RANGE" desc="synthetic" tmpaddr="0x0E1300" memaddr="0x0E1310" bit="0"/>
