@@ -17,6 +17,16 @@ import kotlinx.serialization.json.contentOrNull
 import java.security.MessageDigest
 import kotlin.random.Random
 
+/** Which unsent records a [SyncEngine] sends. */
+enum class SendOrder {
+    /** Newest and oldest in turn: the only sender of its records. */
+    BOTH_ENDS,
+    /** Always the newest: keeps the Server current while [BACKLOG] runs beside it. */
+    NEWEST,
+    /** Only what has waited for a while, oldest first. Runs beside [NEWEST], which may take the last of them too: the Server ignores repeats. */
+    BACKLOG,
+}
+
 data class SyncConfig(
     /** wire v1 §7 initial value; the server accepts at most 128. */
     val maxRecords: Int = 128,
@@ -32,6 +42,11 @@ data class SyncConfig(
     val unknownProfileRetries: Int = 3,
     /** Once the newest records fit a batch, they are taken first again after this time; until then the oldest are. */
     val newestIntervalMs: Long = SyncPacing.INTERVAL_MS,
+    /** [SendOrder.BACKLOG] leaves younger records to [SendOrder.NEWEST]. */
+    val backlogAgeMs: Long = 30_000,
+    /** Largest backlog batch for a Server that limits only the size; it grows to this while answers are quick. */
+    val maxBacklogRecords: Int = 1_000,
+    val maxBacklogBytes: Int = 512 * 1024,
 )
 
 /**
@@ -58,6 +73,7 @@ class SyncEngine(
     private val gnssGate: GnssUploadGate = GnssUploadGate(true, spool),
     /** S13: profiles to register without waiting for observations (named by unsent results); input = registration key. */
     private val requiredProfiles: (String) -> List<String> = { emptyList() },
+    private val order: SendOrder = SendOrder.BOTH_ENDS,
 ) : SyncRunner {
 
     /** Test/compat constructor: a fixed [api] and an unbound token. App wiring uses the primary one. */
@@ -87,6 +103,8 @@ class SyncEngine(
     /** The run of the last batch taken from the oldest end, if that was full: it probably has more. */
     private var olderRunWaiting: String? = null
     private var batchLimit = config.maxRecords.coerceIn(1, 128)
+    /** Records per backlog batch. Above 128 only for a Server that allows it: one vehicle's batches are stored one at a time, so a slow one holds up the new records. */
+    private var backlogRecords = MAX_RECORDS
     private var consecutiveFailures = 0
     private var nextAttemptAtMs: Long? = null
     /** The current delay follows a failed connection, not an answer of the Server. */
@@ -245,14 +263,22 @@ class SyncEngine(
 
     private fun sendOneBatch(ctx: Ctx): Step {
         val fromBisect = bisectQueue.isNotEmpty()
-        // A handful of new records every other time would halve what is sent of a backlog.
-        val newest = !fromBisect && preferNewest && newestCaughtUpAtMs?.let { clock.nowMs() - it in 0 until config.newestIntervalMs } != true
+        val newest = !fromBisect && when (order) {
+            SendOrder.NEWEST -> true
+            SendOrder.BACKLOG -> false
+            // A handful of new records every other time would halve what is sent of a backlog.
+            SendOrder.BOTH_ENDS -> preferNewest && newestCaughtUpAtMs?.let { clock.nowMs() - it in 0 until config.newestIntervalMs } != true
+        }
+        val large = order == SendOrder.BACKLOG && batchLimit == MAX_RECORDS && ctx.api.announcedBatchBytes != null
+        val limit = if (large) backlogRecords else batchLimit
         val candidates: List<StoredRecord> = if (fromBisect) {
             bisectQueue.removeFirst()
         } else {
             preferNewest = !newest
-            spool.nextBatchCandidates(batchLimit, newest, ctx.deviceId, ctx.vehicleId, ctx.registrationKey).also {
-                val full = it.size >= batchLimit
+            spool.nextBatchCandidates(limit, newest, ctx.deviceId, ctx.vehicleId, ctx.registrationKey).let { found ->
+                if (order != SendOrder.BACKLOG) found else (clock.nowMs() - config.backlogAgeMs).let { until -> found.filter { it.capturedAtMs <= until } }
+            }.also {
+                val full = it.size >= limit
                 if (newest) newestCaughtUpAtMs = if (full) null else clock.nowMs() else olderRunWaiting = if (full) it.first().runId else null
             }
         }
@@ -269,7 +295,7 @@ class SyncEngine(
         val invalid = ArrayList<Pair<StoredRecord, String>>()
         val gnssAllowed = gnssGate.allowsGnss()
         var gnssSkipped = false
-        for (r in candidates.take(batchLimit)) {
+        for (r in candidates.take(maxOf(limit, if (fromBisect) candidates.size else 0))) {
             if (r.runId != runId) continue
             if (!gnssAllowed && isGnssObservation(r)) { gnssSkipped = true; continue } // upload OFF: stays local (spool withholds it)
             when (val m = WireMapper.toWire(r)) {
@@ -289,12 +315,12 @@ class SyncEngine(
             return if (invalid.isNotEmpty()) Step.Continue(true) else Step.Stop(idle(SyncCycleResult.NOTHING_TO_DO))
         }
 
-        val fitted = fitToBudget(ctx, runId, mapped)
+        val fitted = fitToBudget(ctx, runId, mapped, if (large) minOf(ctx.api.announcedBatchBytes ?: config.maxBytes, config.maxBacklogBytes) else config.maxBytes)
         if (!current(ctx)) return scopeChanged()
         // A GNSS upload OFF waits on this permit, so it never lands between the check and the send.
         ackedBatch = false
         val step = gnssGate.withSendPermit { allowed -> postChecked(ctx, runId, fitted, fromBisect, allowed) }
-        lastBatchFull = ackedBatch && !fromBisect && (candidates.size >= batchLimit || newest && olderRunWaiting.let { it != null && it != runId })
+        lastBatchFull = ackedBatch && !fromBisect && (candidates.size >= limit || newest && olderRunWaiting.let { it != null && it != runId })
         return step
     }
 
@@ -327,7 +353,11 @@ class SyncEngine(
             runId = runId, records = ready.map { it.second })
         val sent = ready.map { it.first }
 
-        return when (val res = ctx.api.postBatch(req)) {
+        val postedAt = clock.nowMs()
+        val res = ctx.api.postBatch(req)
+        if (ctx.api.announcedBatchBytes == null) backlogRecords = MAX_RECORDS
+        else if (order == SendOrder.BACKLOG && !fromBisect) adjustBacklogBatch(res, sent.size, clock.nowMs() - postedAt)
+        return when (res) {
             is ApiResult.Ok -> {
                 // A commit ACK is applied only if the target did not change meanwhile; otherwise
                 // the records stay PENDING and are offered to the new target (at-least-once).
@@ -361,29 +391,39 @@ class SyncEngine(
         }
     }
 
-    /** Keep a prefix of [mapped] whose serialized batch fits [SyncConfig.maxBytes] (at least one). */
+    private fun adjustBacklogBatch(res: ApiResult<*>, sent: Int, tookMs: Long) {
+        backlogRecords = when {
+            res !is ApiResult.Ok -> MAX_RECORDS
+            tookMs > SLOW_BATCH_MS -> maxOf(MAX_RECORDS, backlogRecords / 2)
+            tookMs < QUICK_BATCH_MS && sent >= backlogRecords -> minOf(backlogRecords * 2, config.maxBacklogRecords)
+            else -> backlogRecords
+        }
+    }
+
+    /** Keep a prefix of [mapped] whose serialized batch fits [maxBytes] (at least one). */
     private fun fitToBudget(
         ctx: Ctx,
         runId: String,
         mapped: List<Pair<StoredRecord, WireRecord>>,
+        maxBytes: Int,
     ): List<Pair<StoredRecord, WireRecord>> {
         fun size(list: List<Pair<StoredRecord, WireRecord>>): Int = OkHttpAgentApi.encodeBatch(
             WireBatchRequest(batchId = PLACEHOLDER_ID, deviceId = ctx.deviceId, vehicleId = ctx.vehicleId,
                 runId = runId, records = list.map { it.second }),
         ).toByteArray(Charsets.UTF_8).size
 
-        if (size(mapped) <= config.maxBytes) return mapped
+        if (size(mapped) <= maxBytes) return mapped
         val envelope = size(emptyList())
         var total = envelope
         var n = 0
         for ((_, w) in mapped) {
             val s = WireJson.batch.encodeToString(WireRecord.serializer(), w).toByteArray(Charsets.UTF_8).size + 1
-            if (n > 0 && total + s > config.maxBytes) break
+            if (n > 0 && total + s > maxBytes) break
             total += s
             n++
         }
         var list = mapped.subList(0, n.coerceAtLeast(1))
-        while (list.size > 1 && size(list) > config.maxBytes) list = list.subList(0, list.size - 1)
+        while (list.size > 1 && size(list) > maxBytes) list = list.subList(0, list.size - 1)
         return list
     }
 
@@ -404,7 +444,8 @@ class SyncEngine(
                     spool.quarantine(listOf(sent[0].recordId), "server 413: single record exceeds body limit", clock.nowMs())
                     return Step.Continue(true)
                 }
-                batchLimit = (minOf(batchLimit, sent.size) / 2).coerceAtLeast(1)
+                // A large backlog batch: back to 128 records (adjustBacklogBatch), which is no reason to go below.
+                if (sent.size <= MAX_RECORDS) batchLimit = (minOf(batchLimit, sent.size) / 2).coerceAtLeast(1)
                 if (fromBisect) {
                     val half = sent.size / 2
                     bisectQueue.addFirst(sent.subList(half, sent.size))
@@ -611,6 +652,10 @@ class SyncEngine(
     }
 
     private companion object {
+        /** wire v1 §4.6, unless the Server announces a size instead. */
+        const val MAX_RECORDS = 128
+        const val QUICK_BATCH_MS = 1_000L
+        const val SLOW_BATCH_MS = 3_000L
         const val PLACEHOLDER_ID = "00000000-0000-4000-8000-000000000000"
 
         /**

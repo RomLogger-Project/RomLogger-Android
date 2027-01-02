@@ -8,6 +8,8 @@ import io.github.zawa356.romlogger.RomLoggerApplication
 import io.github.zawa356.romlogger.core.sync.SyncCycleResult
 import io.github.zawa356.romlogger.core.sync.SyncRunner
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 
 /**
  * Background drain of the spool when the measurement service is not running (or in
@@ -22,7 +24,17 @@ class SyncWorker(appContext: Context, params: WorkerParameters) : CoroutineWorke
             (applicationContext as RomLoggerApplication).graph.sync
         }
         return try {
-            val r = SyncCoordinator.shared.drain(BUDGET_MS, runner)
+            val r = coroutineScope {
+                launch {
+                    try {
+                        SyncCoordinator.backlog.drain(BUDGET_MS) { (applicationContext as RomLoggerApplication).graph.backlogSync }
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        Log.w(TAG, "backlog cycle failed: ${e.javaClass.simpleName}")
+                    }
+                }
+                SyncCoordinator.shared.drain(BUDGET_MS, runner)
+            }
             if (shouldRetry(r, tags.contains(SyncScheduler.ONE_TIME_TAG), runAttemptCount)) Result.retry() else Result.success()
         } catch (e: CancellationException) {
             throw e

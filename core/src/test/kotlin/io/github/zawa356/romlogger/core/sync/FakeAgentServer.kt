@@ -83,12 +83,17 @@ class FakeAgentServer(
     /** Forget all profiles before the next batch (server lost registrations). */
     var forgetProfilesOnce = false
     var batchCount = 0
+    /** Set: no limit of 128 records, only this size (docs/progress/upload-backlog.md). */
+    var announcedBatchBytes: Int? = null
+    var onAnswer: () -> Unit = {}
 
     init {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = synchronized(this@FakeAgentServer) {
                 handle(request).also {
                     if (gzipAnnounced && request.path!!.endsWith("/telemetry/batches")) it.setHeader("Accept-Encoding", "gzip")
+                    if (request.path!!.endsWith("/telemetry/batches")) announcedBatchBytes?.let { n -> it.setHeader("RomLogger-Max-Batch-Bytes", "$n") }
+                    onAnswer()
                 }
             }
         }
@@ -219,7 +224,7 @@ class FakeAgentServer(
         batchBodies[batchId]?.let { if (it != bodyText) throw AssertionError("batch_id $batchId reused with a different body") }
         batchBodies[batchId] = bodyText
         val recs = (p["records"] as? JsonArray)?.map { it as JsonObject } ?: return invalid(listOf("body", "records"))
-        if (recs.isEmpty() || recs.size > 128) return invalid(listOf("body", "records"))
+        if (recs.isEmpty() || announcedBatchBytes == null && recs.size > 128) return invalid(listOf("body", "records"))
         // Schema validation per record (Pydantic loc style).
         recs.forEachIndexed { i, r ->
             val kind = str(r, "kind")

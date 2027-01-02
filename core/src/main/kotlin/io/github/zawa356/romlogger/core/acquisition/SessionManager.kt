@@ -431,7 +431,7 @@ class SessionManager(
                 }
                 addRecord(
                     StoredRecord(
-                        recordId = ids.newId(), runId = runId!!, segmentId = sensor?.first ?: segmentId, sequence = nextSeq++,
+                        recordId = ids.newRecordId(o.capturedAtMs), runId = runId!!, segmentId = sensor?.first ?: segmentId, sequence = nextSeq++,
                         kind = RecordKind.OBSERVATION, channel = o.channel, provenance = o.provenance,
                         capturedAtMs = o.capturedAtMs, profileRevisionId = sensor?.second ?: revisionId, values = o.values,
                         eligibility = eligibility,
@@ -541,7 +541,7 @@ class SessionManager(
     }
 
     private fun eventRecord(kind: RecordKind, type: String, prov: Provenance, atMs: Long, data: JsonObject) = StoredRecord(
-        recordId = ids.newId(), runId = runId!!, segmentId = segmentId, sequence = nextSeq++, kind = kind,
+        recordId = ids.newRecordId(atMs), runId = runId!!, segmentId = segmentId, sequence = nextSeq++, kind = kind,
         channel = ChannelKind.AGENT, provenance = prov, capturedAtMs = atMs, profileRevisionId = null,
         eventType = type, dataJson = data.toString(), eligibility = SyncEligibility.SENDABLE,
     )

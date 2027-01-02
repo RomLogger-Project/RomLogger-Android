@@ -8,9 +8,25 @@ fun interface Clock { fun nowMs(): Long }
 
 object SystemClock : Clock { override fun nowMs(): Long = System.currentTimeMillis() }
 
-fun interface IdGenerator { fun newId(): String }
+fun interface IdGenerator {
+    fun newId(): String
 
-object UuidGenerator : IdGenerator { override fun newId(): String = UUID.randomUUID().toString() }
+    /** ID of a record captured at [atMs]. */
+    fun newRecordId(atMs: Long): String = newId()
+}
+
+object UuidGenerator : IdGenerator {
+    override fun newId(): String = UUID.randomUUID().toString()
+
+    /**
+     * UUID version 7: starts with the time, so new records are stored side by side in every index by record ID.
+     * Random ones made the Server read a different part of its index from disk for each record (2027-01-02).
+     */
+    override fun newRecordId(atMs: Long): String {
+        val r = UUID.randomUUID()
+        return UUID((atMs shl 16) or 0x7000L or (r.mostSignificantBits and 0xFFFL), r.leastSignificantBits).toString()
+    }
+}
 
 private val RFC3339_MS: DateTimeFormatter = DateTimeFormatter.ISO_INSTANT
 
