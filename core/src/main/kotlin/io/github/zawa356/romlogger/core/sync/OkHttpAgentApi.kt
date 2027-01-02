@@ -52,6 +52,8 @@ class OkHttpAgentApi(
             WireJson.batch.encodeToString(WireProfileRevisionRequest.serializer(), req),
             WireProfileRevisionResponse.serializer())
 
+    @Volatile override var announcedBatchBytes: Int? = null
+        private set
     /** Whether the last batch answer below 500 announced gzip request bodies. */
     @Volatile private var gzipAnnounced = false
     /** The Server could not read a gzip body: this connection stays uncompressed, whatever is announced. */
@@ -84,7 +86,10 @@ class OkHttpAgentApi(
         val result = exchange("POST", listOf("telemetry", "batches"), SentOnce(body.toRequestBody(JSON_MEDIA)), "application/json",
             client, contentEncoding = if (gzip) "gzip" else null, rawBytes = rawBytes) { resp ->
             announced = announcesGzip(resp.headers("Accept-Encoding"))
-            if (resp.code < 500) gzipAnnounced = announced // a 5xx says nothing about gzip (§4.6)
+            if (resp.code < 500) { // a 5xx says nothing about gzip (§4.6) or the size
+                gzipAnnounced = announced
+                announcedBatchBytes = resp.header(BATCH_BYTES_HEADER)?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+            }
             handle(resp, WireBatchResponse.serializer())
         }
         return BatchAnswer(result, announced)
@@ -280,6 +285,8 @@ class OkHttpAgentApi(
         /** A definition is a few MiB: longer than any JSON call on a slow mobile link. */
         private const val DOWNLOAD_TIMEOUT_MIN = 5L
         private const val DOWNLOAD_CHUNK_BYTES = 64L * 1024
+        /** Proposed with docs/progress/upload-backlog.md; sent by a Server without the limit of 128 records. */
+        internal const val BATCH_BYTES_HEADER = "RomLogger-Max-Batch-Bytes"
         /** Below this a batch is one packet either way. */
         internal const val GZIP_MIN_BYTES = 1024
         private val GZIP_UNAWARE_REFUSALS = setOf(400, 413, 415, 422)

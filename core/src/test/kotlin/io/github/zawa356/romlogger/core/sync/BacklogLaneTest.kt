@@ -2,6 +2,7 @@ package io.github.zawa356.romlogger.core.sync
 
 import io.github.zawa356.romlogger.core.model.SyncState
 import io.github.zawa356.romlogger.core.util.UuidGenerator
+import kotlinx.serialization.json.JsonArray
 import org.junit.After
 import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.TimeUnit
@@ -80,6 +81,39 @@ class BacklogLaneTest {
         f.addEcu(f.newRun(), 5)
         live.runOnce()
         assertEquals(SyncCycleResult.PROGRESS, backlog.runOnce())
+    }
+
+    private fun sizes() = f.server.requests.filter { it.first.endsWith("/telemetry/batches") }.map { (it.second!!["records"] as JsonArray).size }
+
+    @Test fun largeBatchesOnlyForTheBacklogOfAServerThatAllowsThem() {
+        val old = f.newRun(startAt = f.clock.now - 3_600_000)
+        f.addEcu(old, 12_000)
+        repeat(3) { backlog.runOnce() }
+        assertEquals(listOf(128, 128, 128), sizes(), "the Server has not said anything")
+        f.server.announcedBatchBytes = 512 * 1024
+        repeat(6) { backlog.runOnce() }
+        assertEquals(listOf(128, 256, 512, 1_000, 1_000, 1_000), sizes().drop(3))
+        live.runOnce()
+        assertEquals(128, sizes().last(), "the stream of new records keeps its small batches")
+
+        f.server.onAnswer = { f.clock.advance(4_000) } // slow: the new records would wait for it
+        repeat(5) { backlog.runOnce() }
+        assertEquals(listOf(1_000, 500, 250, 128, 128), sizes().takeLast(5))
+
+        f.server.onAnswer = {}
+        repeat(2) { backlog.runOnce() }
+        f.server.announcedBatchBytes = null // an older Server again
+        while (left(old) > 0) assertEquals(SyncCycleResult.PROGRESS, backlog.runOnce())
+        assertEquals(0, f.spool.countOf(SyncState.QUARANTINED))
+    }
+
+    @Test fun aLargeBatchStaysWithinTheAnnouncedSize() {
+        f.addEcu(f.newRun(startAt = f.clock.now - 3_600_000), 3_000)
+        f.server.announcedBatchBytes = 60_000
+        f.server.maxBatchBytes = 60_000
+        repeat(12) { assertEquals(SyncCycleResult.PROGRESS, backlog.runOnce()) }
+        assertTrue(sizes().max() > 128, "${sizes()}")
+        assertEquals(sizes().sum(), f.server.records.size)
     }
 
     @Test fun pausesOnlyWhenNothingOldWaits() {

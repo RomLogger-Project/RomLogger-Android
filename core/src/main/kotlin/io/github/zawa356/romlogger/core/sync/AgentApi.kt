@@ -8,6 +8,8 @@ package io.github.zawa356.romlogger.core.sync
 interface AgentApi {
     fun putProfileRevision(req: WireProfileRevisionRequest): ApiResult<WireProfileRevisionResponse>
     fun postBatch(req: WireBatchRequest): ApiResult<WireBatchResponse>
+    /** The Server limits a batch by this size (JSON before gzip) and not by 128 records; null until it says so. */
+    val announcedBatchBytes: Int? get() = null
     fun postStatus(req: WireStatusRequest): ApiResult<WireStatusResult>
     fun claim(req: WireClaimRequest): ApiResult<WireClaimResponse>
     fun report(req: WireReportRequest): ApiResult<WireStatusResult>
