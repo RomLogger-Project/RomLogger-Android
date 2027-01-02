@@ -54,6 +54,7 @@ jobs:
           echo "tested=$tested" >> "$GITHUB_OUTPUT"
 
   unit-tests:
+    name: unit-tests (${{ matrix.part }})
     needs: reuse
     if: ${{ !cancelled() && needs.reuse.outputs.tested != 'true' }}
     # Synthetic inputs only. No vehicle, home network, secrets or signing keys.
