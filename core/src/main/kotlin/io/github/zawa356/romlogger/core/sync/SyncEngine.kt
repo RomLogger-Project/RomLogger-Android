@@ -30,6 +30,8 @@ data class SyncConfig(
     val maxRetryAfterMs: Long = 60 * 60_000,
     /** Consecutive UNKNOWN_PROFILE_REVISION answers tolerated without backoff. */
     val unknownProfileRetries: Int = 3,
+    /** Once the newest records fit a batch, they are taken first again after this time; until then the oldest are. */
+    val newestIntervalMs: Long = SyncPacing.INTERVAL_MS,
 )
 
 /**
@@ -80,6 +82,10 @@ class SyncEngine(
     override val status: StateFlow<SyncStatus> = _status
 
     private var preferNewest = true
+    /** When the newest records were last found to be fewer than a batch: the recording is keeping up. */
+    private var newestCaughtUpAtMs: Long? = null
+    /** The run of the last batch taken from the oldest end, if that was full: it probably has more. */
+    private var olderRunWaiting: String? = null
     private var batchLimit = config.maxRecords.coerceIn(1, 128)
     private var consecutiveFailures = 0
     private var nextAttemptAtMs: Long? = null
@@ -239,12 +245,16 @@ class SyncEngine(
 
     private fun sendOneBatch(ctx: Ctx): Step {
         val fromBisect = bisectQueue.isNotEmpty()
+        // A handful of new records every other time would halve what is sent of a backlog.
+        val newest = !fromBisect && preferNewest && newestCaughtUpAtMs?.let { clock.nowMs() - it in 0 until config.newestIntervalMs } != true
         val candidates: List<StoredRecord> = if (fromBisect) {
             bisectQueue.removeFirst()
         } else {
-            val newest = preferNewest
-            preferNewest = !preferNewest
-            spool.nextBatchCandidates(batchLimit, newest, ctx.deviceId, ctx.vehicleId, ctx.registrationKey)
+            preferNewest = !newest
+            spool.nextBatchCandidates(batchLimit, newest, ctx.deviceId, ctx.vehicleId, ctx.registrationKey).also {
+                val full = it.size >= batchLimit
+                if (newest) newestCaughtUpAtMs = if (full) null else clock.nowMs() else olderRunWaiting = if (full) it.first().runId else null
+            }
         }
         if (candidates.isEmpty()) return Step.Stop(idle(SyncCycleResult.NOTHING_TO_DO))
 
@@ -284,7 +294,7 @@ class SyncEngine(
         // A GNSS upload OFF waits on this permit, so it never lands between the check and the send.
         ackedBatch = false
         val step = gnssGate.withSendPermit { allowed -> postChecked(ctx, runId, fitted, fromBisect, allowed) }
-        lastBatchFull = ackedBatch && !fromBisect && candidates.size >= batchLimit
+        lastBatchFull = ackedBatch && !fromBisect && (candidates.size >= batchLimit || newest && olderRunWaiting.let { it != null && it != runId })
         return step
     }
 

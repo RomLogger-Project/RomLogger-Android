@@ -103,6 +103,56 @@ class SqliteSpoolTest {
         assertEquals(setOf("PENDING", "QUARANTINED"), asked.dropLast(1).map { (sql, a) -> if ("'PENDING'" in sql) "PENDING" else a.single() }.toSet())
     }
 
+    /** X10, 2027-01-02: every batch read all 200,000 unsent records several times and took about 15 s. */
+    @Test fun sendingABatchDoesNotReadTheWholeBacklog() {
+        val jdbc = JdbcSqlDriver()
+        val asked = mutableListOf<Pair<String, List<Any?>>>()
+        val s = SqliteSpool(object : SqlDriver by jdbc {
+            override fun <T> query(sql: String, args: List<Any?>, mapper: (SqlRow) -> T): List<T> {
+                asked += sql to args
+                return jdbc.query(sql, args, mapper)
+            }
+            override fun update(sql: String, args: List<Any?>): Int {
+                asked += sql to args
+                return jdbc.update(sql, args)
+            }
+        }, clock)
+        val run = s.setupRun()
+        s.markProfileRegistered(rev.profileRevisionId, SCOPE, 1)
+        s.append((0L..299L).map { obs(run, it) })
+        s.stats() // counted once
+        asked.clear()
+        val batch = s.nextBatchCandidates(128, false, dev, veh, SCOPE).map { it.recordId }
+        assertEquals(batch.toSet(), s.pendingSubset(batch))
+        s.markAcked(batch.drop(1), 1)
+        s.quarantine(batch.take(1), "x", 1)
+        assertEquals(172L, s.stats().pendingRecords)
+        assertEquals(mapOf((dev to veh) to 172L), s.pendingByAssignment())
+        for ((sql, args) in asked.filter { "records" in it.first && "LIMIT" !in it.first }) {
+            val plan = jdbc.query("EXPLAIN QUERY PLAN $sql", args) { it.string("detail") }
+            assertTrue("QUARANTINED" in args || plan.any { "record_id=?" in it }, "$sql: $plan")
+        }
+    }
+
+    @Test fun countsStayRightThroughEveryChange() {
+        val jdbc = JdbcSqlDriver()
+        val s = SqliteSpool(jdbc, clock)
+        val runs = listOf(s.setupRun(), s.setupRun(vehicle = "v2"))
+        fun check(step: String) = assertEquals(SqliteSpool(jdbc, clock).run { stats() to pendingByAssignment() }, s.stats() to s.pendingByAssignment(), step)
+        check("empty")
+        val r = (0L..9L).flatMap { n -> runs.map { obs(it, n) } }
+        s.append(r); check("append")
+        s.append(listOf(obs(runs[0], 20, channel = ChannelKind.GNSS))); check("local only")
+        assertFailsWith<SpoolWriteException> { s.append(listOf(obs(runs[0], 30), obs(runs[0], 0))) }; check("failed append")
+        s.markAcked(r.take(5).map { it.recordId }, 1); check("ack")
+        s.markAcked(r.take(7).map { it.recordId }, 2); check("ack again")
+        s.quarantine(r.drop(6).take(3).map { it.recordId }, "x", 3); check("quarantine")
+        s.append(listOf(obs(runs[1], 40, channel = ChannelKind.GNSS).copy(eligibility = SyncEligibility.SENDABLE))); check("GNSS")
+        s.setGnssUploadEnabled(false); check("GNSS withheld")
+        s.markAcked(r.map { it.recordId }, 4); check("all sent")
+        assertEquals(0L, s.stats().pendingRecords)
+    }
+
     @Test fun unsentRecordsAreCountedPerVehicleWithoutReadingTheSentOnes() {
         val s = newSpool()
         val one = s.setupRun(); val other = s.setupRun(vehicle = "v2"); val none = s.setupRun(device = null, vehicle = null)

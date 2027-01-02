@@ -197,6 +197,34 @@ class UsbAutoStartControllerTest {
         assertEquals(UsbAutoStartStatus.Idle, h.c.status.value)
     }
 
+    /** X10, 2027-01-02: started with the button, unplugged for 10 minutes, plugged in again: the ECU stayed unread. */
+    @Test fun aRunStartedByHandIsResumedByAReplugLikeAnyOther() = runTest {
+        val h = Harness(this, initialUsb = UsbAttachState.ATTACHED_UNSUPPORTED)
+        runCurrent()
+        h.c.onManualStart()
+        h.logger.value = LoggerState.LOGGING; runCurrent()
+        assertEquals("persisted before the service reads it: the link may wait for the adapter", listOf(true), h.persistedValues)
+        h.usb.value = UsbAttachState.NONE; runCurrent()
+        h.t.advance(grace)
+        assertEquals(1, h.stops)
+        h.logger.value = LoggerState.STOPPED; runCurrent()
+        h.t.advance(10 * grace)
+        h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
+        assertEquals(1, h.starts)
+    }
+
+    @Test fun aRunStartedByHandWithAutoStartOffIsLeftAlone() = runTest {
+        val h = Harness(this, enabled = false, initialUsb = UsbAttachState.ATTACHED_UNSUPPORTED)
+        runCurrent()
+        h.c.onManualStart()
+        h.logger.value = LoggerState.LOGGING; runCurrent()
+        h.usb.value = UsbAttachState.NONE; runCurrent()
+        h.t.advance(grace * 2)
+        h.usb.value = UsbAttachState.ATTACHED_UNSUPPORTED; runCurrent()
+        assertEquals(0, h.stops)
+        assertEquals(0, h.starts)
+    }
+
     @Test fun manualStartClearsUsbOwnership() = runTest {
         val h = Harness(this, persisted = true)
         h.c.onManualStart()

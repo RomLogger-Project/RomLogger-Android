@@ -34,17 +34,18 @@ interface StopTimer {
  *
  * One rule: while enabled, an attached adapter with permission is recorded.
  * - A run starts when the adapter is attached, when the app is opened, updated or shown again, and after
- *   the device slept (ignition off). Not while one is active: a manual run is untouched.
+ *   the device slept (ignition off). Not while one is active.
  * - A user stop ([userStopped], also the remote safety gate's input) holds only until one of these: the
  *   adapter is attached (also after a short glitch: cranking the engine is one), the app is opened anew or
  *   updated, or the device slept for at least [detachGraceMs]. Coming back from another screen is none of
  *   them. The start ends the user stop ([clearUserStop]).
- * - A detach stops the run after [detachGraceMs] only if this controller started it. A
+ * - A detach stops the run after [detachGraceMs] if this controller started it, or the user did with the
+ *   adapter in place ([onManualStart]): a run left open would keep the next attach from starting one. A
  *   re-attach within the grace time cancels the stop and keeps the same run (short
- *   connector glitches do not split runs). Manual runs keep recording GNSS/IMU on detach.
+ *   connector glitches do not split runs). Any other run keeps recording GNSS/IMU on detach.
  * - "Started by USB" is persisted ([persist]) so that after a sticky service restart
  *   (process death) a run with no adapter attached is still stopped after the grace time.
- *   A manual start ([onManualStart]) clears it.
+ *   A start that USB leaves alone clears it.
  * - If the run stops for any other reason (user stop, error), the controller forgets that
  *   it started it.
  *
@@ -143,15 +144,21 @@ class UsbAutoStartController(
         }
     }
 
-    /** The user started a run from the UI: it is not USB-started, whatever came before. */
+    /**
+     * The user started a run from the UI. While enabled and with the adapter in place it is a run like any
+     * other: it ends with a detach, and the next attach starts the next one. Otherwise USB leaves it alone.
+     */
     fun onManualStart() {
+        if (enabled() && usbGranted) return own()
         setStartedByUsb(false)
         cancelPendingStop()
         _status.value = UsbAutoStartStatus.Idle
     }
 
     /** A run was asked for remotely with the adapter attached: like one started by the attach, it ends with a detach. */
-    fun onRemoteStart() {
+    fun onRemoteStart() = own()
+
+    private fun own() {
         cancelPendingStop()
         setStartedByUsb(true)
         _status.value = UsbAutoStartStatus.RunningByUsb
