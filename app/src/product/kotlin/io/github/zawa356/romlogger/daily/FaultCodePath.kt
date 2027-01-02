@@ -162,26 +162,29 @@ internal class FaultCodePath(
         if (ui.value.mode.obd) return host.obd.withFaults { link, valid -> action(link, OBD_KEY, synthetic, valid) }
         val catalog = host.catalog() ?: return tr("定義ファイルが読み込まれていません")
         val codes = FaultCodeReader.of(catalog.definition) ?: return tr("この定義XMLには故障コードがありません")
+        return onKLine(catalog, synthetic) { transport, valid ->
+            val session = FaultCodeSession(transport, catalog, codes, SystemClock)
+            val init = session.connect() ?: return@onKLine text(FaultProblem.ECU_NO_ANSWER)
+            action(session, host.ecuKey(init), synthetic, valid)
+        }
+    }
+
+    /** Opens a link of its own for a button and runs [use] on it. Only inside a maintenance of the sequencer; returns what to tell the owner. */
+    fun onKLine(catalog: ProductCatalog, synthetic: Boolean, use: (VehicleTransport, () -> Boolean) -> String?): String? {
         if (catalog.summary.synthetic != synthetic) {
             return if (synthetic) tr("合成 ECU モードでは合成定義を使います") else tr("合成定義では実車を読み取りません")
         }
-        if (synthetic) return onLink(DailyCatalogBridge.syntheticFaultTransport(SystemClock), catalog, codes, { true }, action)
+        if (synthetic) return DailyCatalogBridge.syntheticFaultTransport(SystemClock).use { use(it) { true } }
         val usb = host.usbOpener() ?: return tr("OpenPort が接続されていないか、USB の使用許可がありません")
         val auth = when (val r = access.authorizeRun(RunStartTrigger.MANUAL, usbAutoStartEnabled = false)) {
             is DailyVehicleAccess.Result.Refused -> return r.reason
             is DailyVehicleAccess.Result.Authorized -> r.authorization
         }
         try {
-            return onLink(DailyVehicleTransportFactory(auth, SystemClock, openUsb = usb).open(), catalog, codes, { !auth.isRevoked }, action)
+            return DailyVehicleTransportFactory(auth, SystemClock, openUsb = usb).open().use { t -> use(t) { !auth.isRevoked } }
         } finally {
             access.endRun(auth.runToken)
         }
-    }
-
-    private fun onLink(transport: VehicleTransport, catalog: ProductCatalog, codes: FaultCodeReader, valid: () -> Boolean, action: LinkAction): String? = transport.use {
-        val session = FaultCodeSession(it, catalog, codes, SystemClock)
-        val init = session.connect() ?: return text(FaultProblem.ECU_NO_ANSWER)
-        action(session, host.ecuKey(init), catalog.summary.synthetic, valid)
     }
 
     private fun event(kind: FaultEventKind, ecu: String, synthetic: Boolean, readout: FaultReadout) =

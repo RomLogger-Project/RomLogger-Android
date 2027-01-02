@@ -4,6 +4,9 @@ import android.net.Uri
 import io.github.zawa356.romlogger.core.acquisition.SourceBinding
 import io.github.zawa356.romlogger.core.definitions.ParameterCatalog
 import io.github.zawa356.romlogger.core.i18n.tr
+import io.github.zawa356.romlogger.core.vehicle.addon.LearningMissing
+import io.github.zawa356.romlogger.core.vehicle.addon.LearningRangesState
+import io.github.zawa356.romlogger.core.vehicle.addon.LearningReading
 import io.github.zawa356.romlogger.core.vehicle.faults.FaultEvent
 import io.github.zawa356.romlogger.core.vehicle.faults.LatestFaults
 import io.github.zawa356.romlogger.core.vehicle.product.GaugeHint
@@ -53,7 +56,7 @@ interface VehicleFeature {
     /** Owner asks for the definition registered on the Server now, also in place of one picked on the device. */
     fun fetchServerDefinition() {}
 
-    /** One step of the automatic take-over from the Server (sync cycle, blocks on the network). True = waiting to try again. */
+    /** One step of taking what the owner registered on the Server: the definition and the data of an add-on (sync cycle, blocks on the network). True = waiting to try again. */
     fun syncServerDefinition(): Boolean = false
 
     /** Loads the bundled self-made SYNTHETIC definition (demo/CI); always labelled synthetic. */
@@ -85,6 +88,12 @@ interface VehicleFeature {
 
     /** Owner's switch for operations that change something in the car (persisted, default OFF). No remote way to set it. */
     fun setRiskyAllowed(allowed: Boolean) {}
+
+    /** Reads the learned values of a vehicle with an add-on for them once. Refused while recording, like [readFaults]. */
+    fun readLearning() {}
+
+    /** Writes the reading [id] as CSV to [uri], which the owner picked. */
+    fun saveLearningCsv(id: String, uri: Uri) {}
 
     /** An adapter is attached, or its USB permission changed. */
     fun onUsbAttached() {}
@@ -271,6 +280,31 @@ data class FaultUi(
     val riskyAllowed: Boolean = false,
 )
 
+/** Why a part of a reading is not there. */
+fun learningMissingText(reason: LearningMissing): String = when (reason) {
+    LearningMissing.ROM_MISMATCH -> tr("登録された ROM ID が、つないだ ECU と違います。Web の登録を確かめてください")
+    LearningMissing.NOT_IN_DEFINITION -> tr("この定義XMLには、この ECU の番地がありません")
+    LearningMissing.NO_ANSWER -> tr("ECU から応答がありませんでした")
+    LearningMissing.IMPLAUSIBLE -> tr("学習値としてありえない値だったため、表示しません")
+}
+
+/** Learned values of the ECU, only for a vehicle with an add-on for them. */
+data class LearningUi(
+    /** Japanese name of the add-on, translated when shown; null = this vehicle has none: nothing of it is shown. */
+    val addonName: String? = null,
+    /** The definition has the items. */
+    val readable: Boolean = false,
+    /** Newest first. */
+    val readings: List<LearningReading> = emptyList(),
+    /** By reading ID: cells (row, column) that differ from the reading before. */
+    val changed: Map<String, Set<Pair<Int, Int>>> = emptyMap(),
+    /** IDs of the readings whose table may come from a wrong address. */
+    val unconfirmed: Set<String> = emptySet(),
+    val registration: LearningRangesState = LearningRangesState.UNCHECKED,
+    val working: Boolean = false,
+    val message: String? = null,
+)
+
 data class VehicleUi(
     val mode: VehicleSourceMode = VehicleSourceMode.OPENPORT,
     /** Owner's debug switch (default OFF): only then the synthetic source and definition are offered and used. */
@@ -297,4 +331,5 @@ data class VehicleUi(
     val message: String? = null,
     val obd: ObdAdapterUi = ObdAdapterUi(),
     val faults: FaultUi = FaultUi(),
+    val learning: LearningUi = LearningUi(),
 )

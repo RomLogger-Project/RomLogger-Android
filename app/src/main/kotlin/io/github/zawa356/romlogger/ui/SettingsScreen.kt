@@ -58,6 +58,7 @@ enum class SettingsPage(private val japanese: String) {
     ITEMS("計測と表示"),
     VEHICLE("車両"),
     FAULTS("故障コード"),
+    LEARNING("学習値"),
     AUTOMATION("自動開始・AI"),
     SERVER("送信と登録"),
     PERMISSIONS("権限"),
@@ -138,6 +139,7 @@ fun SettingsScreen(
     val pages = SettingsPage.entries.filter {
         when (it) {
             SettingsPage.VEHICLE, SettingsPage.FAULTS -> vehicle != null
+            SettingsPage.LEARNING -> vehicle?.learning?.addonName != null
             else -> true
         }
     }
@@ -161,6 +163,7 @@ fun SettingsScreen(
                     VehicleSection(vehicle, logging, vehicleCallbacks)
                 }
                 SettingsPage.FAULTS -> if (vehicle != null) FaultSection(vehicle, logging, vehicleCallbacks)
+                SettingsPage.LEARNING -> if (vehicle != null) LearningSection(vehicle, logging, vehicleCallbacks)
                 SettingsPage.AUTOMATION -> {
                     UsbAutoStartSection(runtime, runtimeCallbacks, showStatus = false)
                     RemotePermissionSection(runtime, runtimeCallbacks)

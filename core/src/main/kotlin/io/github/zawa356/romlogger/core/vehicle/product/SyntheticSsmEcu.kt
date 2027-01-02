@@ -4,6 +4,8 @@ import io.github.zawa356.romlogger.core.definitions.LoggerDefinitionParser
 import io.github.zawa356.romlogger.core.util.Clock
 import io.github.zawa356.romlogger.core.vehicle.VehicleTransport
 import io.github.zawa356.romlogger.core.vehicle.VehicleTransportFactory
+import io.github.zawa356.romlogger.core.vehicle.addon.LearningRanges
+import io.github.zawa356.romlogger.core.vehicle.addon.VehicleAddons
 import io.github.zawa356.romlogger.core.vehicle.faults.FaultClearPermit
 import io.github.zawa356.romlogger.core.vehicle.faults.FaultClearRequest
 import io.github.zawa356.romlogger.core.vehicle.ssm.SsmFrame
@@ -38,7 +40,14 @@ object SyntheticProductDefinition {
     /** This definition before it had trouble codes: a stored copy is synthetic too. */
     private const val WITHOUT_FAULTS = "eacbc45528809a7100dc55c26f7f2df505f57c25673a6bfc7ad07236b0cd909b"
 
-    fun isBundled(bytes: ByteArray): Boolean = LoggerDefinitionParser.sha256Hex(bytes).let { it == fingerprint() || it == WITHOUT_FAULTS }
+    /** The same before it had learned values. */
+    private const val WITHOUT_LEARNING = "a41006dc90f0bd30aa008b462dc4b67a1c38cba394b9369533ad56aad7c2eb47"
+
+    fun isBundled(bytes: ByteArray): Boolean = LoggerDefinitionParser.sha256Hex(bytes).let { it == fingerprint() || it == WITHOUT_FAULTS || it == WITHOUT_LEARNING }
+
+    /** What an owner would register for [SyntheticSsmEcu]. */
+    val LEARNING_RANGES = LearningRanges(addonId = VehicleAddons.LEGACY_4.id, romId = ROM_ID_HEX, airflow = listOf(5.6, 10.0, 40.0), load = listOf(1.0, 1.5, 2.0, 2.5),
+        rpm = listOf(1200.0, 1800.0, 2400.0, 3000.0, 3600.0, 4200.0, 4800.0))
 
     fun bytes(): ByteArray = cached.copyOf()
     fun fingerprint(): String = fp
@@ -189,12 +198,28 @@ class SyntheticSsmEcu(
             0x0E100B -> 16 // IAM 1.0
             0x0E100C -> u8(128 * (1 + 0.05 * sin(t / 4.0))) // lambda
             0x0E1100 -> 128 // FBKC 0.0 deg
+            in LEARNED -> learnedByte(address)
             in 0x0E1201..0x0E120C -> ((address - 0x0E1200) * 7 + t.toInt()) and 0xFF
             else -> 0
         }
     }
 
+    /** Invented learned values: A to D, IAM, and a table of 8 x 5 with three cells below 0. */
+    private fun learnedByte(address: Int): Int {
+        val value = when (val a = address - address % 4) {
+            0xFF1000 -> 0.054f
+            0xFF1008 -> -0.019f
+            0xFF1010 -> 0.002f
+            0xFF1018 -> 0.017f
+            0xFF1100 -> 0.9375f
+            else -> (a - 0xFF1114).let { if (it >= 0 && it % 8 == 0) KNOCK_CELLS[it / 8] else null } ?: 0f
+        }
+        return value.toRawBits() ushr 8 * (3 - address % 4) and 0xFF
+    }
+
     companion object {
+        private val LEARNED = 0xFF1000..0xFF13FF
+        private val KNOCK_CELLS = mapOf(2 * 5 + 3 to -1.40625f, 3 * 5 + 3 to -2.8125f, 3 * 5 + 4 to -1.40625f)
         private val SSM_ID = byteArrayOf(0x00, 0x00, 0x00)
         /** Engine speed (two bytes) and vehicle speed. */
         private val MOTION = 0x0E1000..0x0E1002

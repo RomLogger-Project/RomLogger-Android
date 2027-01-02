@@ -54,6 +54,9 @@ data class VehicleCallbacks(
     val onSetDebugMode: (Boolean) -> Unit = {},
     val onSetFastReads: (Boolean) -> Unit = {},
     val onReadFaults: () -> Unit = {},
+    val onReadLearning: () -> Unit = {},
+    /** ID of the reading and a name for the file. */
+    val onSaveLearningCsv: (String, String) -> Unit = { _, _ -> },
     /** The codes the owner confirmed. */
     val onClearFaults: (Set<String>) -> Unit = {},
     val onSetRiskyAllowed: (Boolean) -> Unit = {},

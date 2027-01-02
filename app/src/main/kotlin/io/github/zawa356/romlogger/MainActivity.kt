@@ -74,6 +74,19 @@ class MainActivity : ComponentActivity() {
         if (uri != null && vehicle != null) vehicleAction("importDefinition") { vehicle.importDefinition(uri) }
     }
 
+    /** Reading the owner is choosing a CSV file for. */
+    private var learningCsvId: String? = null
+    private val learningCsvPicker = registerForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        val vehicle = graph.vehicle
+        val id = learningCsvId
+        if (uri != null && vehicle != null && id != null) vehicleAction("saveLearningCsv") { vehicle.saveLearningCsv(id, uri) }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(KEY_LEARNING_CSV, learningCsvId)
+    }
+
     /** Vehicle feature actions run off the main thread (file/USB I/O); a failure never crashes the UI. */
     private fun vehicleAction(name: String, block: () -> Unit) {
         lifecycleScope.launch(Dispatchers.IO) {
@@ -86,6 +99,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        learningCsvId = savedInstanceState?.getString(KEY_LEARNING_CSV)
         requestedOrientation = DeviceForm.orientation(DeviceForm.isPhone(this))
         graph.usbAutoStart // bind attach -> auto start before the first attach intent is handled
         val attachedGranted = graph.usbAttach.handleIntent(intent)
@@ -305,6 +319,12 @@ class MainActivity : ComponentActivity() {
                         onSetBluetoothLink = { l -> vehicleAction("setBluetoothLink") { v.setBluetoothLink(l) } },
                         onSetMakerSet = { id -> vehicleAction("setMakerSet") { v.setMakerSet(id) } },
                         onReadFaults = { vehicleAction("readFaults") { v.readFaults() } },
+                        onReadLearning = { vehicleAction("readLearning") { v.readLearning() } },
+                        onSaveLearningCsv = { id, name ->
+                            learningCsvId = id
+                            runCatching { learningCsvPicker.launch(name) }
+                                .onFailure { android.widget.Toast.makeText(this, tr("保存先の選択を開けませんでした"), android.widget.Toast.LENGTH_SHORT).show() }
+                        },
                         onClearFaults = { codes -> vehicleAction("clearFaults") { v.clearFaults(codes) } },
                         onSetRiskyAllowed = { on -> vehicleAction("setRiskyAllowed") { v.setRiskyAllowed(on) } },
                         onSetFastReads = { on -> vehicleAction("setFastReads") { v.setFastReads(on) } },
@@ -437,4 +457,6 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         if (graph.usbAttach.handleIntent(intent)) graph.usbAutoStart.onAttachIntent(graph.usbAttach.state.value)
     }
+
+    private companion object { const val KEY_LEARNING_CSV = "learning_csv" }
 }
